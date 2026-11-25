@@ -29,3 +29,4 @@ config.yaml
 scripts/__pycache__
 src/__pycache__
 标注.bat
+article/
