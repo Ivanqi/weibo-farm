@@ -40,7 +40,7 @@ from torch.utils.data import DataLoader, Dataset          # noqa: E402
 from src import abstract as A                             # noqa: E402
 from src.mongo_store import plain_text                    # noqa: E402
 
-LABELS = ROOT / "data" / "abstract" / "labels.jsonl"
+LABELS = ROOT / "article" / "abstract" / "labels.jsonl"
 OUT = ROOT / "models" / "abstract_clf"
 BASE = "hfl/chinese-roberta-wwm-ext"
 MAX_LEN = 128

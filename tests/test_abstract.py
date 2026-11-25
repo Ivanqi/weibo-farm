@@ -61,9 +61,9 @@ def test_ratio_and_weird_rate():
 def test_detector_returns_verdict_and_samples():
     """检测器要给出率 + 结论 + 能点回原文的样例 mid。"""
     d = build(["abstract"])[0]
-    out = d.check([{"mid": "m1", "text": "笑死，这也叫女权？典"},
-                   {"mid": "m2", "text": "该法案于 11 月 14 日通过"},
-                   {"mid": "m3", "text": "急了急了哈哈哈哈！！！"}], topic="t")
+    out = d.check([{"mid": "m1", "text": "笑死，这也叫女权？典", "likes": 300},
+                   {"mid": "m2", "text": "该法案于 11 月 14 日通过", "likes": 300},
+                   {"mid": "m3", "text": "急了急了哈哈哈哈！！！", "likes": 300}], topic="t")
     assert len(out) == 1, out
     det = out[0]
     assert det.module == "abstract"
@@ -211,11 +211,47 @@ def test_detector_emits_per_post_scores():
     from src.detectors import build
 
     d = build(["abstract"])[0]
-    det = d.check([{"mid": "p1", "text": "笑死，这也能叫女权？典，太典了"},
-                   {"mid": "p2", "text": "该法案于 11 月 14 日通过，涉及 3 项条款"},
+    det = d.check([{"mid": "p1", "text": "笑死，这也能叫女权？典，太典了", "likes": 200},
+                   {"mid": "p2", "text": "该法案于 11 月 14 日通过，涉及 3 项条款",
+                    "likes": 200},
                    {"mid": "p3", "text": "转发微博"}], topic="t")[0]
     sc = det.detail.get("scores") or []
     mids = {r["mid"] for r in sc}
     assert mids == {"p1", "p2"}, mids          # 空转发不入分母
     assert all(0.0 <= r["score"] <= 1.0 for r in sc), sc
     assert any(r["hit"] for r in sc), sc
+
+
+def test_lex_hit_needs_likes_but_stays_in_candidate_pool():
+    """词表命中也要过点赞门槛；没过门槛的落到 `lex`，不当成可用素材。
+
+    2026-11-25 的 bug：`hit = bool(m.hit or m_hit)` 让词表命中直接绕过
+    judge_channels 开头的 likes<100 判断 —— 近 7 天 187 条命中里 99 条是 0 赞碎片，
+    它们的发布龄中位只有 0.7 小时（不是没价值，是太早）。
+    """
+    from src.detectors import build
+    from src import abstract as A
+
+    # 同一条文本，只改点赞：0 赞 → lex，200 赞 → hit
+    txt = "笑死，这也能叫女权？典，太典了"
+    d = build(["abstract"])[0]
+    det = d.check([{"mid": "hot", "text": txt, "likes": 200},
+                   {"mid": "cold", "text": "急了急了，开始人身攻击了哈哈哈哈！！！",
+                    "likes": 0}], topic="t")[0]
+    by = {r["mid"]: r for r in det.detail["scores"]}
+    assert by["hot"]["hit"] is True and by["hot"]["lex"] is False, by["hot"]
+    assert by["cold"]["hit"] is False and by["cold"]["lex"] is True, by["cold"]
+    assert det.detail["abstract"] == 1 and det.detail["n_lex_only"] == 1, det.detail
+    # 分母照旧（两条都算「可判帖」），但比率只认 hit —— 候选池不拉高议题抽象率
+    assert det.detail["n"] == 2 and det.detail["abstract_ratio"] == 0.5
+
+def test_lex_flag_needs_wordlist_signal():
+    """模型不过、词表也不过 → 既不是 hit 也不是 lex（别把 0 赞的普通帖全收进池子）。"""
+    from src.detectors import build
+
+    d = build(["abstract"])[0]
+    det = d.check([{"mid": "x", "text": "该法案于 11 月 14 日通过，涉及 3 项条款",
+                    "likes": 0}], topic="t")[0]
+    r = det.detail["scores"][0]
+    assert r["hit"] is False and r["lex"] is False, r
+    assert det.detail["n_lex_only"] == 0

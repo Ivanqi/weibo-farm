@@ -5,7 +5,7 @@
 `monitor.py` 抓来的帖都挂在**议题**下（女权主义/打拳/…），而且会写 `obs`、
 `rounds`、`posts.topic` —— 为了补训练语料去做这些，等于污染议题统计。
 
-这个脚本只做一件事：按种子词搜帖 → 写 `data/abstract/harvest.jsonl`（文件，不进库）。
+这个脚本只做一件事：按种子词搜帖 → 写 `article/abstract/harvest.jsonl`（文件，不进库）。
 标签由 `scripts.pseudo_label_abstract.py --extra` 统一打。
 
     python -m scripts.harvest_abstract                  # 默认 12 个种子 × 2 页
@@ -27,7 +27,7 @@ from src.client import WeiboClient                         # noqa: E402
 from src.config import load                                # noqa: E402
 from src.session import Session                            # noqa: E402
 
-OUT = ROOT / "data" / "abstract" / "harvest.jsonl"
+OUT = ROOT / "article" / "abstract" / "harvest.jsonl"
 
 # 种子 = rubric 里出现过的正例词 + 圈内黑话。命中率高的排前面。
 SEEDS = ("典", "急了", "乐子", "绷不住", "要素过多", "什么鬼", "抽象", "整活",

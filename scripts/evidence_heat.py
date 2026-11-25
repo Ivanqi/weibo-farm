@@ -2,12 +2,12 @@
 
 ```bash
 "$PY" -m scripts.evidence_heat --hours 24            # 列出近 24 小时的报警格
-"$PY" -m scripts.evidence_heat --hours 24 --write    # 逐格出卡到 data/evidence/<day>/
+"$PY" -m scripts.evidence_heat --hours 24 --write    # 逐格出卡到 article/evidence/<day>/
 "$PY" -m scripts.evidence_heat --topic 大女主 --hours 24 --write --limit 2
 ```
 
 为什么不并进 monitor：一轮里 16 个议题可能同时有多格报警（11-24 是 17 格），
-全出卡会把 `data/evidence/` 变成流水账；这里按需出、也可以只出 z 最高的几格。
+全出卡会把 `article/evidence/` 变成流水账；这里按需出、也可以只出 z 最高的几格。
 """
 import os as _os
 _os.environ.setdefault("WF_LANE", "card")   # 证据卡补料：单独车道，见 src/ratelimit.py
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-z", type=float, default=2.5)
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--topic", default="")
-    ap.add_argument("--write", action="store_true", help="落卡到 data/evidence/<day>/")
+    ap.add_argument("--write", action="store_true", help="落卡到 article/evidence/<day>/")
     ap.add_argument("--no-attr", action="store_true", help="跳过归因（快，但没有来源段）")
     a = ap.parse_args(argv)
 

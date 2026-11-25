@@ -66,7 +66,7 @@ def _evidence_line() -> str:
     import json
     root = pathlib.Path(__file__).resolve().parents[1]
     day = time.strftime("%Y%m%d")
-    d = root / "data" / "evidence" / day
+    d = root / "article" / "evidence" / day
     cards = sorted([p for p in d.glob("*.md") if p.name != "index.md"]) if d.exists() else []
     n = len(cards)
     last = time.strftime("%H:%M", time.localtime(cards[-1].stat().st_mtime)) if cards else "-"

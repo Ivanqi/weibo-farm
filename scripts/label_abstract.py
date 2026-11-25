@@ -51,8 +51,8 @@ sys.path.insert(0, str(ROOT))
 
 from src import abstract as A                       # noqa: E402
 
-TASKS = ROOT / "data" / "abstract" / "tasks.tsv"
-LABELS = ROOT / "data" / "abstract" / "val_labels.jsonl"
+TASKS = ROOT / "article" / "abstract" / "tasks.tsv"
+LABELS = ROOT / "article" / "abstract" / "val_labels.jsonl"
 
 KEYS = {"1": 1, "2": 2, "3": 3, "4": 4, "5": 5}
 DESC = {

@@ -3,7 +3,7 @@
 ## 为什么要有它
 
 卡片按证据身份去重（`Card.evidence_key`）：证据没变就不新建文件，只在
-`data/evidence/<day>/repeats.jsonl` 追加一行。好处是不会一天生成十张同一件事的卡；
+`article/evidence/<day>/repeats.jsonl` 追加一行。好处是不会一天生成十张同一件事的卡；
 坏处是**看起来「没有新卡」**——2026-11-24 用户就是这么问的（「怎么都没有水军的证据卡」），
 实际上 monitor 20:49 / 21:57 各报了一次彩礼，都是同一份证据。
 
@@ -18,7 +18,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def path_of(day: str) -> pathlib.Path:
-    return ROOT / "data" / "evidence" / day / "repeats.jsonl"
+    return ROOT / "article" / "evidence" / day / "repeats.jsonl"
 
 
 def read(day: str) -> list[dict]:

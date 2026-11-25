@@ -46,9 +46,9 @@ from src.abstract import _norm_key, _shingles              # noqa: E402
 from src.mongo_store import plain_text                     # noqa: E402
 from scripts.train_abstract import add_context             # noqa: E402
 
-LABELS = ROOT / "data" / "abstract" / "labels.jsonl"
-TASKS = ROOT / "data" / "abstract" / "tasks.tsv"
-VAL_LABELS = ROOT / "data" / "abstract" / "val_labels.jsonl"
+LABELS = ROOT / "article" / "abstract" / "labels.jsonl"
+TASKS = ROOT / "article" / "abstract" / "tasks.tsv"
+VAL_LABELS = ROOT / "article" / "abstract" / "val_labels.jsonl"
 OUT = ROOT / "models" / "abstract_clf_v4"
 BASE = "hfl/chinese-roberta-wwm-ext"
 MAX_LEN = 128

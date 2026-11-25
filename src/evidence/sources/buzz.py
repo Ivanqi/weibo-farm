@@ -13,7 +13,7 @@
 
 ## 输出
 
-`data/evidence/<yyyymmdd>/buzz-<词条>.md`，六段：结论 / 账号结构 / 首发时序 / 打榜信号 /
+`article/evidence/<yyyymmdd>/buzz-<词条>.md`，六段：结论 / 账号结构 / 首发时序 / 打榜信号 /
 同稿 / 怎么复核 + 局限。
 
 ## 用法

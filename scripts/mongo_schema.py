@@ -75,6 +75,11 @@ COLL_DOC: dict[tuple[str, str], str] = {
     ("monitor", "login_check"): "登录态体检台账：每查一次写一行（`ok/age_days/left_days`）。"
                                 "Cookie 失效不报错、只静默停摆，靠这张表提前发现。"
                                 "`scripts/login_check.py` 写。",
+    ("monitor", "heartbeat"): "**心跳台账**：每个常驻任务一行（`_id` = 任务名），每轮结束覆盖写。"
+                              "存在的理由：`at` 一直新鲜**不等于**在干活 —— 抓取函数抛 NameError "
+                              "空转两天、Cookie 失效空转 14.8 天，两次都是「活着但零产出」。"
+                              "所以判异常有两条：太旧，或连续 N 轮 `items_out == 0`。"
+                              "`src/heartbeat.py` 写，`bash scripts/sched.sh status` 看。",
     ("monitor", "cursors"): "每议题的增量游标（跑到第几轮、上次看到的 mid/页码）。",    ("monitor", "counters"): "全局自增计数（run id 之类）。",
     ("whistle", "*"): "狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。"
                       "`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）"
@@ -226,7 +231,12 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "has_video": "是否视频（`page_info.type == video` 或带 media_info）。",
         "abstract_score": "**逐帖抽象度**：模型（v6 roberta-large）判「是整活」的概率 0~1。"
                           "检测时回写 + `scripts/backfill_abstract` 补存量帖。",
-        "abstract_hit": "该帖是否 ≥ 阈值（默认 0.20）。**双通道**：正文分或截图分过一个就算。",
+        "abstract_hit": "该帖是否 ≥ 阈值（默认 0.20）。**双通道**：正文分或截图分过一个就算。"
+                        "**并且要过点赞门槛 `ABSTRACT_MIN_LIKES`(100)** —— 见 `abstract_lex`。",
+        "abstract_lex": "**候选池**：词表判定「像整活」，但点赞还没过 100（多半是刚发出来几十分钟的新帖）。"
+                        "与 `abstract_hit` 互斥：lex=True 表示「现在还不能用，但值得等」。"
+                        "涨赞之后下一轮检测会自动转正成 `abstract_hit`。"
+                        "2026-11-25 前这两类混在一个字段里，导致 53% 的「命中」是 0 赞碎片。",
         "abstract_channel": "命中的是哪条通道：`正文`/`截图`/`正文+截图`/`人工`（override）。",
         "abstract_override": "人工改判（0=不是整活，1=是）。**优先级最高**，盖过模型分。",
         "followers_src": "作者粉丝数的来源：缺失 = 采集时搜索卡片给的（24% 缺失或为 0，是脏数据）；"
@@ -609,6 +619,32 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "left_days": "估计还剩多少天（15 − age_days，负数表示超期但还活着）。",
         "crawl": "这个号是否承担抓取。",
         "act": "这个号是否承担互动。",
+    },
+    ("monitor", "heartbeat"): {
+        "name": "任务名（也作为 `_id`）：monitor / cascade / hot_watch / cards / comments / stream / event / threads。",
+        "at": "最后一次心跳的 unix 时间。**只有它新鲜不算正常**，还要看 `items_out`。",
+        "ok": "这一轮业务是否正常结束（异常时 `err` 有原因）。",
+        "err": "这一轮的异常摘要（出错才写）。",
+        "items_out": "**这一轮产出了多少条**（monitor 是抓到的帖数、hot_watch 是快照条数）。"
+                     "连续 `zero_streak` 轮为 0 → 判异常，这是抓「活着但空转」的唯一依据。",
+        "prev_items_out": "上一轮的产出量，方便一眼看出「从 40 掉到 0」。",
+        "zero_streak": "连续零产出的轮数。达到判据里的 `zero_rounds` 就报警。",
+        "round_no": "第几轮（进程内计数；进程重启会归零）。",
+        "took_s": "这一轮耗时（秒）。",
+        "quota_wait_s": "这一轮花在等配额上的秒数 —— 变慢时先看它。",
+        "pid": "进程 pid。**注意 PID 复用**：pid 相同不代表同一个进程，还要看 `started_at`。",
+        "started_at": "进程启动时刻（unix），和 pid 一起用来识别「是不是同一个进程」。",
+        "code_md5": "写心跳时 `src/*.py` + `scripts/*.py` 的 name+mtime 摘要。和 `daemons.sh` 的"
+                    "「代码」列对不上，就说明这个常驻在跑旧代码。",
+        "extra": "各任务自己的附加字段（monitor 写 `checked/failed/vet/hit`）。",
+        "extra.checked": "这一轮判了多少条帖。",
+        "extra.failed": "这一轮失败的请求数。",
+        "extra.vet": "这一轮核验了多少个账号主页。",
+        "extra.hit": "这一轮命中的判据条数。",
+        "history": "最近 `KEEP=20` 轮的历史（`[{at, items_out, ok}]`），用来判断「是偶发还是持续」。",
+        "history[].at": "那一轮的心跳时刻。",
+        "history[].items_out": "那一轮的产出量。",
+        "history[].ok": "那一轮是否正常结束。",
     },
     # ============================ 检测日集合（whistle / rumor / spam 共用一套骨架）
     ("*", "*"): {

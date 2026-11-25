@@ -1,6 +1,6 @@
 """生成抽象标注任务文件（300 条），给 `label_abstract.py` 用。
 
-    python -m scripts.make_val_set              # → data/abstract/tasks.tsv
+    python -m scripts.make_val_set              # → article/abstract/tasks.tsv
 
 ## 抽样方式（分层，不是随机）
 
@@ -29,8 +29,8 @@ sys.path.insert(0, str(ROOT))
 
 from src import abstract as A                       # noqa: E402
 
-LABELS = ROOT / "data" / "abstract" / "labels.jsonl"
-OUT = ROOT / "data" / "abstract" / "tasks.tsv"
+LABELS = ROOT / "article" / "abstract" / "labels.jsonl"
+OUT = ROOT / "article" / "abstract" / "tasks.tsv"
 SEED = 20261117
 
 

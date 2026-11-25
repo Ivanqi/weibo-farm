@@ -26,7 +26,7 @@ from typing import Iterable
 from . import verdicts as VD
 
 ROOT = Path(__file__).resolve().parents[2]
-EVID = ROOT / "data" / "evidence"
+EVID = ROOT / "article" / "evidence"
 CST = datetime.timezone(datetime.timedelta(hours=8))
 
 TEMPLATE_TITLE = {

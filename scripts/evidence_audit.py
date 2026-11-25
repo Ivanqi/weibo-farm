@@ -30,7 +30,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-EVID = ROOT / "data" / "evidence"
+EVID = ROOT / "article" / "evidence"
 RE_EV = re.compile(r"<!-- ev:(\w+) -->")
 RE_ROW = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 CHR = chr(10)   # 换行：用 chr(10) 而不是转义字面量（heredoc 会把转义变成真换行）

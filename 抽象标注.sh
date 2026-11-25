@@ -16,10 +16,10 @@
 # 五个键：1 不抽象  2 不太像  3 证据不足  4 弱抽象  5 强抽象
 #         s 保存退出   u 回退上一条   k 看规范
 #
-# 标完的文件：data/abstract/val_labels.jsonl
+# 标完的文件：article/abstract/val_labels.jsonl
 # 每 10 条自动落盘，Ctrl-C 不会丢。
 cd "/d/代码/talk/weibo-farm" || exit 1
 source scripts/env.sh
 
-# 任务文件在 data/abstract/tasks.tsv（scripts/make_val_set.py 生成）
+# 任务文件在 article/abstract/tasks.tsv（scripts/make_val_set.py 生成）
 exec "$PY" -u -m scripts.label_abstract "$@"

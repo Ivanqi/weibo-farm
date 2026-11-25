@@ -76,7 +76,7 @@ def _contain(a: frozenset, b: frozenset) -> float:
 
 def _write(name: str, md: str) -> Path:
     day = time.strftime("%Y%m%d")
-    out = ROOT / "data" / "evidence" / day
+    out = ROOT / "article" / "evidence" / day
     out.mkdir(parents=True, exist_ok=True)
     p = out / ("%s-%s.md" % (name, time.strftime("%H%M%S")))
     p.write_text(md, encoding="utf-8")

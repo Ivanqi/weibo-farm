@@ -1561,6 +1561,9 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
                         ops = [UpdateOne({"mid": r["mid"]},
                                          {"$set": {"abstract_score": r["score"],
                                                    "abstract_hit": r["hit"],
+                                                   # 词表像但样本不足（多是刚发出来的 0 赞帖）
+                                                   # —— 候选池，不是可用素材；涨赞后下一轮自动转正
+                                                   "abstract_lex": bool(r.get("lex")),
                                                    "abstract_kinds": r.get("kinds") or []}})
                                for r in sc if r.get("mid")]
                         if ops:

@@ -718,12 +718,18 @@ def cmd_abstract(uri: str, db_name: str, args) -> int:
         q = {"abstract_score": {"$exists": True}}
         if args.topic:
             q["topic"] = args.topic
-        if getattr(args, "only_hit", False):
+        # `--lex`：候选池 —— 词表像、但点赞还没过门槛（多半是刚发出来几十分钟的新帖）。
+        # 它们不是「可用素材」，是「过几小时可能变素材」的池子。
+        if getattr(args, "lex", False):
+            q["abstract_lex"] = True
+            q["abstract_hit"] = {"$ne": True}
+        elif getattr(args, "only_hit", False):
             q["abstract_hit"] = True
-        if not getattr(args, "all_scores", False):
+        elif not getattr(args, "all_scores", False):
             q["abstract_hit"] = True
         cur = db["posts"].find(q, {"mid": 1, "topic": 1, "text": 1, "abstract_score": 1,
-                                   "abstract_hit": 1, "abstract_kinds": 1, "likes": 1,
+                                   "abstract_hit": 1, "abstract_lex": 1,
+                                   "abstract_kinds": 1, "likes": 1,
                                    "abstract_override": 1, "abstract_channel": 1,
                                    "ocr_score": 1}) \
             .sort("abstract_score", -1).limit(args.n)
@@ -740,7 +746,8 @@ def cmd_abstract(uri: str, db_name: str, args) -> int:
                 r.get("mid"), (r.get("topic") or "")[:6], r.get("abstract_score") or 0,
                 ("-" if r.get("ocr_score") is None else "%.2f" % r["ocr_score"]),
                 (r.get("abstract_channel") or "-")[:4]
-                + ("★" if hit else "") + ("✋" if ov is not None else ""),
+                + ("★" if hit else "") + ("L" if r.get("abstract_lex") and not hit else "")
+                + ("✋" if ov is not None else ""),
                 r.get("likes") if r.get("likes") is not None else "-",
                 (r.get("text") or "")[:46].replace(chr(10), " ")))
         if not k:
@@ -752,7 +759,7 @@ def cmd_abstract(uri: str, db_name: str, args) -> int:
             print("  自评 ≥%d 字 · 点赞 ≥%d · 模型分 ≥ 长度分档阈值（<12字 0.60 / <30字 0.35 / 其余 0.20）"
                   % (_A.MIN_CHARS, _A.MIN_LIKES))
             print("  所以高分但不在榜上的帖，多半是转发链碎片（0 赞）或太短——"
-                  "看全库用 --all-scores")
+                  "看全库用 --all-scores，看「像但太早」的用 --lex")
             print("看单帖全部信息：bash mongo.sh report <mid>")
         return 0
 
@@ -1853,6 +1860,8 @@ def main() -> int:
                    help="列单帖（按 abstract_score 排序），不是议题总览")
     p.add_argument("--line", default="whistle")
     p.add_argument("--only-hit", action="store_true", help="--posts 时只看过阈值的")
+    p.add_argument("--lex", action="store_true",
+                   help="--posts 时只看候选池（词表像但点赞没过门槛的新帖）")
     p.add_argument("--all-scores", action="store_true",
                    help="--posts 时不加内容门槛（模型分高的全列出来，含 0 赞碎片）")
     p.add_argument("--mark", default="", metavar="MID=0|1",

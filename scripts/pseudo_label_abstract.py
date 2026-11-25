@@ -30,7 +30,7 @@ from src import envfile                             # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 from scripts.eval_abstract_llm import SYSTEM, call  # noqa: E402
 
-OUT = ROOT / "data" / "abstract" / "labels.jsonl"
+OUT = ROOT / "article" / "abstract" / "labels.jsonl"
 
 # harvest 的种子词 —— 这些「topic」其实是搜索词，不是议题，训练时可以用 --natural 剔掉
 SEED_TOPICS = {
@@ -102,7 +102,7 @@ def main(argv=None) -> int:
     ap.add_argument("--limit", type=int, default=5000)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--extra", default="data/abstract/harvest.jsonl",
+    ap.add_argument("--extra", default="article/abstract/harvest.jsonl",
                     help="额外语料（种子词定向捞的）")
     a = ap.parse_args(argv)
 

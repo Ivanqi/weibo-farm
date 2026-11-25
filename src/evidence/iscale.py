@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-LOG = ROOT / "data" / "evidence" / "index_history.jsonl"
+LOG = ROOT / "article" / "evidence" / "index_history.jsonl"
 
 
 def load(path: Path | None = None) -> list[dict]:

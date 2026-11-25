@@ -32,6 +32,9 @@
 #   bash mongo.sh abstract 激女                  # 单议题：抽象率趋势 + 模型分最高的样例帖
 #   bash mongo.sh abstract -n 20                # 点数 / 样例数
 #   bash mongo.sh weird                         # 单帖奇葩榜：能发微博的帖（跨议题 Top N）
+#   bash mongo.sh pick                          # 二创素材榜：按「能吐槽的程度」排（不是好笑程度）
+#   bash mongo.sh pick -n 20 --explain           # 打四分项：吐槽/对象/素材/传播
+#   bash mongo.sh angle -n 10                    # 给前 10 条配「可反驳点 + 不能碰的地方」
 #   bash mongo.sh weird 激女 -n 15               # 某议题的奇葩榜
 #   bash mongo.sh weird --min-whistle 3          # 只看「狗哨 3/3」的议题
 #   bash mongo.sh weird --min-whistle 0          # 关掉议题门槛（不过滤）
@@ -102,8 +105,16 @@ case "$cmd" in
     exec "$PY" -u -m scripts.mongo_q "${EXTRA[@]}" "$cmd" "$@"
     ;;
   cascade)
-    # 级联动力学（Hawkes）：拟合 / 早期预测评估 / 合成自检，三个子命令都在一个脚本里
+    # 级联动力学（Hawkes）：拟合 / 早期预测评估 / 合成自检，三个子脚本都在一个脚本里
     exec "$PY" -u -m scripts.cascade_fit "$@"
+    ;;
+  pick|二创)
+    # 二创素材排序：按「能吐槽的程度」排，不是按好笑程度排（那是 abstract 的口径）
+    exec "$PY" -u -m scripts.pick_material "$@"
+    ;;
+  angle|角度)
+    # 给素材配「可反驳点 + 不能碰的地方」（调 DeepSeek，一条一次调用）
+    exec "$PY" -u -m scripts.pick_angles "$@"
     ;;
   trend)
     # 舆情序列单独一个脚本（不在 mongo_q 里）：它要算桶、要写时序集合，

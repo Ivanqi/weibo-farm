@@ -19,9 +19,9 @@
 
 ## 标注方式
 
-    bash 抽象标注.sh --tasks data/abstract/tasks_train.tsv
-    bash 抽象标注.sh --tasks data/abstract/tasks_train.tsv --stat
-    bash 抽象标注.sh --tasks data/abstract/tasks_train.tsv --limit 50
+    bash 抽象标注.sh --tasks article/abstract/tasks_train.tsv
+    bash 抽象标注.sh --tasks article/abstract/tasks_train.tsv --stat
+    bash 抽象标注.sh --tasks article/abstract/tasks_train.tsv --limit 50
 """
 from __future__ import annotations
 
@@ -38,9 +38,9 @@ sys.path.insert(0, str(ROOT))
 
 from src import abstract as A                       # noqa: E402
 
-LABELS = ROOT / "data" / "abstract" / "labels.jsonl"
-VAL_TASKS = ROOT / "data" / "abstract" / "tasks.tsv"
-OUT = ROOT / "data" / "abstract" / "tasks_train.tsv"
+LABELS = ROOT / "article" / "abstract" / "labels.jsonl"
+VAL_TASKS = ROOT / "article" / "abstract" / "tasks.tsv"
+OUT = ROOT / "article" / "abstract" / "tasks_train.tsv"
 SEED = 20261117
 
 
@@ -129,9 +129,9 @@ def main(argv=None) -> int:
                                .most_common(6)))
     print("  议题覆盖 %d 个" % len({r["topic"] for r in picked}))
     print()
-    print("开始标：bash 抽象标注.sh --tasks data/abstract/tasks_train.tsv")
+    print("开始标：bash 抽象标注.sh --tasks article/abstract/tasks_train.tsv")
     print("  中断后接着标：同上（默认从断点续）")
-    print("  看进度：      bash 抽象标注.sh --tasks data/abstract/tasks_train.tsv --stat")
+    print("  看进度：      bash 抽象标注.sh --tasks article/abstract/tasks_train.tsv --stat")
     return 0
 
 

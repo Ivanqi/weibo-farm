@@ -323,7 +323,8 @@ class AbstractDetector(BaseDetector):
             probs = []
             bprobs = []
         model_thr = getattr(self._am, "THR", 0.30) if self._am else 0.0
-        flags: dict[int, tuple[bool, float, list]] = {}
+        # flags[i] = (hit, prob, kinds, lex_only)
+        flags: dict[int, tuple[bool, float, list, bool]] = {}
         for j, i in enumerate(keep):
             m = marks[i]
             prob = probs[j] if j < len(probs) else 0.0
@@ -333,12 +334,22 @@ class AbstractDetector(BaseDetector):
                                          posts[i].get("likes"), bprob,
                                          posts[i].get("ocr_n") or 0,
                                          posts[i].get("ocr_text") or "")
-            m_hit = ok
-            hit = bool(m.hit or m_hit)
+            # **两条通道各走各的门槛**（2026-11-25 改）。
+            # 原来写的是 `hit = bool(m.hit or ok)`：词表一命中就短路掉
+            # judge_channels() 开头那句 `likes < MIN_LIKES → False`。
+            # 实测后果：近 7 天 187 条命中里 99 条（53%）是 0 赞碎片，
+            # 而它们发布龄中位只有 0.7 小时 —— 不是「没价值」，是「太早」。
+            # 现在词表也要过点赞门槛；没过门槛但词表像的单独标 `abstract_lex`
+            # （候选池）：等它涨赞，下一轮自然会被重判成 abstract_hit，
+            # 既不丢召回，也不让未成熟的帖冒充「可用素材」。
+            likes = int(posts[i].get("likes") or 0)
+            lex_hit = bool(m.hit)
+            hit = bool(ok or (lex_hit and likes >= ab.MIN_LIKES))
+            lex_only = bool(lex_hit and not hit)
             kinds = list(m.kinds)
-            if hit and not m.hit:
+            if hit and not lex_hit:
                 kinds = ["模型"]
-            flags[i] = (hit, prob, kinds)
+            flags[i] = (hit, prob, kinds, lex_only)
 
         n = len(keep)
         if not n:
@@ -346,6 +357,8 @@ class AbstractDetector(BaseDetector):
         hit_idx = [i for i in keep if flags[i][0]]
         n_hit = len(hit_idx)
         n_model_only = sum(1 for i in hit_idx if not marks[i].hit)
+        # 词表像但样本不足（多是 0 赞新帖）—— 候选池，不是「可用素材」。
+        n_lex_only = sum(1 for i in keep if flags[i][3])
 
         # 去重口径：同一条说法被多个号复制只算一次（复用 abstract.dedup）
         clusters = ab.dedup([texts[i] for i in keep])
@@ -365,7 +378,7 @@ class AbstractDetector(BaseDetector):
         # 样例：模型分最高的几条（带 mid，能点回原文）
         samples = []
         for i in sorted(keep, key=lambda x: -flags[x][1])[:10]:
-            hit, prob, kinds = flags[i]
+            hit, prob, kinds, _lex = flags[i]
             if not hit:
                 continue
             samples.append({"mid": str(posts[i].get("mid") or ""),
@@ -391,6 +404,8 @@ class AbstractDetector(BaseDetector):
                     "n_short": n_short,
                     "n": n, "n_uniq": len(reps),
                     "abstract": n_hit, "n_model_only": n_model_only,
+                    "n_lex_only": n_lex_only,
+                    "min_likes": ab.MIN_LIKES,
                     "model_thr": model_thr if self._am else None,
                     "model_used": bool(self._am),
                     "kinds": dict(sorted(kinds_all.items(), key=lambda kv: -kv[1])),
@@ -402,6 +417,7 @@ class AbstractDetector(BaseDetector):
                                 "ocr_score": (round(bprobs[j], 3)
                                               if j < len(bprobs) and bprobs[j] is not None else None),
                                 "hit": bool(flags[i][0]),
+                                "lex": bool(flags[i][3]),
                                 "kinds": flags[i][2][:2]}
                                for i in keep],
                     "samples": samples},
