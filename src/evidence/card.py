@@ -1,0 +1,429 @@
+"""证据卡模板——六份卡片共用的骨架。
+
+## 一张卡必须能回答五个问题
+
+1. **结论是什么**（一句话 + 词表里的标准标题 + 规模）
+2. **依据是什么**（每条判据的值、阈值、命中与否；未命中的也要写）
+3. **原始材料在哪**（mid + 链接，读者能点开）
+4. **他怎么看懂**（复核步骤 + 局限 + 这个词最容易被反驳的地方）
+5. **当时的数据长什么样**（快照哈希：三个月后点开链接数据会变，先比哈希）
+
+## 为什么要有快照哈希
+
+`posts` 里的赞/转/评会随采集刷新，账号粉丝数会被回填改写。卡片一旦对外，
+「你说的和我现在看到的不一样」是必然会被问的。哈希把「我看到的那一版」钉住：
+复核时先算哈希，一样再比内容；不一样就说明数据变了，不是结论被推翻。
+"""
+from __future__ import annotations
+
+import datetime
+import hashlib
+import os
+import re
+from pathlib import Path
+from typing import Iterable
+
+from . import verdicts as VD
+
+ROOT = Path(__file__).resolve().parents[2]
+EVID = ROOT / "data" / "evidence"
+CST = datetime.timezone(datetime.timedelta(hours=8))
+
+TEMPLATE_TITLE = {
+    "subject": "议题判定",
+    "buzz": "明星/词条营销",
+    "chart": "榜单进场",
+    "pool": "内容池分发",
+    "reuse": "旧素材复用",
+    "comments": "评论区控评",
+    "alias": "一人多号",
+}
+
+
+
+def strip_head(md: str) -> str:
+    """去掉源 render 自带的 H1 与紧跟的引言块（外壳由 Card 统一给，避免两套标题）。
+
+    只去「第一个 H1 到第一个二级标题之前」，正文里的引用块一律保留。
+    """
+    lines = (md or "").splitlines()
+    i = 0
+    while i < len(lines) and not lines[i].startswith("# "):
+        i += 1
+    if i >= len(lines):
+        return md
+    j = i + 1
+    while j < len(lines) and not lines[j].startswith("## "):
+        j += 1
+    return "\n".join(lines[:i] + lines[j:]).lstrip("\n")
+
+
+def _slug(s: str) -> str:
+    """文件名安全化：保留中文与字母数字，其余（含全角括号、中点、冒号）折成单个 -。"""
+    s = re.sub(r"[^0-9A-Za-z一-鿿]+", "-", (s or "").strip())
+    s = re.sub(r"-{2,}", "-", s).strip("-")
+    return s[:40] or "card"
+
+
+def dbref(db):
+    """把 MongoStore 或 pymongo Database 统一成 pymongo Database。
+
+    起因（2026-11-23 真事故）：monitor 手里拿的是 `MongoStore`，证据包里的
+    `db["posts"]` 直接下标它就抛 `TypeError: 'MongoStore' object is not subscriptable`，
+    卡片在这一层静默失败了两小时（日志只有一行「证据卡生成失败」）。
+    统一走这里，调用方传哪种都行。
+
+    第二个坑（2026-11-24 抓到的静默 bug）：`getattr(db, "db", db)` 对 pymongo 的
+    `Database` 也是错的 —— `Database.__getattr__` 把它解释成「名为 db 的集合」，
+    于是 `dbref(db)["posts"]` 变成 `Collection("db.posts")`：**永远查不到东西、也不报错**。
+    reuse 因此长期返回「0 对 0 组」，看起来像「没有复用」。
+    必须显式判类型，不能靠 hasattr 探测（Database 对任何名字都有属性）。
+    """
+    from src.mongo_store import as_db
+
+    return as_db(db)
+
+
+def post_hash(db, mids: Iterable[str], extra: str = "") -> str:
+    """被引用帖子的字段指纹。字段集合故意小且稳定，只取会被人核对的那几个。"""
+    mids = [str(m) for m in mids if m]
+    if not mids:
+        return hashlib.sha1(("empty:" + extra).encode("utf-8")).hexdigest()[:16]
+    rows = list(dbref(db)["posts"].find(
+        {"mid": {"$in": mids}},
+        {"_id": 0, "mid": 1, "uid": 1, "likes": 1, "reposts": 1, "comments": 1, "followers": 1},
+    ))
+    rows.sort(key=lambda r: str(r.get("mid")))
+    blob = ";".join(
+        "%s|%s|%s|%s|%s|%s" % (
+            r.get("mid"), r.get("uid"), r.get("likes"), r.get("reposts"),
+            r.get("comments"), r.get("followers"),
+        ) for r in rows
+    )
+    return hashlib.sha1((blob + "|" + extra).encode("utf-8")).hexdigest()[:16]
+
+
+KIND_TITLE = {
+    "boost": "热搜词条",
+    "tagstuff": "模板化贴标",
+    "subject": "议题判定", "buzz": "明星热搜", "chart": "榜单进场",
+    "pool": "内容池分发", "reuse": "旧素材复用", "comments": "评论区控评",
+    "alias": "一人多号", "screenshot": "截图转述", "heat": "热度异常",
+    "dup": "同稿核验", "reg": "批次注册",
+}
+
+
+class Card:
+    """一张证据卡。`body` 由各方向的 render 函数给出，这里只负责外壳与登记。"""
+
+    def __init__(
+        self,
+        kind: str,
+        subject: str,
+        verdict: str = "",
+        scale: str = "",
+        body: str = "",
+        metrics: dict | None = None,
+        at: datetime.datetime | None = None,
+    ) -> None:
+        self.kind = kind
+        self.subject = subject
+        self.verdict_raw = verdict
+        self.scale = scale
+        self.body = strip_head(body).rstrip() + "\n"
+        self.metrics = metrics or {}
+        self.at = at or datetime.datetime.now(CST)
+        self.path: Path | None = None
+        self.digest = ""
+        self.rev = 1
+        self.unchanged = False
+        self.repeat_of = ""          # 跨天复现时指向首见那张卡所在的日期目录
+        self.evidence_key = ""       # 证据身份（哪几个号/哪段文字），跨天比对用它
+
+    # ---- 结论 -------------------------------------------------------
+    @property
+    def verdict(self) -> str:
+        return VD.label(self.verdict_raw) if self.verdict_raw else VD.V["none"][0]
+
+    @property
+    def caveat(self) -> str:
+        return VD.caveat(self.verdict_raw) if self.verdict_raw else VD.V["none"][2]
+
+    # ---- 组装 -------------------------------------------------------
+    def header(self) -> str:
+        title = KIND_TITLE.get(self.kind) or TEMPLATE_TITLE.get(self.kind, self.kind)
+        lines = [
+            f"# {title} · 证据卡",
+            "",
+            f"对象 **{self.subject}** · 抓取时刻 **{self.at.strftime('%m-%d %H:%M:%S')}**",
+            "",
+            f"> 结论（词表口径）：**{self.verdict}**" + (f" · 规模 {self.scale}" if self.scale else ""),
+            f"> 这个词最容易被反驳的地方：{self.caveat}",
+            "",
+        ]
+        return "\n".join(lines)
+
+    def footer(self) -> str:
+        lines = ["", "---", ""]
+        if self.digest:
+            lines += [
+                f"**快照哈希** `{self.digest}`（rev {self.rev} · 更新于 "
+                f"{self.at.strftime('%m-%d %H:%M:%S')}）<!-- hash:{self.digest} rev:{self.rev} -->",
+                "复核时先比哈希：一样说明数据没动，再比内容；不一样说明数据变了，不等于结论被推翻。",
+                "",
+            ]
+        if self.evidence_key:
+            import hashlib as _h
+            lines.insert(0, "<!-- ev:%s -->" % _h.sha1(self.evidence_key.encode("utf-8")).hexdigest()[:16])
+        if "局限" not in self.body:
+            lines += [
+                "## 局限",
+                "",
+                f"- {self.caveat}",
+                "- 本卡只覆盖此刻能被搜索接口返回的帖子；被限流、被删、被折叠的都看不到。",
+                "- 「没看到」不等于「不存在」。",
+                "",
+            ]
+        return "\n".join(lines)
+
+    def render(self) -> str:
+        return self.header() + self.body + self.footer()
+
+    # ---- 落盘与登记 --------------------------------------------------
+    def write(self, db=None, mids: Iterable[str] = (), extra: str = "") -> Path:
+        """落盘。**同一对象的同一条结论，一天只写一张卡；跨天也不重复。**
+
+        两次修（都是用户当面点出来的）：
+        1. 2026-11-24「已经生成的证据卡又重复生成了」—— 文件名带 `%H%M%S`，
+           monitor 每轮只要结论还是「报警」就再写一张，一天刷出十几张。
+           改法：文件名稳定 + 快照哈希没变就完全不写。
+        2. 2026-11-24「这个和那个重复了，内容都差不多」—— 一张 11-24 的彩礼卡
+           和一张 11-23 的几乎逐字相同，只有「窗口 1128 帖」变成「1193 帖」。
+           根因是**卡片身份被定义成 (对象, 哪一天)**，而证据本身没变，
+           只是我们的观察窗口长大了一天。
+           改法：身份改成 (对象, 结论, 证据正文) —— 正文里剔除随观察变化的
+           窗口/时刻行（`_claim`），跨天命中同一 key 就**不再新建文件**，
+           只在当天 index 里登记一行「复现」，指向首见那张卡。
+        """
+        day = self.at.strftime("%Y%m%d")
+        out = EVID / day
+        out.mkdir(parents=True, exist_ok=True)
+        if db is not None:
+            self.digest = post_hash(db, mids, extra=extra or self.subject)
+        name = "%s-%s.md" % (self.kind, _slug(self.subject))
+        self.path = out / name
+        rev = 1
+        if self.path.exists():
+            old = self.path.read_text(encoding="utf-8", errors="replace")
+            m_h, m_r = _HASHMARK.search(old), _REVMARK.search(old)
+            # 只有「有帖子可哈希」时才信 digest：议题级卡的 mids 是空的，
+            # digest 会退化成常量，正文改了也判「没变」，卡片就永远停在旧口径
+            # （实测 2026-11-24：生孩子警告的卡改完判据表仍显示旧的 spam 六条）。
+            # 判「有没有变」一律看**正文**，不看 digest：
+            # digest 只覆盖「有哪些帖」，而卡片正文还有主体/基线/分层这些
+            # 分析结果。2026-11-24 加了那三段后，digest 没变 → 一直不重写，
+            # 卡片停在旧版本（用户看到的就是「过于平淡」的那张）。
+            same = (old == self.render())
+            if same:
+                self.unchanged = True          # 同一天、同样证据 → 不重写
+                self.index()
+                return self.path
+            if m_r:
+                rev = int(m_r.group(1)) + 1
+            self.rev = rev
+            self.path.write_text(self.render(), encoding="utf-8")
+            self.index()
+            return self.path
+
+        # 跨天去重：找同一对象在**别的日期目录**里的卡，结论与证据正文一致就不再新建
+        earlier = _find_earlier(name, day, self._claim(), self.evidence_key)
+        if earlier is not None:
+            self.path = earlier
+            self.unchanged = True
+            self.repeat_of = earlier.parent.name
+            _note_repeat(out, self)
+            rebuild_index(day)
+            return self.path
+
+        self.rev = rev
+        self.path.write_text(self.render(), encoding="utf-8")
+        self.index()
+        return self.path
+
+    def _claim(self) -> str:
+        """判断「是不是同一条证据」的正文：剔除**整段随观察变化**的内容。
+
+        剔除四类：
+        1. 生成/抓取时刻、快照哈希行；
+        2. `| 窗口 | 1128 帖 |` 这种规模行；
+        3. **`## 0. 战役` 整段** —— 战役是按当天 7 天窗口现算的，叙事、规模、
+           换号速度每天都在变（实测 11-23 与 11-24 的彩礼卡只差这一段，
+           却因为整段文本不等被判成「新证据」，于是重复出卡第三次）；
+        4. `## 2.5~2.8` 之外抓取进来的样本行（转发链/评论采样量随页数变）。
+
+        剩下的（结论、依据表、证据号段、原始材料）才是证据本身。
+        """
+        t = self.render()
+        t = _drop_section(t, "## 0.")
+        t = _CLAIM_DROP.sub("", t)
+        return " ".join(t.split())[:4000]
+
+
+    def index(self) -> None:
+        """登记到 index.md。整表重建而不是追加 —— 追加会让同一张卡留多行。"""
+        rebuild_index(self.path.parent.name)
+        return
+
+    def _index_append(self) -> None:      # 保留旧实现，便于对照
+        idx = self.path.parent / "index.md"
+        row = "| %s | %s | %s | %s | [%s](%s) |" % (
+            self.at.strftime("%H:%M:%S"), self.subject, self.verdict,
+            self.scale or "-", self.path.name, self.path.name,
+        )
+        head = (
+            "# 今日证据卡索引\n\n"
+            "一次抓取只是一次快照；**未命中的卡也在这里**——它们是负样本，"
+            "证明我们不是只挑中的报。\n\n"
+            "| 时刻 | 对象 | 结论 | 规模 | 卡片 |\n|---|---|---|---|---|\n"
+        )
+        if idx.exists():
+            text = idx.read_text(encoding="utf-8")
+            if not text.rstrip().endswith("|"):
+                text = text.rstrip() + "\n"
+            text = text.rstrip() + "\n" + row + "\n"
+        else:
+            text = head + row + "\n"
+        idx.write_text(text, encoding="utf-8")
+
+_HASHMARK = re.compile(r"<!-- hash:(\w+) rev:(\d+) -->")
+_REVMARK = re.compile(r"rev:(\d+)")
+_OBJ = re.compile(r"对象 \*\*(.+?)\*\* · 抓取时刻 \*\*(.+?)\*\*")
+_VD = re.compile(r"> 结论（词表口径）：\*\*(.+?)\*\*(?: · 规模 (.+))?$", re.M)
+
+# 判断「同一条证据」时要剔除的行：随观察时刻/窗口长大的那些，不是证据。
+_CLAIM_DROP = re.compile(
+    r"^.*(抓取时刻|生成时间|快照哈希|更新于|^\| 窗口 \||窗口 \|).*$", re.M)
+
+
+def _drop_section(text: str, head: str) -> str:
+    """删掉以 `head` 开头的那一节（到下一个同级 `## ` 为止）。"""
+    out, skip = [], False
+    for line in text.splitlines():
+        if line.startswith(head):
+            skip = True
+            continue
+        if skip and line.startswith("## "):
+            skip = False
+        if not skip:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _find_earlier(name: str, day: str, claim: str, evidence_key: str = "") -> Path | None:
+    """在更早的日期目录里找同名卡，证据一致就返回它（跨天去重用）。
+
+    先用证据标记（`<!-- ev:... -->`，由哪几个号/哪段文字算出来），
+    没有再退回正文比对 —— 正文里有窗口大小、名单命中数这些每天都在变的数字，
+    单靠正文比会把「同一条证据」当成新的（11-23 与 11-24 的彩礼卡就是这么重复的）。
+    """
+    import hashlib as _h
+    ev = _h.sha1(evidence_key.encode("utf-8")).hexdigest()[:16] if evidence_key else ""
+    if not claim and not ev:
+        return None
+    for d in sorted(EVID.glob("*/")):
+        if not d.is_dir() or d.name == day or not d.name.isdigit():
+            continue
+        f = d / name
+        if not f.exists():
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if ev:
+            m = re.search(r"<!-- ev:(\w+) -->", text)
+            if m and m.group(1) == ev:
+                # 证据相同 ≠ 分析相同。2026-11-25：复联5 那张卡的证据（哪批号）
+                # 一个字没变，但我给卡片加了「触达分层/人群画像/批次注册」三段，
+                # 只凭 ev 相等就判「复现」，结果新分析永远写不进卡里
+                # —— 用户看到的就是「你说了要加，我没看到」。
+                old_claim = " ".join(_CLAIM_DROP.sub("", _drop_section(text, "## 0.")).split())[:4000]
+                if old_claim == claim:
+                    return f
+                continue          # 证据同、分析变 → 当成更新，走正常落盘
+            if m:
+                continue      # 两张卡都带证据标记且不同 → 确实是两条证据
+            # 旧卡没有证据标记（11-24 之前写的）：退回正文比对，别直接跳过
+            # —— 之前这里无条件 continue，导致「老卡没标记 → 永远判新」，
+            # 是彩礼卡重复出第三次的直接原因之一。
+        old = " ".join(_CLAIM_DROP.sub("", _drop_section(text, "## 0.")).split())[:4000]
+        if old == claim:
+            return f
+    return None
+
+
+def _repeats_file(day_dir: Path) -> Path:
+    return day_dir / "repeats.jsonl"
+
+
+def _note_repeat(day_dir: Path, card) -> None:
+    """登记一次「复现」：同一条证据今天又看到，但没变。"""
+    import json
+    row = {"at": card.at.strftime("%m-%d %H:%M:%S"), "kind": card.kind,
+           "subject": card.subject, "verdict": card.verdict, "scale": card.scale or "",
+           "first_day": getattr(card, "repeat_of", ""), "path": str(card.path)}
+    with _repeats_file(day_dir).open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def rebuild_index(day: str | None = None) -> Path:
+    """按目录里实际存在的卡片重写 index.md（表格由文件自己说了算，不由追加顺序决定）。
+
+    追加式登记的历史会留下「同一对象两张卡、结论还相反」的残影（重构期间实测出现过），
+    所以提供这个重写：每张卡从自己的头部解析出 对象/时刻/结论/规模。
+
+    复现（今天又看到、证据没变）不新建文件，登记在 `repeats.jsonl` 里，
+    这里读出来附在表格下面 —— 否则「今天什么都没有」和「今天又确认了一次」看起来一样。
+    """
+    out = EVID / (day or datetime.datetime.now(CST).strftime("%Y%m%d"))
+    rows = []
+    for f in sorted(out.glob("*.md")):
+        if f.name == "index.md":
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        m_o = _OBJ.search(text)
+        m_v = _VD.search(text)
+        obj = m_o.group(1) if m_o else f.stem
+        at = m_o.group(2) if m_o else "-"
+        verd = m_v.group(1) if m_v else "-"
+        scale = (m_v.group(2) or "-").strip() if m_v else "-"
+        rows.append((at, obj, verd, scale, f.name))
+    rows.sort()
+    head = (
+        "# 今日证据卡索引\n\n"
+        "一次抓取只是一次快照；**未命中的卡也在这里**——它们是负样本，"
+        "证明我们不是只挑中的报。\n\n"
+        "| 时刻 | 对象 | 结论 | 规模 | 卡片 |\n|---|---|---|---|---|\n"
+    )
+    body = "".join(
+        "| %s | %s | %s | %s | [%s](%s) |\n" % (a, o, v, sc, n, n) for a, o, v, sc, n in rows
+    )
+    rep = []
+    rf = _repeats_file(out)
+    if rf.exists():
+        import json
+        for line in rf.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            rel = os.path.relpath(r.get("path") or "", out.resolve()).replace("\\", "/")
+            rep.append("| %s | %s | %s | %s | [首见 %s](%s) |\n" % (
+                r.get("at", "-"), r.get("subject", "-"), r.get("verdict", "-"),
+                r.get("scale") or "-", r.get("first_day") or "-", rel))
+    if rep:
+        body += (
+            "\n## 复现（今天又看到，证据没变 —— 不新建文件）\n\n"
+            "| 时刻 | 对象 | 结论 | 规模 | 首见的卡 |\n|---|---|---|---|---|\n"
+            + "".join(rep)
+        )
+    idx = out / "index.md"
+    idx.write_text(head + body, encoding="utf-8")
+    return idx

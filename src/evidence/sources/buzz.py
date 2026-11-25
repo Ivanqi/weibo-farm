@@ -1,0 +1,481 @@
+"""明星热搜营销：证据卡。
+
+## 这份东西回答什么
+
+「这个词上热搜了，是自然火还是有人在推？」——能给出的不是结论，是**可复核的证据**：
+谁先发、小号占多少、有没有一小批没粉的号在同一套标签栈下几分钟内齐发、大V 是什么时候才来的。
+
+## 为什么不是「买榜证据」
+
+榜单接口只给 `desc` 和 `scheme`，**没有热度值、没有付款方**。买没买在我们能看到的数据里
+是不可判定的。可判定的是**上榜之后的内容工程**：小号占位（同标签栈、零赞、短时间内齐发）+
+大V 随后出量。所以卡片标题写「营销」不写「买榜」。
+
+## 输出
+
+`data/evidence/<yyyymmdd>/buzz-<词条>.md`，六段：结论 / 账号结构 / 首发时序 / 打榜信号 /
+同稿 / 怎么复核 + 局限。
+
+## 用法
+
+    python -m scripts.evidence_buzz --word 两京十五日
+    python -m scripts.evidence_buzz --word 两京十五日 --pages 4 --no-write
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))
+
+from scripts import hot_probe as HP                                # noqa: E402
+from src.cohort import shill_signal                                # noqa: E402
+
+from src.evidence import demog as DG
+from src.evidence import regday as RD
+from src.evidence import demand as DM
+from src.evidence import reach as RE
+from src.evidence.card import dbref  # 统一 MongoStore / Database
+from src.evidence import actors as AC
+from src.evidence import baseline as BL
+
+CST = datetime.timezone(datetime.timedelta(hours=8))
+WINDOW_MIN = 5          # 与 shill_signal 的滑动窗一致，写进卡片供读者复核
+
+
+def _t(ts) -> str:
+    if not ts:
+        return "-"
+    try:
+        return datetime.datetime.fromtimestamp(float(ts), CST).strftime("%m-%d %H:%M")
+    except (TypeError, ValueError, OSError):
+        return "-"
+
+def _n(v) -> str:
+    v = v or 0
+    if v >= 10000:
+        return "%d.%d万" % (v // 10000, (v % 10000) // 1000)
+    return str(v)
+
+def _link(mid: str) -> str:
+    return "https://m.weibo.cn/detail/%s" % mid
+
+def _name_shared(names: list[str]) -> str:
+    """昵称里有没有共同的 2~3 字片段（粉丝号常带「成毅/淇/cy」这种团标）。
+
+    为什么要判这个：粉丝团的控评/打投与营销公司的占位，在「同标签栈齐发」上长得一模一样，
+    但性质不同——把粉丝团写成「买榜营销」会让整份证据失效。区分线索是昵称团标与文案库。
+    """
+    from collections import Counter
+    cnt: Counter = Counter()
+    for n in names:
+        n = (n or "").strip()
+        for i in range(len(n)):                    # 1-gram 也要算：团标常常就是一个字（「淇」）
+            cnt[n[i]] += 1
+        for i in range(len(n) - 1):
+            cnt[n[i:i + 2]] += 1
+    if not names:
+        return ""
+    # 优先 2-gram（信息量高），不够再看 1-gram；都要求至少 3 个号共享
+    top2 = [(g, c) for g, c in cnt.items() if len(g) == 2 and c >= max(3, len(names) * 0.5)]
+    if top2:
+        return max(top2, key=lambda x: x[1])[0]
+    top1 = [(g, c) for g, c in cnt.items() if len(g) == 1 and c >= max(3, len(names) * 0.5)]
+    return max(top1, key=lambda x: x[1])[0] if top1 else ""
+
+def _hist(word: str, hours: float = 24.0, limit: int = 12) -> list[dict]:
+    """读 hot_stream 写下的连续采样（同一个词的历史轮次）。"""
+    try:
+        from src.mongo_store import MongoStore, default_db, default_uri
+        db = MongoStore(default_uri(), default_db()).db
+        since = time.time() - hours * 3600
+        rows = list(dbref(db)["hot_signal"].find({"meta.word": word, "at": {"$gte": since}},
+                                          {"_id": 0, "meta": 0}).sort("at", 1).limit(limit))
+        return rows
+    except Exception:                                            # noqa: BLE001
+        return []
+
+def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = None,
+          dem: dict | None = None, reg: dict | None = None,
+          stuffed: dict | None = None) -> dict:
+    """把 probe 的原始结果压成卡片要用的数字。
+
+    `db` 给了才算「同期词条基线」（要读 monitor.hot_posts）；
+    `spread` 是 `src.evidence.audience.collect()` 的结果（要额外请求转发链）。
+    """
+    posts = d["posts"]
+    n = max(1, len(posts))
+    sh = shill_signal(posts)
+    # 打榜组里的号，逐个带上「发布时刻 / 粉丝 / 赞 / 链接」，读者能自己点开
+    by_uid = {p["uid"]: p for p in posts if p.get("uid")}
+    group = []
+    for uid in (sh.get("uids") or []):
+        p = by_uid.get(uid)
+        if not p:
+            continue
+        group.append({
+            "uid": uid, "name": p["name"], "followers": p["followers"],
+            "likes": p["likes"], "when": p["when"], "mid": p["mid"],
+            "text": p["text"], "tags": p["tags"],
+        })
+    group.sort(key=lambda r: r["when"])
+    span = (group[-1]["when"] - group[0]["when"]) / 60 if len(group) >= 2 else 0.0
+
+    buckets = d["buckets"]
+    gram = _name_shared([g["name"] for g in group])
+    hist = _hist(d["kw"])
+    return {
+        "kw": d["kw"], "at": d["at"], "n": d["n"], "name_gram": gram, "hist": hist,
+        "buckets": buckets,
+        "small_share": round((buckets.get("<100", 0) + buckets.get("100-499", 0)) / n, 3),
+        "bigv_share": round(buckets.get("≥50k", 0) / n, 3),
+        "zero_share": round(d["n_zero"] / n, 3),
+        "n_bot": d["n_bot"],
+        "gap_small_bigv_h": round((d["t_bigv"] - d["t_small"]) / 3600, 1)
+        if d["t_small"] and d["t_bigv"] else None,
+        "shill": sh, "group": group, "span_min": round(span, 1),
+        "dup_groups": d["dup_groups"], "tags": d["tags"],
+        "first": posts[:20],
+        # ── 下面三块是「为什么这张卡不平淡」的部分（2026-11-24 加）：
+        # 在推什么（主体与利益方）、跟同期词条比算不算异常、转发者是谁。
+        "actors": AC.actors(posts, d["kw"]),
+        # 量虚度：这个词条的帖里有多少来自「模板化贴标号」（账号级判据，见 src/evidence/tagstuff.py）
+        "stuffed": stuffed or {},
+        "base": BL.read(dbref(db), d["kw"]) if db is not None else {},
+        "spread": spread or {},
+        # 需求侧（评论区）：谁被推到了「要花钱」那一步。转发链不算受众——
+        # 转发是零成本动作，买家只会在评论区露出「票价/几号厅/抢不到」。
+        # 触达层画像（三层人：发帖/转发/评论），来源分别是首屏、转发链、评论区
+        "reach": RE.reach(
+            [{"uid": str(x.get("uid") or ""), "fans": x.get("followers"), "t": x.get("when")}
+             for x in posts],
+            [{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+             for x in ((spread or {}).get("items") or [])],
+            [{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+             for x in ((dem or {}).get("commenters") or [])]),
+        "demand": dem or {},
+        "demog": demog or {},
+        "reg": reg or {},
+    }
+
+def render(c: dict) -> str:
+    w = []
+    A = w.append
+    sh = c["shill"]
+    group = c["group"]
+
+    # ── 判定分档（措辞跟着证据强度走，不跟着「想不想报警」走）
+    gram = c.get("name_gram") or ""
+    if sh.get("hit") and gram:
+        verdict = ("粉丝团控评／打投形态（组织化齐发，昵称带共同团标「%s」）" % gram)
+        level = "中"
+    elif sh.get("hit"):
+        verdict = "一小批低粉号同标签栈齐发（商业投放迹象）"
+        level = "强"
+    else:
+        verdict = "本次抓取里没有成组的同标签栈齐发"
+        level = "无"
+
+    A("# 明星热搜营销 · 证据卡：%s" % c["kw"])
+    A("")
+    A("抓取时间 **%s** · 样本 **%d 条**（综合页 + 实时页去重）· 本次判定强度 **%s**"
+      % (_t(c["at"]), c["n"], level))
+    A("")
+
+    # ── 0 结论
+    A("## 0. 结论")
+    A("")
+    A("- **%s**" % verdict)
+    if group:
+        A("- 证据规模：**%d 个号**在同一套标签栈下齐发，发布时间跨度 **%s 分钟**"
+          % (len(group), c["span_min"]))
+        A("- 标签栈：%s" % " → ".join(sh.get("tags") or []))
+        A("- 这些帖的赞合计 **%s**（%s）" % (sum(g["likes"] or 0 for g in group),
+                                          "、".join(_n(g["likes"]) for g in group[:6])))
+    A("- 账号结构：粉丝 <500 的号占 **%.0f%%**，≥5 万的号占 **%.0f%%**，零赞占 **%.0f%%**"
+      % (c["small_share"] * 100, c["bigv_share"] * 100, c["zero_share"] * 100))
+    if c["gap_small_bigv_h"] is not None:
+        A("- 首发时差：最小号比第一个大V（≥1 万粉）**早 %.1f 小时**" % c["gap_small_bigv_h"]
+          if c["gap_small_bigv_h"] >= 0 else
+          "- 首发时差：第一个大V 比最小号早 %.1f 小时（自然扩散形态）" % -c["gap_small_bigv_h"])
+    A("- 已知自动化账号（主页核验过）在这个词条里出现 **%d** 次" % c["n_bot"])
+    if gram:
+        A("- **性质判定**：这 %d 个号的昵称里都有「%s」，配合同一套控评文案 → 更像"
+          "**粉丝团/打投组**，不是商业投放。它证明「有人在组织发帖」，不证明「有人付钱买榜」。"
+          % (len(group), gram))
+    A("")
+    A("> 读法：「营销迹象」= 有人在做内容工程，不等于平台收了钱。买没买在我们能看到的数据里"
+      "不可判定——榜单接口没有热度值、没有付款方。")
+    A("")
+
+    # ── 1 账号结构
+    A("## 1. 账号结构（这一屏都是谁在发）")
+    A("")
+    A("| 档位 | 帖数 | 占比 |")
+    A("|---|---|---|")
+    for k in ("<100", "100-499", "500-5k", "5k-50k", "≥50k", "未知"):
+        v = c["buckets"].get(k, 0)
+        if v:
+            A("| %s | %d | %.0f%% |" % (k, v, 100 * v / max(1, c["n"])))
+    A("")
+    A("小号（<500 粉）占 %.0f%%、大V（≥5 万粉）占 %.0f%%。正常热搜以小号+中号为主、"
+      "大V 少量跟进；营销的形态是「小号先铺满、大V 稍后补位」。" % (
+          c["small_share"] * 100, c["bigv_share"] * 100))
+    A("")
+
+    # ── 1.5 在推什么（主体与利益方）
+    A("## 1.5 在推什么（主体与利益方）")
+    A("")
+    for _ln in AC.render_lines(c.get("actors") or {}, _t):
+        A(_ln)
+
+    # ── 1.6 与同期词条对照（没有对照组的数字是装饰品）
+    b = (c.get("base") or {}).get("base") or {}
+    if b and b.get("metrics"):
+        A("## 1.6 跟同期词条比（基线对照）")
+        A("")
+        A("同期 **%d** 个词条（近 3 天，每个词 ≥8 条去重账号）的账号结构分布。"
+          % b["n_words"])
+        A("")
+        A("> 口径：这一小节的两侧（本次 / 同期）都只取**连续采样台账**"
+          "（`hot_posts`，每轮搜索页的前几条），与 §1 的首屏样本**不同源**，"
+          "所以百分比不要和 §1 直接对比；能比的是「这个词在同期词条里排第几」。")
+        A("")
+        A("| 指标 | 本次 | 同期中位 | 百分位 | 读法 |")
+        A("|---|---|---|---|---|")
+        for m in b["metrics"].values():
+            v = m["value"]
+            vs = ("%.0f%%" % (v * 100)) if m["label"] != "赞中位" else ("%d" % v)
+            md = ("%.0f%%" % (m["base_median"] * 100)) if m["label"] != "赞中位" else ("%d" % m["base_median"])
+            pc = m["pctile"]
+            if m["label"] == "赞中位":
+                read = "比同期更热" if pc >= 70 else ("比同期更冷" if pc <= 30 else "与同期相当")
+            else:
+                read = "高于同期" if pc >= 70 else ("低于同期" if pc <= 30 else "与同期相当")
+            A("| %s | %s | %s | %.0f | %s |" % (m["label"], vs, md, pc, read))
+        A("")
+        A("> 百分位 = 这个词在同期 %d 个词条里排第几（0 = 最低、100 = 最高）。"
+          "它回答的是「这个结构在同期算不算异常」，不是「这个词比自己平时更异常」。"
+          % b["n_words"])
+        A("")
+
+    # ── 2 首发时序
+    st = c.get("stuffed") or {}
+    if st.get("n"):
+        A("## 2.05 量虚度（这条热搜的帖子有多少是模板化贴标号发的）")
+        A("")
+        A("- 该词条去重后 **%d 条帖**，其中 **%d 条（%.0f%%）** 来自「模板化贴标号」"
+          "（账号级判据：帖均标签 ≥2.5、24h 覆盖 ≥50 个话题、≥20 帖挂 3 个以上话题）。"
+          % (st["n"], st["n_stuffed"], 100 * st["share"]))
+        A("- 这个数是**账号行为**，与词条长什么样无关；它说明「量怎么来的」，"
+          "不说明「谁付的钱」（代运营模板、编辑器默认尾巴都能造成同样形态）。")
+        A("")
+    A("## 2. 首发时序（前 20 条，按发布时间）")
+    A("")
+    A("| 发布 | 账号 | 粉丝 | 赞 | 通道 | 正文/标签 |")
+    A("|---|---|---|---|---|---|")
+    for p in c["first"]:
+        tags = " ".join("#%s#" % t for t in (p.get("tags") or [])[:3])
+        body = (p["text"] or "").replace("|", "/").replace("\n", " ")[:34]
+        A("| %s | [%s](%s) | %s | %s | %s | %s %s |" % (
+            _t(p["when"]), p["name"] or p["uid"], _link(p["mid"]),
+            _n(p["followers"]), _n(p["likes"]), p["sort"], body, tags))
+    A("")
+
+    # ── 2.5 扩散分层 + 2.6 转发者画像（谁先来、谁真的被触达）
+    sp = c.get("spread") or {}
+    if sp.get("layers"):
+        A("## 2.5 扩散分层（谁先来、谁后到）")
+        A("")
+        A("抽样帖：%s" % "、".join(
+            "%s（原帖转发 %s，抓到 %s）" % (u.get("name"), u.get("reposts"), u.get("picked"))
+            for u in sp.get("used") or []))
+        A("")
+        A("| 距原帖发布 | 转发数 | 小号占比 | 大V 占比 | 粉丝中位 |")
+        A("|---|---|---|---|---|")
+        for l in sp["layers"]:
+            A("| %s | %d | %.0f%% | %.0f%% | %s |" % (
+                l["label"], l["n"], l["small"] * 100, l["bigv"] * 100, _n(l.get("fans_median"))))
+        A("")
+        A("营销形态往往是「小号先铺、大V 后接」，自然扩散相反。")
+        A("")
+        A("口径：`repostTimeline` 一页 9 条给的是**最近**的转发，不是最早那批，"
+          "所以这张表看的是「靠近抓取时刻的转发都谁在做」，不是完整时间线。")
+        A("")
+    if sp.get("audience"):
+        a = sp["audience"]
+        A("## 2.6 转发者画像（谁真的被触达）")
+        A("")
+        A("- 样本 **%d** 次转发 / **%d** 个账号" % (a["n"], a["n_uids"]))
+        if a.get("n_gender_known"):
+            g = a["gender"]
+            A("- 性别：女 %.0f%% · 男 %.0f%%（%d 个账号有标注）" % (
+                100 * g.get("f", 0) / a["n_gender_known"],
+                100 * g.get("m", 0) / a["n_gender_known"], a["n_gender_known"]))
+        A("- 粉丝：中位 **%s** · <500 粉占 %.0f%% · ≥5 万粉占 %.0f%%" % (
+            _n(a.get("fans_median")), a["small"] * 100, a["bigv"] * 100))
+        A("")
+        A("这才是「受众」而不是「卖方」：§2 那些是发帖的人（营销方/媒体），这里是转发的人。"
+          "年龄拿不到（他人主页不显示）、地域要逐号查主页、设备字段在搜索接口里混着认证头衔，"
+          "这三项一律不进结论。")
+        A("")
+
+    # ── 2.7 需求侧（评论区里的钱）
+    # 必须用 A() 往 L 里追加：L 是在上面的分支里才创建的局部变量，
+    # 这里写 `L += ...` 会在未命中分支时 UnboundLocalError（2026-11-25 出卡直接崩，
+    # 命令还返回 exit 0，什么都没写）。
+    dg = c.get("demog") or {}
+    if dg:
+        A("## 2.75 互动者画像（性别 / 年龄 / 属地）")
+        A("")
+        for _line in DG.lines(dg, label="互动者"):
+            A(_line)
+        A("")
+    dm = c.get("demand") or {}
+    if dm.get("commerce") or dm.get("content"):
+        A("## 2.7 谁在为它花钱（评论区的钱味）")
+        A("")
+        A("抽样帖：%s" % "、".join(
+            "%s（%s，评论 %s，抓到 %d）" % (
+                u.get("name"), "生意帖" if u["group"] == "commerce" else "内容帖",
+                u.get("comments"), u.get("picked") or 0)
+            for u in dm.get("used") or []))
+        A("")
+        A("| 组 | 评论数 | 交易词占比 | 意愿词占比 | 说话者粉中位 | <500 粉占 | ≥5万粉占 |")
+        A("|---|---|---|---|---|---|---|")
+        for key, label in (("commerce", "商业动作帖"), ("content", "纯内容帖")):
+            g = dm.get(key) or {}
+            if not g.get("n"):
+                continue
+            A("| %s | %d | %.0f%% | %.0f%% | %s | %s | %s |" % (
+                label, g["n"], g["transact_share"] * 100, g["desire_share"] * 100,
+                _n(g.get("fans_median")),
+                ("%.0f%%" % (g["low_fan"] * 100)) if g.get("low_fan") is not None else "-",
+                ("%.0f%%" % (g["bigv"] * 100)) if g.get("bigv") is not None else "-"))
+        A("")
+        gap = dm.get("transact_gap")
+        if gap is not None:
+            A("交易词差值 **%+.1f 个百分点**（商业帖 − 内容帖）：%s" % (
+                gap,
+                "生意帖确实把人拉到了谈价格这一步" if gap >= 3 else
+                ("两组差不多——说明这条营销还没把人从「看预告」推到「问票价」"
+                 if abs(gap) < 3 else "内容帖反而更多谈钱，商业帖的转化不如自然讨论")))
+            A("")
+        g = dm.get("commerce") or {}
+        if g.get("samples"):
+            A("商业帖里谈钱的原文：")
+            A("")
+            for t in g["samples"]:
+                A("- " + " ".join(str(t).split()))
+            A("")
+        A("> 三个不同的人群，别混：**传播者**（§1 发帖的人，多是营销方/媒体）、"
+          "**触达**（§2.6 转发的人，零成本动作、多是尾部小号）、"
+          "**转化**（这一节：在评论区问票价/抢票/退票的人）。")
+        A("")
+        A("> 硬边界：微博不给票房、预售、购票转化。这里量的是**公开表达的购买意愿**，"
+          "不是成交。要成交数据得接猫眼/淘票票的想看数与预售票房，那是另一条数据源。")
+        A("")
+        # 意愿指数：把交易词/意愿词压成 0~100，让不同品类的卡能横向比
+        pool = dm.get("content") if (dm.get("content") or {}).get("n") else (dm.get("commerce") or {})
+        ix = DM.index(pool)
+        if ix.get("score") is not None:
+            A("**意愿指数 %d/100（%s）** — 交易词 %.1f%%、意愿词 %.1f%%；"
+              "口径：交易词占比到 %.0f%% 记满 60 分、意愿词到 %.0f%% 记满 40 分，"
+              "分母是先验上限，不是同期对照，所以它只能横向比、不能当绝对值看。"
+              % (ix["score"], ix["band"], ix["transact"] * 100, ix["desire"] * 100,
+                 DM.IDX_TRANSACT_FULL * 100, DM.IDX_DESIRE_FULL * 100))
+            if c.get("index_pct") is not None:
+                A("历史台账里排第 **%d** 百分位（样本 %d 张卡）：这只能说明「在这批词条里相对高低」，"
+                  "分母没有复校，不要当行业基准。"
+                  % (c["index_pct"], c.get("index_n") or 0))
+                A("")
+
+    rc = c.get("reach") or {}
+    if rc and rc.get("tiers"):
+        for line in RE.render_lines(rc):
+            A(line)
+
+    # ── 2.9 批次注册：同一天建的号（注册时间改不了，内容/粉丝都能改）
+    rg = c.get("reg") or {}
+    for line in RD.lines(rg.get("groups") or [], rg.get("checked") or 0, rg.get("total") or 0):
+        A(line)
+
+    # ── 3 打榜信号
+    A("## 3. 打榜/控评信号（买榜看不到，这个看得见）")
+    A("")
+    if group:
+        A("判据：同一套「前两个标签」的号 ≥3 个、粉丝 <500 或未知、赞中位 ≤2、发布时间落在"
+          "**滑动 %d 分钟窗**内。命中 **%d 个号**，跨度 **%s 分钟**。"
+          % (WINDOW_MIN, len(group), c["span_min"]))
+        A("")
+        A("| 发布 | 账号 | uid | 粉丝 | 赞 | 正文 | 链接 |")
+        A("|---|---|---|---|---|---|---|")
+        for g in group:
+            A("| %s | %s | %s | %s | %s | %s | [点开](%s) |" % (
+                _t(g["when"]), g["name"] or "-", g["uid"], _n(g["followers"]),
+                _n(g["likes"]), (g["text"] or "").replace("|", "/").replace("\n", " ")[:40],
+                _link(g["mid"])))
+        A("")
+        A("**这批号的时间跨度只有 %s 分钟**——人做不到「各自独立地」在 %s 分钟内发同一套标签栈。"
+          % (c["span_min"], c["span_min"]))
+    else:
+        A("未命中。这个样本里没有 ≥3 个低粉号在同一套标签栈下 5 分钟内齐发。")
+        A("")
+        A("注意：打榜是流式的，一次抓取抓不到不代表不存在；`scripts/hot_stream.py` 每 4 分钟"
+          "采一次热榜前 8 个词，就是为补这个缺口。")
+    A("")
+
+    # ── 4 同稿
+    A("## 4. 同稿（4-gram 包含率 ≥0.5 的号）")
+    A("")
+    if c["dup_groups"]:
+        for g in c["dup_groups"][:5]:
+            uids = {x["uid"] for x in g}
+            same = "" if len(uids) == len(g) else "（其中 %d 条来自同一账号）" % (len(g) - len(uids))
+            A("- **%d 个号**%s：%s" % (len(uids), same, "、".join(
+                "%s（%s 粉）" % (x["name"] or x["uid"], _n(x["followers"])) for x in g)))
+            A("  > %s" % (g[0]["text"] or "").replace("\n", " ")[:80])
+    else:
+        A("无。都在各写各的——这种情况下「同稿」这条判据帮不上忙，"
+          "要靠第 3 段的标签栈齐发。")
+    A("")
+
+    # ── 6 连续采样台账（同一个词不同轮次）
+    hist = c.get("hist") or []
+    if hist:
+        A("## 6. 连续采样台账（这个词最近 %d 轮）" % len(hist))
+        A("")
+        A("| 时刻 | 帖 | 低粉 | 零赞 | 打榜 | 号数 | 标签栈 |")
+        A("|---|---|---|---|---|---|---|")
+        for r in hist:
+            A("| %s | %s | %s | %s | %s | %s | %s |" % (
+                _t(r.get("at")), r.get("n_posts"), r.get("low_fan"),
+                r.get("zero_like"), "命中" if r.get("shill_hit") else "-",
+                r.get("shill_accounts") or 0,
+                "→".join((r.get("shill_tags") or [])[:2])))
+        n_hit = sum(1 for r in hist if r.get("shill_hit"))
+        A("")
+        A("这一时段 %d 轮里 **%d 轮命中**——打榜是流式的，单次抓取抓不到不代表不存在，"
+          "这也是为什么要有 `hot_stream` 连续采样。" % (len(hist), n_hit))
+        A("")
+
+    # ── 5 复核与局限
+    A("## 5. 怎么自己复核 + 这份卡的局限")
+    A("")
+    A("**复核**：点第 3 段每行的「点开」，看三件事——① 发布时间是否真的只差几分钟"
+      "② 粉丝数是否真的几十几百 ③ 标签栈是否一模一样。")
+    A("")
+    A("**局限**：")
+    A("- 样本是搜索接口给的**一屏（几十到上百条）**，不是全量；漏掉的不等于不存在。")
+    A("- 「同标签栈齐发」也可能是**超话/粉丝团**的正常行为（粉丝自发带同一套标签）。"
+      "区分点：粉丝团一般有互动（赞/评不为 0）、号有历史内容；这次这批赞合计 %s。"
+      % (sum(g["likes"] or 0 for g in group) if group else 0))
+    A("- 不能推断付款关系。平台榜单接口不提供热度值与投放方，任何「某某买了热搜」的结论"
+      "都超出这份数据能支持的范围。")
+    A("- 抓取时刻的账号数据是快照，粉丝数会变；跨天复核会出现差异。")
+    A("")
+    return "\n".join(w)

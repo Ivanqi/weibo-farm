@@ -1,0 +1,240 @@
+"""账号属性：性别 / 粉丝 / 认证 / 简介——以及「年龄、地区拿不到」的实证。
+
+## 能拿到的
+
+`m.weibo.cn/api/container/getIndex?type=uid&value=<uid>`（一次请求）返回 29 个字段，其中
+对我们有用的是：`gender`（m / f）、`followers_count`（可能是 `"10.9万"` 这种串）、
+`statuses_count`、`verified` / `verified_type` / `verified_reason`、`description`。
+
+`user_timeline` 返回的 `user` 对象同样带 `gender`，但它少了 `statuses_count`——
+判「按秒发帖」要靠总帖数，所以属性采集走 container 接口，时间线接口只用来算节奏。
+
+## 年龄与属地（2026-11-25 更正：能拿到）
+
+`https://weibo.com/ajax/profile/detail?uid=<uid>` 返回 `birthday` 与 `ip_location`
+（还有 `created_at` 注册时间）。两个坑：
+1. 这个接口**拒收跨站 Referer**——必须带 `Referer: https://weibo.com/`，
+   带 `m.weibo.cn` 或不带都是 403（实测两个号同结论，与账号无关）；
+2. 它不需要 PC 登录态：把 `accounts.json` 里移动端 cookie 以 `domain=.weibo.com`
+   设进去就能用（`Session.request(..., referer=...)` 已经支持）。
+
+所以现在的分工：`container/getIndex` 给性别/粉丝/认证/简介，`profile/detail` 给
+生日/属地/注册日。两者都拿不到的只有「用户没填」的情况，卡片里按覆盖率如实标。
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CACHE = ROOT / "data" / "vet" / "demog.json"
+API = "https://m.weibo.cn/api/container/getIndex?type=uid&value=%s"
+# 生日/属地/注册日只在这个接口里；它**只认 weibo.com 的 Referer**
+DETAIL_API = "https://weibo.com/ajax/profile/detail?uid=%s"
+CAP = int(os.environ.get("DEMOG_CAP", "60"))
+
+_KIND = {"m": "男", "f": "女", "": "未知"}
+
+
+def _int(v):
+    try:
+        from src.vetting import _int as _i
+        return _i(v)
+    except Exception:                              # noqa: BLE001
+        try:
+            return int(float(v))
+        except Exception:                          # noqa: BLE001
+            return None
+
+
+def load_cache() -> dict:
+    try:
+        return json.loads(CACHE.read_text(encoding="utf-8"))
+    except Exception:                              # noqa: BLE001
+        return {}
+
+
+def save_cache(c: dict) -> None:
+    try:
+        CACHE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
+    except Exception:                              # noqa: BLE001
+        pass
+
+
+def profile(get_json, uid: str, cache: dict | None = None) -> dict:
+    """一个号的属性。带缓存（同一号一次会话只问一次）。"""
+    uid = str(uid)
+    if cache is not None and uid in cache:
+        return cache[uid]
+    out = {"uid": uid, "ok": False, "gender": "", "fans": None, "posts": None,
+           "verified": False, "desc": "", "name": "", "at": time.time()}
+    try:
+        r = get_json(API % uid) or {}
+        u = ((r.get("data") or {}).get("userInfo")) or {}
+        if u:
+            out.update({
+                "ok": True,
+                "gender": (u.get("gender") or "").lower(),
+                "fans": _int(u.get("followers_count")),
+                "posts": _int(u.get("statuses_count")),
+                "verified": bool(u.get("verified")),
+                "desc": (u.get("description") or "")[:60],
+                "name": u.get("screen_name") or "",
+            })
+    except Exception as e:                         # noqa: BLE001
+        out["why"] = "%s: %s" % (type(e).__name__, e)
+    if cache is not None:
+        cache[uid] = out
+    return out
+
+
+def harvest(get_json, uids: list[str], cap: int = CAP, cache: dict | None = None,
+            throttle: float = 1.2) -> list[dict]:
+    """最多问 cap 个号，每个之间停 throttle 秒（配额车道统一限速，这里只防打太快）。"""
+    out, seen = [], set()
+    for uid in uids:
+        uid = str(uid)
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        if len(out) >= cap:
+            break
+        out.append(profile(get_json, uid, cache))
+        if len(out) < cap:
+            time.sleep(throttle)
+    return out
+
+
+def summarize(profiles: list[dict], details: list[dict] | None = None) -> dict:
+    """性别分布 + 粉丝档 +（有 detail 时）年龄档与属地。分母只用「问到了」的号。"""
+    ok = [p for p in profiles if p.get("ok")]
+    g = {"m": 0, "f": 0, "": 0}
+    for p in ok:
+        g[p.get("gender") if p.get("gender") in g else ""] += 1
+    fans = sorted([p["fans"] for p in ok if p.get("fans") is not None])
+    out = {
+        "n": len(ok),
+        "n_tried": len(profiles),
+        "gender": g,
+        "female_share": round(g["f"] / len(ok), 3) if ok else None,
+        "fans_median": fans[len(fans) // 2] if fans else None,
+        "verified": sum(1 for p in ok if p.get("verified")),
+    }
+    ds = [d for d in (details or []) if d.get("ok")]
+    if ds:
+        age, ip, bd_n = {}, {}, 0
+        for d in ds:
+            k = _age_bucket(d.get("age"))
+            age[k] = age.get(k, 0) + 1
+            if d.get("birthday"):
+                bd_n += 1
+            loc = (d.get("ip") or "").strip()
+            if loc:
+                ip[loc] = ip.get(loc, 0) + 1
+        out.update({
+            "n_detail": len(ds),
+            "age": dict(sorted(age.items(), key=lambda kv: -kv[1])),
+            "birthday_share": round(bd_n / len(ds), 3),
+            "ip": dict(sorted(ip.items(), key=lambda kv: -kv[1])[:8]),
+        })
+    return out
+
+
+def lines(s: dict, label: str = "评论者") -> list[str]:
+    """渲染成卡片里的一行 + 一句局限。"""
+    if not s or not s.get("n"):
+        return []
+    g = s["gender"]
+    share = "%.0f%%" % (100 * s["female_share"]) if s.get("female_share") is not None else "-"
+    out = ["- %s画像（问到 %d 个号，尝试 %d）：性别 男 %d / 女 %d / 未知 %d（女 %s）· "
+           "粉丝中位 %s · 认证 %d 个" % (
+               label, s["n"], s["n_tried"], g["m"], g["f"], g[""],
+               share, s.get("fans_median"), s.get("verified", 0))]
+    if s.get("n_detail"):
+        age = s.get("age") or {}
+        tot = sum(age.values()) or 1
+        top = " / ".join("%s %d（%.0f%%）" % (k, v, 100 * v / tot)
+                         for k, v in list(age.items())[:4])
+        out.append("- 年龄（有生日的 %d/%d = %.0f%%）：%s" % (
+            round(s.get("birthday_share", 0) * s["n_detail"]), s["n_detail"],
+            100 * s.get("birthday_share", 0), top or "-"))
+        ip = s.get("ip") or {}
+        if ip:
+            tot2 = sum(ip.values()) or 1
+            out.append("- 属地（当前自报 IP，前 %d）：%s" % (
+                len(ip), " / ".join("%s %.0f%%" % (k, 100 * v / tot2) for k, v in ip.items())))
+    out.append("- 口径：性别/粉丝来自 `container/getIndex`；生日与属地来自 "
+               "`weibo.com/ajax/profile/detail`（必须带 `Referer: https://weibo.com/`）。"
+               "**属地是当前自报 IP，不是注册地**；年龄只对填了生日的号可算，"
+               "没填的按「未知」单列，不并进任何一档。")
+    return out
+
+WEIBO_REFERER = "https://weibo.com/"
+
+
+def detail(get_json, uid: str, cache: dict | None = None) -> dict:
+    """生日 / 属地 / 注册日。`get_json` 必须能带 `Referer: https://weibo.com/`。"""
+    uid = str(uid)
+    key = "d:" + uid
+    if cache is not None and key in cache:
+        return cache[key]
+    out = {"uid": uid, "ok": False, "birthday": "", "ip": "", "reg_day": "",
+           "age": None, "at": time.time()}
+    try:
+        from src.vetting import profile_detail
+        d = profile_detail(get_json, uid) or {}
+        if d:
+            bd = (d.get("birthday") or "").strip()
+            age = None
+            for fmt in ("%Y-%m-%d", "%m-%d"):
+                try:
+                    if fmt == "%Y-%m-%d":
+                        y = int(bd.split("-")[0])
+                        age = _now_year() - y
+                    break
+                except Exception:                  # noqa: BLE001
+                    continue
+            out.update({"ok": True, "birthday": bd, "ip": (d.get("ip") or "").strip(),
+                        "reg_day": (d.get("reg_day") or ""), "age": age})
+    except Exception as e:                         # noqa: BLE001
+        out["why"] = "%s: %s" % (type(e).__name__, e)
+    if cache is not None:
+        cache[key] = out
+    return out
+
+
+def _now_year() -> int:
+    import datetime as _dt
+    return _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).year
+
+
+AGE_BUCKETS = ((0, 18, "≤18"), (19, 24, "19-24"), (25, 29, "25-29"),
+               (30, 34, "30-34"), (35, 39, "35-39"), (40, 200, "40+"))
+
+
+def _age_bucket(age) -> str:
+    if not isinstance(age, int):
+        return "未知"
+    for lo, hi, name in AGE_BUCKETS:
+        if lo <= age <= hi:
+            return name
+    return "未知"
+
+def harvest_details(get_json, uids: list[str], cap: int = CAP,
+                    cache: dict | None = None, throttle: float = 1.2) -> list[dict]:
+    """生日/属地/注册日。get_json 必须是能带 weibo.com Referer 的那个。"""
+    out, seen = [], set()
+    for uid in uids:
+        uid = str(uid)
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        if len(out) >= cap:
+            break
+        out.append(detail(get_json, uid, cache))
+        if len(out) < cap:
+            time.sleep(throttle)
+    return out

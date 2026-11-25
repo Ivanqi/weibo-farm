@@ -1,0 +1,265 @@
+"""跨进程请求预算——一个文件里的令牌桶，所有采集进程共用。
+
+## 为什么需要
+
+以前每个进程各睡各的：monitor 一轮 167 个请求（0.10 qps）、cascade 每 5 分钟 45 个
+（0.15 qps）、hot_watch / hot_stream / 养号各一套。**它们互不知情**，某一路卡住时
+另外几路会挤在同一分钟里打——403 从「偶发」变「常态」，而每一发 403 都要退避 20 秒。
+
+这里把「总配额」放到一个共享状态里：
+
+- 总量 `WF_QPS`（默认 0.35 次/秒，实测安全水位 0.4 以内）
+- 按车道分权重：`monitor` / `cascade` / `hot` / `act`（养号） / `other`
+- 每车道一个令牌桶，桶容量 = 速率 × 30 秒（允许一次小爆发，不至于把一轮采集拖死）
+- 任何一路吃到 403 → 该车道冷却 `COOL_S` 秒，冷却期内速率减半
+
+## 车道怎么定
+
+进程启动时设 `WF_LANE`（各入口已经设好）；没设就是 `other`。一次请求从哪条车道
+扣配额，看的是**发起它的进程**，不是 URL。
+
+## 跨进程锁
+
+Windows 上没有可靠的 `flock`，用「独占创建 + 过期抢占」：
+`data/.ratelimit.lock` 由 `O_CREAT|O_EXCL` 建，超过 5 秒视为死锁残留直接抢。
+
+## 看现状
+
+    bash mongo.sh 之外： python -m src.ratelimit
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# 2026-11-25 由 0.35 抬到 0.40：七个常驻 + 证据卡补料同时跑时，monitor 排队
+# 占一轮 60~80%（实测 15.3 秒/请求）。0.40 是「再高就该怀疑风控」的界线。
+TOTAL_QPS = float(os.environ.get("WF_QPS", "0.40"))
+COOL_S = float(os.environ.get("WF_RL_COOL", "60"))
+COOL_FACTOR = float(os.environ.get("WF_RL_COOL_FACTOR", "0.5"))
+BURST_S = float(os.environ.get("WF_RL_BURST", "30"))     # 桶容量 = 速率 × 30 秒
+# 但桶容量不能小于这个数：一次性脚本（日报、证据卡、回填）车道速率只有 0.017/s，
+# 桶容量若按 0.5 算，**每个请求都要等 60 秒**——2026-11-23 日报因此直接超时 300 秒
+# （3 条评论 × 3 页 = 9 个请求）。给个最小爆发额度，短任务不必排队。
+BURST_MIN = float(os.environ.get("WF_RL_BURST_MIN", "12"))
+LOCK_STALE_S = 5.0
+
+# 权重按实测用量分：monitor 16 议题约 167 请求/轮，cascade 45/5 分钟，
+# hot 每 5 分钟 1 个快照 + 少量词条，养号一天几条评论。
+#
+# 2026-11-24 按用户定的方向改配比：**采集预算 60% 跟榜、40% 守议题**。
+# 采集侧只有两条车道（monitor=守议题、hot=跟榜），它们在采集预算里占
+# monitor 0.20 : hot 0.30 = 40% : 60%；cascade（级联采样）与养号不参与这个配比，
+# 各自保留 0.30 / 0.10，other 0.10。合计 1.00。
+WEIGHTS = {
+    "monitor": float(os.environ.get("WF_W_MONITOR", "0.18")),
+    "cascade": float(os.environ.get("WF_W_CASCADE", "0.26")),
+    "hot": float(os.environ.get("WF_W_HOT", "0.28")),
+    # card 是「证据卡补料」专用车道：转发链 + 评论 + 主页属性 + 注册日，
+    # 一次出卡 40~80 个请求。放在 other 车道（0.035/s）时每个请求等 28 秒，
+    # 一张卡要 30 分钟，命令超时后卡片永远停在「只有发帖层有样本」。
+    # 采集侧的 60/40 没有动：hot 0.28 : monitor 0.18 ≈ 61 : 39。
+    "card": float(os.environ.get("WF_W_CARD", "0.12")),
+    "act": float(os.environ.get("WF_W_ACT", "0.08")),
+    "other": float(os.environ.get("WF_W_OTHER", "0.08")),
+}
+
+# 每车道的最小爆发额度（不足则用 BURST_MIN）。card 一次要发 40~80 个请求，
+# 桶容按速率×30 秒只有 4~5 个，等于每个请求都排队。
+LANE_BURST = {
+    "card": float(os.environ.get("WF_RL_BURST_CARD", "40")),
+}
+
+
+def _path() -> Path:
+    return Path(os.environ.get("WF_RL_FILE") or (ROOT / "data" / ".ratelimit.json"))
+
+
+def _lock_path() -> Path:
+    return _path().with_suffix(".lock")
+
+
+def lane() -> str:
+    """当前进程的车道（由入口脚本设 WF_LANE，没设就是 other）。"""
+    return (os.environ.get("WF_LANE") or "other").strip() or "other"
+
+
+def rate_of(name: str) -> float:
+    """车道速率（次/秒）：总配额 × 归一化权重。"""
+    total_w = sum(w for w in WEIGHTS.values() if w > 0) or 1.0
+    return TOTAL_QPS * max(0.0, WEIGHTS.get(name, WEIGHTS["other"])) / total_w
+
+
+def effective_rate(name: str, state: dict, now: float | None = None) -> float:
+    """冷却期内速率减半——403 说明我们打快了，先降速而不是继续撞。"""
+    now = time.time() if now is None else now
+    cool = float((state.get("cool") or {}).get(name, 0.0))
+    return rate_of(name) * (COOL_FACTOR if now < cool else 1.0)
+
+
+# ---------------- 状态读写 ----------------
+
+def _load() -> dict:
+    p = _path()
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"v": 1, "lanes": {}, "cool": {}, "n": {}}
+
+
+def _save(state: dict) -> None:
+    """原地重写，不做 tmp+replace。
+
+    为什么要改：Windows 上 `os.replace()` 在目标文件被任何进程打开时抛
+    `PermissionError`（共享冲突）。并发采集时 `.ratelimit.json` 几乎一直在被读写，
+    实测把请求路径直接打崩（报错伪装成「没有可用采集号」）。锁柄常开 + 原地写就没这步。
+    """
+    p = _path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(json.dumps(state, ensure_ascii=False))
+        f.flush()
+        os.fsync(f.fileno())
+
+
+class _Lock:
+    """跨进程互斥：Windows 用 `msvcrt.locking`，POSIX 用 `fcntl.flock`。
+
+    不用「独占创建 + 删除」那套：那需要锁文件本身被删/重建，而删文件在 Windows 上
+    与并发打开抢共享冲突；锁柄常开则没有这一步。
+    """
+
+    def __enter__(self) -> "_Lock":
+        p = _lock_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(p, "a+b")
+        deadline = time.time() + LOCK_STALE_S
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    self.f.seek(0)
+                    msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() > deadline:
+                    return self          # 抢占：宁可这一次可能超发，也不要让采集卡死
+                time.sleep(0.02)
+
+    def __exit__(self, *exc) -> None:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.f.close()
+
+
+def _refill(slot: dict, name: str, state: dict, now: float) -> dict:
+    rate = effective_rate(name, state, now)
+    cap = max(BURST_MIN, LANE_BURST.get(name, 0.0), rate * BURST_S)
+    tokens = float(slot.get("tokens", cap))
+    ts = float(slot.get("ts", now))
+    tokens = min(cap, tokens + max(0.0, now - ts) * rate)
+    return {"tokens": tokens, "ts": now, "rate": rate, "cap": cap}
+
+
+# 进程内累计：这个进程为了令牌一共等了多久、取了多少个。
+# 复盘时「一轮 20 分钟」里八成是站着排队，但历史上没有一行日志记过它
+# （2026-11-25 复盘：86.8% 的时间落在无标记的「其他」里）。
+STATS = {"wait": 0.0, "taken": 0, "calls": 0}
+
+
+def take(name: str | None = None, n: int = 1, timeout: float = 120.0) -> float:
+    """扣 n 个令牌；不够就等。返回实际等待秒数（供日志用），并计入 STATS。"""
+    waited = _take(name, n, timeout)
+    STATS["wait"] += waited
+    STATS["taken"] += n
+    STATS["calls"] += 1
+    return waited
+
+
+def snapshot() -> dict:
+    """本进程的配额账：等待总秒数 / 取出令牌数 / 调用次数。"""
+    return dict(STATS)
+
+
+def _take(name: str | None, n: int, timeout: float) -> float:
+    name = name or lane()
+    waited = 0.0
+    t0 = time.time()
+    while True:
+        now = time.time()
+        with _Lock():
+            state = _load()
+            slot = _refill((state.get("lanes") or {}).get(name) or {}, name, state, now)
+            if slot["tokens"] >= n:
+                slot["tokens"] -= n
+                state.setdefault("lanes", {})[name] = slot
+                counts = state.setdefault("n", {})
+                counts[name] = int(counts.get(name, 0)) + n
+                _save(state)
+                return waited
+            need = (n - slot["tokens"]) / max(1e-9, slot["rate"])
+            state.setdefault("lanes", {})[name] = slot
+            _save(state)
+        if time.time() - t0 > timeout:
+            return waited
+        nap = max(0.02, min(need, 0.5))
+        time.sleep(nap)
+        waited += nap
+
+
+def note_403(name: str | None = None) -> float:
+    """吃到 403：该车道进入冷却（速率减半）。返回冷却截止时间戳。"""
+    name = name or lane()
+    until = time.time() + COOL_S
+    with _Lock():
+        state = _load()
+        state.setdefault("cool", {})[name] = until
+        _save(state)
+    return until
+
+
+def usage() -> dict:
+    """当前各车道的状态（速率、令牌、是否冷却、累计请求数）。"""
+    state = _load()
+    now = time.time()
+    out = {}
+    for name in WEIGHTS:
+        slot = _refill((state.get("lanes") or {}).get(name) or {}, name, state, now)
+        cool = float((state.get("cool") or {}).get(name, 0.0))
+        out[name] = {
+            "rate": round(rate_of(name), 4),
+            "eff_rate": round(slot["rate"], 4),
+            "tokens": round(slot["tokens"], 2),
+            "cap": round(slot["cap"], 2),
+            "cooling_s": max(0.0, round(cool - now, 1)),
+            "total": int((state.get("n") or {}).get(name, 0)),
+        }
+    return {"total_qps": TOTAL_QPS, "lane": lane(), "lanes": out}
+
+
+def main() -> int:
+    u = usage()
+    print("总配额 %.2f 次/秒 · 当前进程车道 %s" % (u["total_qps"], u["lane"]))
+    print("%-9s %7s %7s %8s %7s %9s %8s" % ("车道", "速率", "生效", "令牌", "桶容", "冷却(s)", "累计"))
+    for name, s in u["lanes"].items():
+        print("%-9s %7.3f %7.3f %8.2f %7.1f %9.1f %8d" % (
+            name, s["rate"], s["eff_rate"], s["tokens"], s["cap"], s["cooling_s"], s["total"]))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

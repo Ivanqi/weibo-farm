@@ -1,0 +1,10 @@
+requests>=2.31.0
+urllib3>=2.0.0
+PyYAML>=6.0.1
+qrcode[pil]>=7.4.2
+
+# 可选：归一化 / 图分析（scripts/ 与 tests/ 用到，主引擎不依赖）
+opencc-python-reimplemented>=0.1.7
+networkx>=3.0
+# 可选：截图文字（L2 第 5b 步兜底；装不上就自动跳过，不报错）
+rapidocr-onnxruntime>=1.4.0

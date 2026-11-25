@@ -1,0 +1,124 @@
+"""登录态体检：Cookie 还有几天寿命，什么时候该重扫。
+
+## 为什么要单独查
+
+Cookie 不会「报错」，它只会**静默失效**：
+
+    GET m.weibo.cn/api/config      → {"data": {"login": false}}
+    GET m.weibo.cn/api/container/… → {"ok": -100, "url": ".../passport/sso/signin"}
+
+抓取端拿到的是一个空结果，不抛异常，于是热搜快照停拍、monitor 一轮轮空转，
+表面上进程都活着（2026-11-20 20:20 就这样停了 85 分钟才被发现）。
+
+## 寿命怎么算
+
+`SSOLoginState` 这个 Cookie 里是**登录那一刻的 unix 时间戳**，比我们自己记的元数据可靠。
+实测：1894260514 于 2026-11-06 00:25 登录，2026-11-20 20:20 失效 —— **约 15 天**。
+
+    python -m scripts.login_check               # 体检
+    python -m scripts.login_check --warn-days 12 # 剩不到 3 天就提醒
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from src.antiban import AccountStore                     # noqa: E402
+from src.config import load                              # noqa: E402
+from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
+from src.session import Session                          # noqa: E402
+
+DEFAULT_TTL_DAYS = 15.0
+
+
+def login_at(st) -> float:
+    """从 SSOLoginState 取登录时刻（秒）。取不到返回 0。"""
+    raw = (st.cookies or {}).get("SSOLoginState") or ""
+    try:
+        ts = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return ts if 1e9 < ts < 1e11 else 0.0
+
+
+def check_one(cfg, st) -> dict:
+    at = login_at(st)
+    age = (time.time() - at) / 86400 if at else None
+    s = Session(cfg, {"uid": st.uid, "cookies": st.cookies,
+                      "fingerprint": st.fingerprint})
+    try:
+        d = s.get_json("https://m.weibo.cn/api/config") or {}
+        ok = bool((d.get("data") or {}).get("login"))
+        err = ""
+    except Exception as e:                                # noqa: BLE001
+        ok, err = False, f"{type(e).__name__}: {e}"[:80]
+    return {"uid": st.uid, "nickname": st.nickname, "ok": ok, "err": err,
+            "login_at": at, "age_days": age,
+            "left_days": (DEFAULT_TTL_DAYS - age) if age is not None else None,
+            "crawl": bool(getattr(st, "crawl", True)),
+            "act": bool(getattr(st, "act", True))}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="检查微博账号登录态剩余寿命")
+    ap.add_argument("--warn-days", type=float, default=12.0,
+                    help="登录超过这么多天就提醒（默认 12，即剩 3 天）")
+    ap.add_argument("--no-store", action="store_true", help="不写 monitor.login_check")
+    a = ap.parse_args()
+
+    cfg = load()
+    store = AccountStore(cfg.path(cfg.get("storage.accounts_file")))
+    rows = [check_one(cfg, st) for st in store.active()]
+    if not rows:
+        print("账号池为空")
+        return 2
+
+    print(f"{'uid':>12} {'昵称':<12} {'登录于':<12} {'已登录':>6} {'剩余':>6}  状态")
+    print("-" * 76)
+    bad = []
+    for r in rows:
+        at = (time.strftime("%m-%d %H:%M", time.localtime(r["login_at"]))
+              if r["login_at"] else "未知")
+        age = f"{r['age_days']:.1f}天" if r["age_days"] is not None else "?"
+        left = r["left_days"]
+        left_s = f"{left:.1f}天" if left is not None else "?"
+        if not r["ok"]:
+            state = "❌ 已失效，需要重扫"
+            bad.append(r)
+        elif left is not None and left <= 0:
+            state = "⚠ 超期但还活着（可能续过），建议重扫"
+            bad.append(r)
+        elif r["age_days"] is not None and r["age_days"] >= a.warn_days:
+            state = "⚠ 快过期"
+            bad.append(r)
+        else:
+            state = "ok"
+        role = ("采集" if r["crawl"] else "") + ("/养号" if r["act"] else "")
+        print(f"{r['uid']:>12} {(r['nickname'] or '')[:11]:<12} {at:<12} "
+              f"{'是' if r['ok'] else '否':>6} {left_s:>6}  {state}  {role}")
+
+    if not a.no_store:
+        db = MongoStore(default_uri(), default_db())
+        ts = time.time()
+        for r in rows:
+            db.client["monitor"]["login_check"].insert_one(
+                {**{k: r[k] for k in ("uid", "ok", "login_at", "age_days",
+                                      "left_days", "crawl", "act")}, "ts": ts})
+
+    if bad:
+        print("\n需要处理：")
+        for r in bad:
+            print(f"  {r['uid']} {r['nickname']} —— 跑 `bash 监控.sh login` 或 "
+                  f"`\"$PY\" -m src.cli login-qr` 重新扫码（扫这个号）")
+        return 1
+    print("\n登录态正常")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

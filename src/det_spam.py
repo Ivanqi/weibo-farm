@@ -1,0 +1,700 @@
+"""水军检测：账号层 + 阵型层。
+
+`src/archetype.py` 的 docstring 里有一句是这整个文件的指导原则：
+
+> 粉丝打投、抽卡签到、机构排期发稿、通稿转载，四种正常行为各自覆盖了水军特征的全部区间。
+
+所以这里不做「看起来像水军就报」，而是**先归掉那四类，剩下的才报**。
+两个信号，一个看阵型，一个看账号：
+
+## 信号一：阵型（`cohort.scan`）
+
+多账号在短窗口内共推同一组话题标签。2026-11-06 那个真实商单是这样被抓到的：
+26 个号、30 条、3.1 小时、**逐字重合 0%、4-gram 重合 0%** ——
+它们是营销号矩阵接商单，文案是真人写的、刻意改写过的。
+所以不能靠文本相似度抓阵型，只能靠话题组合 + uid 连号段。
+
+## 信号二：刷屏号
+
+同一个 uid 在一批帖里出现 ≥ 5 次，且这些帖的 4-gram 两两重合中位数 ≥ 0.55。
+这抓的是最朴素的形态：一个号把同一句话复制十遍。**矩阵改写文案抓不到这个（也不需要）**，
+那是信号一的事。
+
+## 为什么两个都要
+
+信号一在「一批真人各写各的」上失效（没话题标签就匹配不上）；信号二在「一个号刷屏」
+上有效但对矩阵无效。反过来也一样。单用任何一个都会漏一半。
+
+## 不下结论的地方
+
+分数高不等于「这是水军」，等于「这批数据里有阵型，且阵型里的人归不进四类正常行为」。
+把它们归进 `funding`（粉丝打投）、`promo`（商单矩阵）还是 `spam`，需要人工看几条 ——
+`detail` 里给了账号名和原帖，够看一眼判。
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from itertools import combinations
+
+NG = 4
+# 一个号在同一批帖里出现几次才算「刷」。
+#
+# 5 是在**单议题窗口**上实测拍出来的：议题级一批 150 条帖来自 100+ 个号，
+# 每个号 1~2 条，`>= 5` 永远凑不齐 —— 结果是 spam 每轮都报「没有可比对象」，
+# 看起来像「这批数据很干净」，其实是判据在这个数据形状上失效。
+#
+# 降到 2 之后必须同时要求文本高度相似（MIN_SELF_OVERLAP=0.55）：
+# 一个号在同一个议题下发两条**不同**的帖是正常参与，不是刷屏。
+MIN_POSTS_PER_UID = 2
+MIN_SELF_OVERLAP = 0.55        # 自己重复自己，4-gram 重合到这个值
+MAX_UID_SAMPLE = 60            # 一条帖里最多查几个 uid（防空数据把内存吃掉）
+
+
+def _grams(s: str) -> set[str]:
+    s = re.sub(r"\s+", "", s or "")
+    s = re.sub(r"#[^#]{1,60}#", "", s)
+    if len(s) <= NG:
+        return {s} if s else set()
+    return {s[i:i + NG] for i in range(len(s) - NG + 1)}
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    return inter / (len(a) + len(b) - inter) if inter else 0.0
+
+
+def _median(vals: list[float]) -> float:
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+# ---------------------------------------------------------------- 刷屏号
+@dataclass
+class Repeater:
+    uid: str
+    name: str = ""
+    n_posts: int = 0
+    overlap: float = 0.0        # 两两 4-gram 重合的中位数
+    sample: str = ""
+
+    @property
+    def score(self) -> float:
+        if self.n_posts < MIN_POSTS_PER_UID:
+            return 0.0
+        if self.overlap < MIN_SELF_OVERLAP:
+            return 0.0                      # 发了两条但内容不同 → 正常发言，不是刷屏
+        bulk = min(1.0, (self.n_posts - MIN_POSTS_PER_UID + 1) / 6.0)
+        return round(bulk * self.overlap, 3)
+
+    def headline(self) -> str:
+        return f"{self.name or self.uid} 发 {self.n_posts} 条，自重合 {self.overlap:.0%}"
+
+
+def repeaters(posts: list[dict]) -> list[Repeater]:
+    by_uid: dict[str, list[dict]] = defaultdict(list)
+    for p in posts:
+        u = str(p.get("uid") or "")
+        if u:
+            by_uid[u].append(p)
+
+    out: list[Repeater] = []
+    for uid, rows in by_uid.items():
+        if len(rows) < MIN_POSTS_PER_UID:
+            continue
+        gs = [_grams(p.get("text") or "") for p in rows[:MAX_UID_SAMPLE]]
+        sims = [_jaccard(a, b) for a, b in combinations(gs, 2)]
+        out.append(Repeater(
+            uid=uid,
+            name=str(rows[0].get("name") or ""),
+            n_posts=len(rows),
+            overlap=round(_median(sims), 3),
+            sample=str(rows[0].get("text") or "")[:80],
+        ))
+    out.sort(key=lambda r: -r.score)
+    return out
+
+
+# ---------------------------------------------------------------- 阵型
+@dataclass
+class Formation:
+    tag: str = ""
+    n_accounts: int = 0
+    n_posts: int = 0
+    span_hours: float = 0.0
+    coverage: float = 0.0       # 落在连号段里的账号占比
+    commercial: bool = False
+    accounts: list[str] = field(default_factory=list)   # (name) 展示用
+    labelled: dict[str, str] = field(default_factory=dict)   # uid -> 泛水军标签
+    unlabelled: int = 0
+
+    @property
+    def suspicious(self) -> int:
+        """阵型里归不进四类正常行为的账号数。"""
+        return self.unlabelled
+
+    @property
+    def score(self) -> float:
+        if not self.n_accounts:
+            return 0.0
+        size = min(1.0, self.n_accounts / 10.0)
+        # 阵型规模 × 未归类占比。全是粉丝打投 = 0 分，全是未归类 = 满。
+        free = self.unlabelled / self.n_accounts
+        return round(size * free, 3)
+
+    def headline(self) -> str:
+        return (f"{self.n_accounts} 个账号 {self.span_hours:.1f}h 内共推「{self.tag}」"
+                f"，其中 {self.unlabelled} 个归不进正常行为")
+
+
+def _formations(posts: list[dict]) -> list[Formation]:
+    try:
+        from . import cohort as C
+    except Exception:
+        return []
+    # `cohort.scan` 读的是 `created_at`，而 monitor_db 存的字段叫 `when_raw`。
+    # 不补这一列，所有帖的时间都是 0，窗口计算把整批判成「同一时刻」→ 阵型全空。
+    rows = []
+    for p in posts:
+        if "created_at" in p:
+            rows.append(p)
+        else:
+            q = dict(p)
+            q["created_at"] = p.get("when_raw") or p.get("when") or ""
+            rows.append(q)
+    try:
+        cs = C.scan(rows)
+    except Exception:
+        return []
+
+    out: list[Formation] = []
+    for c in cs:
+        uids = [str(u) for _, u in getattr(c, "accounts", []) or []]
+        out.append(Formation(
+            tag=str(getattr(c, "commercial_tag", "") or ""),
+            n_accounts=int(getattr(c, "n_accounts", 0) or 0),
+            n_posts=int(getattr(c, "n_posts", 0) or 0),
+            span_hours=float(getattr(c, "span_hours", 0.0) or 0.0),
+            coverage=float(getattr(c, "coverage", 0.0) or 0.0),
+            commercial=bool(getattr(c, "commercial_tag", "")),
+            accounts=[str(n) for n, _ in (getattr(c, "accounts", []) or [])][:10],
+        ))
+        out[-1]._uids = uids       # type: ignore[attr-defined]
+    return out
+
+
+def _label_accounts(fm: Formation, posts: list[dict]) -> None:
+    """给阵型里的账号跑 archetype.classify，数出归不进四类的那几个。"""
+    try:
+        from . import archetype as A
+    except Exception:
+        return
+    by_uid: dict[str, list[str]] = defaultdict(list)
+    vt: dict[str, int] = {}
+    for p in posts:
+        u = str(p.get("uid") or "")
+        if u:
+            by_uid[u].append(str(p.get("text") or ""))
+            v = p.get("verified_type")
+            if v is not None and u not in vt:
+                try:
+                    vt[u] = int(v)
+                except (TypeError, ValueError):
+                    pass
+
+    uids = getattr(fm, "_uids", []) or []
+    free = 0
+    for u in uids:
+        try:
+            v = A.classify(u, by_uid.get(u, []), verified_type=vt.get(u),
+                           followers=int(_followers(u, posts) or 0))
+        except Exception:
+            continue
+        if v.labelled:
+            fm.labelled[u] = v.label
+        else:
+            free += 1
+    fm.unlabelled = free
+
+
+def _followers(uid: str, posts: list[dict]) -> int:
+    for p in posts:
+        if str(p.get("uid") or "") == uid:
+            try:
+                return int(p.get("followers") or 0)
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
+# ---- 协同转发（图谱信号）
+#
+# 和上面的「阵型/刷屏」不同：那两个看**内容重复**，这个看**关系结构**。
+# 数据里每条转发行都带 seed（原帖 mid），所以「哪些号转过同一条」是现成的边。
+# 判据：
+#   社区内账号数 ≥ MIN_CLUSTER，且粉丝中位 ≤ FANS_MEDIAN  → 养号池特征
+#   或 异常号 ≥ 3 个（协同转发 ≥3 且粉丝 <100）
+import os as _os
+
+# 阈值可用环境变量调（数据量上来后不用改代码）
+MIN_CLUSTER = int(_os.environ.get("SPAM_MIN_CLUSTER", "12"))
+FANS_MEDIAN = int(_os.environ.get("SPAM_FANS_MEDIAN", "50"))
+MIN_SEEDS_PER_CLUSTER = int(_os.environ.get("SPAM_MIN_SEEDS", "2"))
+# 协同样本少到这个数以下，不下结论（目前每个议题只有 5~30 个多号转发原帖）
+MIN_SEEDS_FOR_VERDICT = int(_os.environ.get("SPAM_MIN_SEEDS_TOTAL", "5"))
+# 低粉跨帖号（<100 粉、出现在 ≥2 条原帖下）达到这个数就算一个信号。
+# 2026-11-23 用 1440 条真实判定重新定标。实测分布（cross_low_n → 行数/占比）：
+#   0:668 · 1:381 · 2:132 · 3:156(10.8%) · 4:88(6.1%) · 5:42(2.9%) · 6:37(2.6%) · 7:16(1.1%)
+# 旧门槛 3 在 16.9% 的议题轮次上都命中 —— 大议题（彩礼 42 个原帖）里 3 个低粉号
+# 各跨 2 条，完全可能是正常用户。取 5：
+#   「5 个以上低粉号在这个议题的多条原帖下重复出现」才判 2.9%，
+#   落在设计区间 1~4% 里；取 4 是 6.1%（偏松），取 6 是 2.6%（和 5 差不多但更容易漏）。
+# 另加一个占比兜底：这些小号至少要占原帖池的 10%，否则只是「某个大议题的正常长尾」。
+MIN_CROSS_LOW = int(_os.environ.get("SPAM_MIN_CROSS_LOW", "5"))
+# 跨帖号的严口径（2026-11-23）：一个号要出现在 **≥3 条不同原帖**下才算，
+# 且这样的号至少 2 个。理由见 cross_signal 的 docstring —— 「跨 2 条」是同好不是养号池。
+MIN_CROSS_SEEDS = int(_os.environ.get("SPAM_MIN_CROSS_SEEDS", "3"))
+MIN_CROSS_COUNT = int(_os.environ.get("SPAM_MIN_CROSS_COUNT", "2"))
+# 已知搬运号（主页核验出来的 media_bot）在窗口里的占比。
+# 这是**先验知识**，不是从本窗口学到的：同一个人被核验出每 11 秒发一帖之后，
+# 它此后在任何议题里出现都算证据。阈值比连号判据宽松，因为名单本身已经筛过一遍。
+BOT_SHARE_MIN = float(_os.environ.get("SPAM_BOT_SHARE", "0.15"))
+BOT_MIN_POSTS = int(_os.environ.get("SPAM_BOT_MIN_POSTS", "8"))
+MIN_CROSS_RATIO = float(_os.environ.get("SPAM_MIN_CROSS_RATIO", "0.10"))
+
+
+def cross_signal(coord: dict) -> tuple[int, float, bool]:
+    """跨帖号信号：(跨 ≥3 条原帖的低粉号数, 占原帖比例, 是否够格报警)。
+
+    2026-11-23 改口径。起因：粉丝数回填后，「低粉」这一档第一次是真的，
+    命中率从 2.9% 涨到 5.0%，我把命中的账号拉出来看 —— 彩礼 5 个号是
+    `是不是因为太喜欢(4粉)`、`献哥16(43粉)`、`无忌和慕容2027(16粉)` 这种人，
+    它们在 42 条原帖里各转 2 条。**这是同好，不是养号池。**
+
+    问题不在阈值，在「跨 2 条」这个定义：任何关注同一个议题的人都会转 2 条。
+    改成**跨 ≥3 条不同原帖**才算（`MIN_CROSS_SEEDS`），并且不再要求占比
+    （`n_seeds` 一大，占比必然被稀释：3/42=0.07，任何阈值都过不去）。
+    实测 1802 行：跨≥3 且人数≥2 → 3.0%，落在设计区间 1~4% 内。
+    """
+    if coord.get("cross"):
+        # 有明细就按新口径重算（体检脚本对历史行也走这条路，避免新旧口径混着统计）
+        n = sum(1 for c in coord["cross"]
+                if c.get("fans") is not None and int(c["fans"]) < 100
+                and int(c.get("seeds") or 0) >= MIN_CROSS_SEEDS)
+    else:
+        n = int(coord.get("cross_low_n") or 0)
+    ns = int(coord.get("n_seeds") or 0)
+    ratio = n / ns if ns else 0.0
+    return n, ratio, bool(n >= MIN_CROSS_COUNT)
+
+
+def coordination(posts: list[dict]) -> dict:
+    """在议题窗口内找「一群号共转同一批原帖」的簇。"""
+    rows = [p for p in posts if str(p.get("uid") or "") and p.get("seed")]
+    if not rows:
+        return {}
+    by_seed: dict[str, set[str]] = {}
+    fans: dict[str, int] = {}
+    name: dict[str, str] = {}
+    for r in rows:
+        u = str(r["uid"])
+        by_seed.setdefault(str(r["seed"]), set()).add(u)
+        # `followers == 0` 且不是核验回填的值（`followers_src == "vet"`）时**不记进 fans**：
+        # 0 绝大多数是「搜索卡片没给这个字段」，记成 0 会让下面 cross_low 把「采集不全」
+        # 当成「低粉养号池」。实测三个被判低粉的搬运号真实是 10.9 万~18.9 万粉。
+        _f = r.get("followers")
+        if _f is not None and (int(_f or 0) > 0 or r.get("followers_src") == "vet"):
+            fans[u] = int(_f or 0)
+        if r.get("name"):
+            name[u] = str(r["name"])
+    # 只保留「至少 3 个号转过」的原帖 —— 1~2 个号是自然转发
+    seeds = {s: us for s, us in by_seed.items() if len(us) >= 3}
+    if not seeds:
+        return {}
+
+    graph: dict[str, set] = {}
+    for us in seeds.values():
+        for u in us:
+            graph.setdefault(u, set())
+            graph[u] |= (us - {u})
+    # 标签传播找社区
+    label = {u: u for u in graph}
+    for _ in range(12):
+        changed = 0
+        for u in sorted(graph):
+            if not graph[u]:
+                continue
+            cnt: dict[str, int] = {}
+            for v in graph[u]:
+                cnt[label[v]] = cnt.get(label[v], 0) + 1
+            best = max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0]
+            if best != label[u]:
+                label[u] = best
+                changed += 1
+        if not changed:
+            break
+    groups: dict[str, list[str]] = {}
+    for u, l in label.items():
+        groups.setdefault(l, []).append(u)
+    clusters = []
+    for root, members in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        if len(members) < MIN_CLUSTER:
+            continue
+        fs = sorted(fans[u] for u in members if u in fans)
+        med = fs[len(fs) // 2] if fs else None
+        # 这簇人共同出现在几条原帖下 —— 只出现在一条是「同一波转发」，两条以上才像组织
+        mset = set(members)
+        covers = sum(1 for us in seeds.values() if len(mset & us) >= 2)
+        clusters.append({"root": root, "n": len(members), "fans_median": med,
+                         "seeds": covers,
+                         "names": [name.get(u, "") for u in members[:4]],
+                         "uids": members[:6]})
+    # 跨帖号：出现在 ≥2 条原帖下的账号。
+    # 单个原帖上的转发者可能是巧合（都被推荐流带过去），跨原帖重复出现不是。
+    covers = {u: sum(1 for us in seeds.values() if u in us) for u in graph}
+    cross = [{"uid": u, "name": name.get(u, ""), "fans": fans.get(u), "seeds": c}
+             for u, c in covers.items() if c >= 2]
+    cross.sort(key=lambda x: (-x["seeds"], x["fans"] if x["fans"] is not None else 10**9))
+    # 低粉跨帖号才是「养号池」的直接证据；高粉跨帖号是活跃用户，正常
+    cross_low = [c for c in cross
+                 if c["fans"] is not None and c["fans"] < 100
+                 and c["seeds"] >= MIN_CROSS_SEEDS]
+    odd = [{"uid": c["uid"], "name": c["name"], "fans": c["fans"], "seeds": c["seeds"]}
+           for c in cross_low if c["seeds"] >= 3]
+    return {"clusters": clusters, "odd_accounts": odd[:6],
+            "cross": cross[:10], "cross_n": len(cross),
+            "cross_low_n": len(cross_low),
+            "n_seeds": len(seeds), "n_nodes": len(graph)}
+
+
+# ---------------------------------------------------------------- 判定
+@dataclass
+class Verdict:
+    score: float = -1.0
+    verdict: str = ""
+    formations: list[Formation] = field(default_factory=list)
+    repeaters: list[Repeater] = field(default_factory=list)
+    n_posts: int = 0
+    n_uids: int = 0
+    coord: dict = field(default_factory=dict)
+    batch: dict = field(default_factory=dict)   # 批次投放（连号段 + 同稿）
+    bots: dict = field(default_factory=dict)    # 已知搬运号在本窗口的占比
+
+    @property
+    def ok(self) -> bool:
+        return self.score >= 0
+
+    @property
+    def hit(self) -> bool:
+        # 有阵型且阵型里过半归不进四类，或者有自重合 ≥ 0.7 的刷屏号
+        fm = any(f.score >= 0.40 and f.unlabelled >= 3 for f in self.formations)
+        rp = any(r.overlap >= 0.70 and r.n_posts >= 6 for r in self.repeaters)
+        # 协同转发：簇够大且粉丝中位够低（养号池），或异常号够多
+        cl = any(c["n"] >= MIN_CLUSTER and (c["fans_median"] or 0) <= FANS_MEDIAN
+                 and c.get("seeds", 0) >= MIN_SEEDS_PER_CLUSTER
+                 for c in (self.coord.get("clusters") or []))
+        odd = len(self.coord.get("odd_accounts") or []) >= 3
+        # 跨帖号：同一批低粉号在多条原帖下反复出现（不要求它们构成一个 12 人社区）
+        cross = cross_signal(self.coord)[2]  # 单独不够，见下
+        # 批次投放（连号段 + 跨号同源文案）：与上面几条并列的第五个信号。
+        # 漏了它就会出现「结论写疑似批次投放、hit 却是 False」——
+        # 这正是上一轮 rescore 修过的同一类矛盾（正常议题 / hit=True）。
+        bt = bool(self.batch.get("hit"))
+        # 已知搬运号占比够高：这些号被核验过「几十秒一帖、几万帖」，
+        # 它们出现在同一议题窗口里本身就说明这波内容被自动化账号搬运过。
+        bn = bool(self.bots.get("hit"))
+        # 跨帖号必须与「内容同质」或「异常号/共转簇」同时成立才算命中：
+        # 议题一热，同好必然跨多条热门帖（2026-11-23 实测见 cross_signal 上方注释）。
+        cross = bool(cross and (bt or odd or cl))
+        return bool(fm or rp or cl or odd or cross or bt or bn)
+
+    @property
+    def signals(self) -> list[str]:
+        """命中的独立信号名。多个信号同时成立比一个信号强得多。"""
+        out: list[str] = []
+        if any(f.score >= 0.40 and f.unlabelled >= 3 for f in self.formations):
+            out.append("formation")
+        if any(r.overlap >= 0.70 and r.n_posts >= 6 for r in self.repeaters):
+            out.append("repeater")
+        if any(c["n"] >= MIN_CLUSTER and (c["fans_median"] or 0) <= FANS_MEDIAN
+               and c.get("seeds", 0) >= MIN_SEEDS_PER_CLUSTER
+               for c in (self.coord.get("clusters") or [])):
+            out.append("cluster")
+        if len(self.coord.get("odd_accounts") or []) >= 3:
+            out.append("odd")
+        if cross_signal(self.coord)[2]:
+            out.append("cross")
+        if self.batch.get("hit"):
+            out.append("batch")
+        return out
+
+    @property
+    def alarm(self) -> bool:
+        """要不要推给人看 —— 与 `hit` 分开，因为两者的错判代价不对称。
+
+        为什么必须分开：`hit`（有一条证据成立）是**事实**，`alarm` 是**决策**。
+        16 议题 × 48 轮 = 768 行/天，命中率只要到 10% 就是每天 77 条要人看，
+        结果就是全亮=全瞎（87% 命中那次已经演过一遍）。
+
+        规则：两条以上独立信号 = 报警；单信号只有在**硬证据**时才报警
+        —— 连号段（买号是号段买的）、跨帖号占比 ≥15%、阵型分 ≥0.55。
+        """
+        if not self.hit:
+            return False
+        sg = self.signals
+        if len(sg) >= 2:
+            return True
+        if "formation" in sg and any(f.score >= 0.55 for f in self.formations):
+            return True
+        if "cross" in sg and cross_signal(self.coord)[1] >= 0.15:
+            return True
+        if "batch" in sg and self.batch.get("hit_by") == "uid_segment":
+            return True
+        # 主页核验出来是自动化搬运号（每 11 秒一帖、6 万帖），这是硬证据 ——
+        # 比「连号」更硬，因为它不依赖我们对号段分布的任何假设。
+        if self.batch.get("vet_hit"):
+            return True
+        return False
+
+    @property
+    def top_formation(self) -> Formation | None:
+        return self.formations[0] if self.formations else None
+
+    @property
+    def top_repeater(self) -> Repeater | None:
+        return self.repeaters[0] if self.repeaters else None
+
+    def headline(self) -> str:
+        parts = []
+        f = self.top_formation
+        if f and f.score > 0:
+            parts.append(f.headline())
+        r = self.top_repeater
+        if r and r.score > 0:
+            parts.append(r.headline())
+        return "水军 " + (f"{self.score:.2f}" if self.ok else "测不了") + (
+            " · " + " · ".join(parts) if parts else "")
+
+    def detail(self) -> dict:
+        return {
+            "score": self.score,
+            # 报警与命中分开：hit=有证据，alarm=值得人看（见 Verdict.alarm 的注释）。
+            "alarm": bool(self.alarm),
+            "signals": self.signals,
+            "verdict": self.verdict,
+            "n_posts": self.n_posts,
+            "n_uids": self.n_uids,
+            "formations": [{
+                "tag": f.tag, "accounts": f.n_accounts, "posts": f.n_posts,
+                "span_h": round(f.span_hours, 1), "coverage": round(f.coverage, 2),
+                "unlabelled": f.unlabelled, "score": f.score,
+                "labelled": dict(list(f.labelled.items())[:5]),
+                "names": f.accounts[:5],
+            } for f in self.formations[:5]],
+            "bots": dict(self.bots or {}),
+            "batch": {
+                "hit": bool(self.batch.get("hit")),
+                "hit_by": self.batch.get("hit_by", ""),
+                "verdict": self.batch.get("verdict", ""),
+                "coverage": self.batch.get("coverage", 0.0),
+                "segments": (self.batch.get("segments") or [])[:3],
+                "dup_accounts": self.batch.get("dup_accounts", 0),
+                "dup_share": self.batch.get("dup_share", 0.0),
+                "dup_groups": (self.batch.get("dup_groups") or [])[:2],
+                "batch_names": (self.batch.get("batch_names") or [])[:8],
+                # 证据卡要按 uid 把「这批号实际发的帖」取出来给读者点开核对，
+                # 所以 uid 必须落库（原来只存了名字，卡片退化成按粉丝捞热帖）。
+                "batch_uids": (self.batch.get("batch_uids") or [])[:20],
+                "span_h": self.batch.get("span_h"),
+                "span_unknown": bool(self.batch.get("span_unknown")),
+                "long_span": bool(self.batch.get("long_span")),
+                "bucket_at": self.batch.get("bucket_at", 0),
+                "n_hit_buckets": self.batch.get("n_hit_buckets", 0),
+                # near-miss：没到门槛但「像」的桶有几个、最强的那个长什么样。
+                # 没有它就只能看见报出来的那一个，永远估不出召回。
+                "n_near": self.batch.get("n_near", 0),
+                "vet": self.batch.get("vet") or {},
+                "vet_hit": bool(self.batch.get("vet_hit")),
+                "near_cases": [{
+                    "bucket_at": c.get("bucket_at", 0),
+                    "coverage": c.get("coverage", 0.0),
+                    "dup_accounts": c.get("dup_accounts", 0),
+                    "dup_groups": (c.get("dup_groups") or [])[:1],
+                    "strength": c.get("strength", 0.0),
+                } for c in (self.batch.get("near_cases") or [])[:2]],
+                "kinds": self.batch.get("kinds") or {},
+            },
+            "coordination": {
+                "n_seeds": self.coord.get("n_seeds", 0),
+                "n_nodes": self.coord.get("n_nodes", 0),
+                "clusters": (self.coord.get("clusters") or [])[:3],
+                "odd_accounts": self.coord.get("odd_accounts") or [],
+                "cross_n": self.coord.get("cross_n", 0),
+                "cross_low_n": self.coord.get("cross_low_n", 0),
+                "cross": (self.coord.get("cross") or [])[:8],
+            },
+            "repeaters": [{
+                "uid": r.uid, "name": r.name, "posts": r.n_posts,
+                "overlap": r.overlap, "score": r.score, "sample": r.sample,
+            } for r in self.repeaters[:5]],
+        }
+
+
+def known_bot_share(posts: list[dict], bots: dict | None = None) -> dict:
+    """已知搬运号（`monitor.users.kind == media_bot`）在这个窗口里的占比。
+
+    与 `batch_signal` 的区别：那个从**当前窗口**里找连号/同稿（要先猜谁是投放），
+    这个直接用**核验过的事实**去对号（这个人每 11 秒发一帖、6 万帖，已经确认）。
+
+    为什么值得单列：账号一旦被核验，它的身份与议题无关 —— 它今天搬彩礼、
+    明天搬留学生，都是同一批自动化号。这是唯一能跨议题复用的证据。
+    """
+    if bots is None:
+        try:
+            from . import vetting as _V
+            bots = _V.known_bots()
+        except Exception:                                  # noqa: BLE001
+            bots = {}
+    n = len(posts)
+    if not n or not bots:
+        return {"n": 0, "n_uids": 0, "uids": [], "names": [], "share": 0.0,
+                "roster": len(bots or {}), "hit": False}
+    hit = [p for p in posts if str(p.get("uid") or "") in bots]
+    uids = sorted({str(p.get("uid")) for p in hit})
+    share = len(hit) / n
+    return {
+        "n": len(hit),
+        "n_uids": len(uids),
+        "uids": uids[:8],
+        "names": [str(bots[u].get("name") or "") for u in uids[:5]],
+        "share": round(share, 3),
+        "roster": len(bots),
+        "hit": bool(len(hit) >= BOT_MIN_POSTS and share >= BOT_SHARE_MIN),
+    }
+
+
+def judge(posts: list[dict]) -> Verdict:
+    rows = [p for p in posts if (p.get("text") or "").strip()]
+    uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
+
+    # 两个信号的样本要求不同，不能用一个门槛同时卡。
+    # 刷屏号是**单账号**形态 —— 拿「至少 3 个账号」去挡它，正好把最朴素的
+    # 水军形态挡在门外（第一版就是这么错的：8 条同号复制判成「样本不足」）。
+    if len(rows) < MIN_POSTS_PER_UID:
+        return Verdict(score=-1.0, verdict="样本不足", n_posts=len(rows), n_uids=len(uids))
+
+    rps = repeaters(rows)
+    fms = _formations(rows) if len(uids) >= 3 else []
+    for f in fms:
+        _label_accounts(f, rows)
+    fms.sort(key=lambda f: (-f.score, -f.n_accounts))
+
+    if not rps and not fms:
+        return Verdict(score=-1.0, verdict="没有可比对象", n_posts=len(rows), n_uids=len(uids))
+
+    best = max([f.score for f in fms] + [r.score for r in rps] + [0.0])
+    if best <= 0:
+        v = "无阵型"
+    elif best >= 0.55:
+        v = "疑似水军阵型"
+    elif best >= 0.30:
+        v = "疑似协同投放"
+    else:
+        v = "痕迹很弱"
+    v_coord = coordination(posts)
+    # 批次投放：追「生成器 + 买号批次」，不追身份 —— 这是唯一在对方
+    # 每年换一批号之后仍然成立的那一层（连号段 + 跨号同源文案 + 零粉号）。
+    bt: dict = {}
+    try:
+        from . import cohort as _C
+        bt = _C.batch_scan(rows)
+    except Exception:                                 # noqa: BLE001
+        bt = {}
+    bs = known_bot_share(rows)
+
+    # 协同转发（图谱）作为第三个信号并入结论：簇够大 + 粉丝中位低 = 养号池
+    coord = v_coord or {}
+    if (coord.get("n_seeds") or 0) < MIN_SEEDS_FOR_VERDICT:
+        coord["note"] = "协同样本不足（多号共转原帖 %d 个）" % (coord.get("n_seeds") or 0)
+    cl = [c for c in (coord.get("clusters") or [])
+          if c["n"] >= MIN_CLUSTER and (c["fans_median"] or 0) <= FANS_MEDIAN
+          and c.get("seeds", 0) >= MIN_SEEDS_PER_CLUSTER]
+    # ---- 硬证据 vs 软信号 ----
+    # 硬证据：账号层面**不可能是正常用户**（连号段 / 跨号同稿 / 主页核验的搬运号 / 商单阵型）。
+    # 软信号：低粉号共转、低粉号跨多条原帖、异常号 —— 这些在**热点议题里必然出现**：
+    # 议题一热，几十个小号会转同一批热门帖，与养号池的形态一模一样。
+    # 2026-11-23 定：软信号单独出现时**不下结论**（用户看彩礼证据卡说「这就是大V讨论
+    # 加普通人转发，符合狗哨/热点，不是水军」—— 复核后确认他说得对）。
+    # 这与「给别人看的证据」这条路线一致：宁可漏，不可冤。
+    hard = bool(bt.get("hit") or bs.get("hit") or best >= 0.40)
+    if bt.get("hit") and v in ("无阵型", "痕迹很弱"):
+        # 命中方式是「连号段」（同批注册的号）或主页核验过的搬运号 → 自动化搬运矩阵；
+        # 只是「两个号发了同一段话」→ 批次投放（可能是转载/通稿）。
+        # 两者的区别在于证据强度：uid 相邻是号从哪来的，同稿只是内容一样。
+        # 「矩阵」这个词要求规模：3 个号发同一段话，说成矩阵会被反驳
+        # （用户当面否过一次：「样本发布时间差异太大」）。所以分两档：
+        # 5 个号以上、或核验出自动化号 → 矩阵；3~4 个号 → 批次投放。
+        n_bt = len(bt.get("batch_uids") or [])
+        if (bt.get("hit_by") == "uid_segment" and n_bt >= 5) or bt.get("vet_hit"):
+            v = "自动化搬运矩阵"
+            best = max(best, 0.60)
+        else:
+            v = "疑似批次投放"
+            best = max(best, 0.50)
+    if cl and hard and v in ("无阵型", "痕迹很弱"):
+        v = "疑似协同转发"
+        best = max(best, 0.55)
+    # 跨帖号（低粉 + 跨 ≥2 条原帖）比「12 人的社区」更容易出现，
+    # 也更像真实的养号池形态：它们不需要互相认识，只要被同一批原帖喂过。
+    # 但只有「数量 + 占原帖比例」都够才算 —— 见 cross_signal 的注释。
+    # 2026-11-23 收紧：**跨帖号单独出现不构成协同证据**。
+    # 用户看了彩礼那格的证据卡后说结论不成立，复核数据确实如此：
+    # 该议题 18 个「跨 ≥3 条原帖」的号，所跨原帖的转发数是 3~29，
+    # 而全议题原帖转发数中位 5 / p90 14 —— 它们就是跟着热门帖转的人。
+    # 议题一热，同好必然跨多条帖，形态和养号池一模一样，唯一的区别是
+    # **他们转的是不同的热门帖，不是同一套话**。所以这里要求「跨帖号」
+    # 与「内容同质（同稿/批次）」或「异常号/共转簇」同时成立，才叫协同。
+    if cross_signal(coord)[2] and v in ("无阵型", "痕迹很弱"):
+        if hard and not bt.get("hit"):
+            v = "疑似跨帖号协同"
+            best = max(best, 0.45)
+        else:
+            v = "无阵型（跨帖号=跟热点）"
+            best = max(best, 0.25)
+    # 主页核验（`src/vetting.py`）把「同稿」从线索变成证据：
+    # 同稿 + 核验是自动化搬运号 → 「自动化搬运矩阵」；同稿但都是真人 → 不升级。
+    # 这一步由 monitor 在本轮收尾时补写（需要网络请求），所以这里只看已有结论。
+    if bt.get("vet_hit") and v != "自动化搬运矩阵":
+        v = "自动化搬运矩阵"
+        best = max(best, 0.60)
+    # 已知搬运号直接对号：名单是核验过的事实，不需要再从窗口里猜一次。
+    # 名单内搬运号在本议题窗口里出现 → 说明这波内容被自动化账号搬过，
+    # 但那是**背景噪音**（内容池全平台分发，和议题无关），不是针对本议题的组织行为。
+    # 用户当面否过「彩礼 = 自动化搬运矩阵」：他看到的样本是不同日子的大V 帖。
+    # 所以这里单独一档，不加分到「矩阵」那一级。
+    if bs.get("hit") and v not in ("自动化搬运矩阵", "疑似批次投放"):
+        v = "自动化账号搬运（背景）"
+        best = max(best, 0.45)
+    return Verdict(score=round(best, 3), verdict=v, formations=fms,
+                   repeaters=rps, n_posts=len(rows), n_uids=len(uids),
+                   coord=coord, batch=bt, bots=bs)
+
+
+def note(posts: list[dict], min_score: float = 0.40) -> str:
+    v = judge(posts)
+    if not v.ok or v.score < min_score:
+        return ""
+    parts = [f"水军 {v.score:.2f}（{v.verdict}）"]
+    f = v.top_formation
+    if f and f.score > 0:
+        parts.append(f.headline())
+    r = v.top_repeater
+    if r and r.score > 0:
+        parts.append(r.headline())
+    return " · ".join(parts)
