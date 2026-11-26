@@ -32,6 +32,16 @@ def _weekend() -> bool:
     return time.localtime().tm_wday >= 5          # 5=周六 6=周日
 
 
+def _age_from_when(when) -> float | None:
+    """'Thu Nov 26 18:11:17 +0800 2026' → 距现在的分钟数；解析不了返回 None。"""
+    if not when:
+        return None
+    try:
+        return (time.time() - time.mktime(time.strptime(when, "%a %b %d %H:%M:%S %z %Y"))) / 60.0
+    except (ValueError, TypeError):
+        return None
+
+
 def active_ranges(cfg) -> list:
     """返回当前生效的活跃时段。
 
@@ -134,6 +144,10 @@ class Runner:
                             out.append(t)
                     time.sleep(random.uniform(2, 5))
         elif mode == "hot":
+            # 先直接用库里已经采到的热搜帖（零请求），不够再用 hot 账号去搜。
+            # 2026-11-26 实测：养号号（阳光信用 420）的 /api/search 返回**空数组且不报错**
+            # —— 采集号搜同一关键词返回 14 条。搜索端被静默降权，靠它找目标会永远 0 条。
+            out.extend(self._targets_from_hot_posts())
             # 用热搜词当搜索词：这样搜到的是**正在爆的那批帖**，
             # 而不是「提到热搜两个字的评论帖」（实测后者赞数最高才 110）。
             try:
@@ -153,16 +167,19 @@ class Runner:
             except Exception as e:                       # noqa: BLE001
                 log.warning("读热榜失败：%s", e)
                 words = []
-            for kw in words:
-                for page in range(1, int(self.cfg.get("targets.search_pages", 1)) + 1):
-                    try:
-                        items = cli.search(kw, page)
-                    except WeiboError as e:
-                        log.warning("搜索 %s p%d 失败: %s", kw, page, e)
-                        break
-                    for mblog in items:
-                        out.append(self._to_target(mblog))
-                    time.sleep(random.uniform(2, 5))
+            if len(out) < 8:                             # 库里不够才花请求去搜
+                for kw in words:
+                    for page in range(1, int(self.cfg.get("targets.search_pages", 1)) + 1):
+                        try:
+                            items = cli.search(kw, page)
+                        except WeiboError as e:
+                            log.warning("搜索 %s p%d 失败: %s", kw, page, e)
+                            break
+                        if not items:
+                            log.warning("搜索 %s p%d 返回 0 条（账号可能被降权）", kw, page)
+                        for mblog in items:
+                            out.append(self._to_target(mblog))
+                        time.sleep(random.uniform(2, 5))
         elif mode == "home_timeline":
             for page in range(1, 3):
                 try:
@@ -172,25 +189,76 @@ class Runner:
                     log.warning("主页 p%d 失败: %s", page, e)
 
         # 过滤
+        # 每一档都要计数并打出来：这里曾经静默把 149 条搜索结果的候选全丢掉，
+        # 日志只剩「本轮目标 0 条」，等于把「为什么没目标」这句话删掉了（R2 空结果≠失败）。
         seen = set()
         final = []
+        drop = {"无mid": 0, "去过": 0, "过旧": 0, "低赞": 0}
         for t in out:
             if not t.mid or t.mid in seen:
+                drop["无mid"] += 1
                 continue
             if self.cfg.get("targets.dedupe", True) and t.mid in self.done_mids:
+                drop["去过"] += 1
                 continue
             if t.age_minutes > max_age:
+                drop["过旧"] += 1
                 continue
             # 低赞帖不评论：新号评论排在几千条之后，等于没发。
             min_likes = int(self.cfg.get("targets.min_likes", 0) or 0)
             if min_likes and int(getattr(t, "likes", 0) or 0) < min_likes:
+                drop["低赞"] += 1
                 continue
             seen.add(t.mid)
             final.append(t)
+        if out:
+            log.info("候选 %d 条 · 丢弃 %s · 门槛 赞≥%d 龄≤%d 分钟",
+                     len(out), " ".join(f"{k}{v}" for k, v in drop.items() if v),
+                     int(self.cfg.get("targets.min_likes", 0) or 0), int(max_age))
         random.shuffle(final)
         final = final[: int(self.cfg.get("runtime.max_targets_per_run", 20))]
         log.info("本轮目标 %d 条", len(final))
         return final
+
+    def _targets_from_hot_posts(self) -> list:
+        """从库里已采到的热搜帖挑目标（零请求）。"""
+        try:
+            from src.mongo_store import MongoStore, default_db, default_uri
+            db = MongoStore(default_uri(), default_db()).db
+        except Exception as e:                           # noqa: BLE001
+            log.warning("读库失败（跳过库内目标）：%s", e)
+            return []
+        min_likes = int(self.cfg.get("targets.min_likes", 0) or 0)
+        max_age = int(self.cfg.get("targets.max_age_minutes", 1440))
+        since = time.time() - min(max_age, 12 * 60) * 60
+        q = {"ts": {"$gte": since}, "likes": {"$gte": min_likes}}
+        rows = []
+        try:
+            for d in db["hot_posts"].find(q, {"mid": 1, "uid": 1, "name": 1, "likes": 1,
+                                              "comments": 1, "text": 1, "when": 1}).limit(400):
+                rows.append(d)
+        except Exception as e:                           # noqa: BLE001
+            log.warning("查 hot_posts 失败：%s", e)
+            return []
+        out, seen = [], set()
+        for d in rows:
+            mid = str(d.get("mid") or "")
+            if not mid or mid in seen or mid in self.done_mids:
+                continue
+            age = _age_from_when(d.get("when"))
+            if age is None or age > max_age:
+                continue
+            seen.add(mid)
+            out.append(Target(mid=mid,
+                              text=(d.get("text") or "")[:240],
+                              blogger_id=str(d.get("uid") or ""),
+                              blogger_name=d.get("name") or "",
+                              age_minutes=age,
+                              comments=int(d.get("comments") or 0),
+                              likes=int(d.get("likes") or 0)))
+        if out:
+            log.info("库内热点帖 %d 条（赞≥%d · 龄≤%d 分钟）", len(out), min_likes, max_age)
+        return out
 
     @staticmethod
     def _to_target(mblog: dict) -> Target:

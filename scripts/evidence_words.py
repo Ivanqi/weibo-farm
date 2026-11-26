@@ -133,8 +133,10 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
 
 
 def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
-             reg: bool = False, reg_budget: int = 0, reg_cache=None) -> dict:
+             reg: bool = False, reg_budget: int = 0, reg_cache=None,
+             layers: int = 0, demog: int = 0) -> dict:
     d = HP.probe(word, pages=pages)
+    cli = None          # 三条抓取线共用同一个 client（评论抓取失败时后面两条要能自己建）
     # 浅模式也要算意愿指数：不为结论，只为把台账喂到 8 张以上，
     # 否则 `iscale.pct()` 永远只能说「样本不足」，百分位那一行等于没有。
     dem = {}
@@ -149,6 +151,36 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
                                                      for w in AC.COMMERCE))
         except Exception as e:                      # noqa: BLE001
             print("  评论抓取失败：%s: %s" % (type(e).__name__, e))
+    # 转发链：不定时抓，「转发者画像」那一整段在卡上永远是 0 号（2026-11-26 用户指出）。
+    # 一次词条卡只抓 2 条帖各 1 页，代价约 2~4 个请求，可与上面的评论抓取同轮做。
+    spread = {}
+    if layers:
+        try:
+            from src.config import load as _load
+            from src.evidence import audience as AU
+            cli = cli or HP._client(_load())
+            spread = AU.collect(cli, d["posts"], pages=1, top=layers)
+        except Exception as e:                      # noqa: BLE001
+            print("  转发链抓取失败：%s: %s" % (type(e).__name__, e))
+    # 画像：转发者 + 评论者的性别/生日/属地（主页 detail，必须带 Referer: weibo.com）
+    dg = {}
+    if demog:
+        try:
+            from src.config import load as _load
+            from src.evidence import demog as DG
+            cli = cli or HP._client(_load())
+            cache = DG.load_cache()
+            uids = [x.get("uid") for x in ((dem or {}).get("commenters") or [])]
+            uids += [x.get("uid") for x in ((spread or {}).get("items") or [])]
+            uids = [u for u in uids if u]
+            got = DG.harvest(cli.s.get_json, uids, cap=demog, cache=cache)
+            det = DG.harvest_details(cli.s.get_json, [g["uid"] for g in got if g.get("ok")],
+                                     cap=demog, cache=cache)
+            dg = DG.summarize(got, det)
+            DG.save_cache(cache)
+        except Exception as e:                      # noqa: BLE001
+            print("  画像抓取失败：%s: %s" % (type(e).__name__, e))
+
     # 批次注册（同注册日的号成群）：名额共享，每轮由上层传剩余预算
     rg = None
     if reg and reg_budget > 0 and db is not None:
@@ -167,7 +199,7 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
                   "checked": len([a for a in accts if (cache.get(a["uid"]) or {}).get("reg_day")])}
         except Exception as e:                      # noqa: BLE001
             print("  注册日核验失败：%s: %s" % (type(e).__name__, e))
-    c = BZ.build(d, db=db, dem=dem, reg=rg)
+    c = BZ.build(d, db=db, dem=dem, reg=rg, spread=spread, demog=dg)
     gram = c.get("name_gram") or ""
     if c["shill"].get("hit") and gram:
         verdict, scale = "粉丝团控评／打投形态", "%d 号 · %s 分钟同栈" % (len(c["group"]), c.get("span_min", "-"))
@@ -214,6 +246,10 @@ def main() -> int:
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--reg", action="store_true", help="核验账号注册日（同注册日成群）")
     ap.add_argument("--reg-budget", type=int, default=0, help="本轮最多核几个号")
+    # 转发链与画像：不定时抓，卡片上「转发者画像 / 互动者画像」永远是 0 号。
+    # 每条词 2 条帖 × 1 页转发 ≈ 2~4 个请求，画像 <= 12 个号（命中缓存就不发请求）。
+    ap.add_argument("--layers", type=int, default=0, help="抓几条帖的转发链（0=不抓）")
+    ap.add_argument("--demog", type=int, default=0, help="核几个号的性别/年龄/属地（0=不抓）")
     args = ap.parse_args()
 
     db = MongoStore(default_uri(), default_db()).db
@@ -235,7 +271,8 @@ def main() -> int:
         try:
             left = per_word if args.reg else 0
             info = one_word(w, args.pages, not args.no_write, db,
-                            reg=args.reg, reg_budget=left, reg_cache=reg_cache)
+                            reg=args.reg, reg_budget=left, reg_cache=reg_cache,
+                            layers=args.layers, demog=args.demog)
             if args.reg and reg_cache is not None:
                 used = len(reg_cache)
         except Exception as e:                        # noqa: BLE001

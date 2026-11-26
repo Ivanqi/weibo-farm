@@ -35,16 +35,16 @@ PLUGINS = {
     # 900 秒的阈值会把「正在跑」误报成「没心跳」——阈值要跟着一轮最长时长走。
     "cascade":   {"stale_after": 1800, "zero_rounds": 3, "every": "300 秒 + 采样"},
 
-    "hot_watch": {"stale_after": 1200, "zero_rounds": 3, "every": "~5 分钟"},
+    "hot":   {"stale_after": 1200, "zero_rounds": 3, "every": "~5 分钟（拍榜 15 分钟 / 抓帖 5 分钟）"},
     "words":     {"stale_after": 3600, "zero_rounds": 3, "every": "30 分钟"},
     "cards":     {"stale_after": 2400, "zero_rounds": 4, "every": "15 分钟"},
+    "cprobe":    {"stale_after": 2400, "zero_rounds": 3, "every": "10 分钟"},
     # comments 只在活动时段跑（养号 active_hours：工作日 6-9 / 18-24，周末全时段），
     # 深夜没心跳是**按设计**，不是故障。`quiet` 里的小时不报异常。
     "comments":  {"stale_after": 3600, "zero_rounds": 3, "every": "按配额",
                   "quiet": (0, 6)},
     # 下面三个用 bash 循环跑、脚本内部没有「一轮产出」的概念，
     # 所以由循环末尾调 `sched beat <名>` 报活，items_out=None（不参与零产出判定）。
-    "stream":    {"stale_after": 1800, "zero_rounds": 3, "every": "~5 分钟"},
     "event":     {"stale_after": 2700, "zero_rounds": 3, "every": "~10 分钟"},
     "threads":   {"stale_after": 3600, "zero_rounds": 3, "every": "~15 分钟"},
 }

@@ -175,7 +175,8 @@ def collect(words: list[str], per_word: int = 15) -> int:
     存到独立集合 `hot_posts`，不写 `posts` —— 免得污染议题统计。
     """
     from src.client import WeiboClient
-    from src.mongo_store import MongoStore, default_db, default_uri, plain_text
+    from src.mongo_store import (MongoStore, default_db, default_uri, plain_text,
+                                 dedup_post_docs)
 
     sess, uid = hotlist._session()
     c = WeiboClient(sess)
@@ -204,10 +205,15 @@ def collect(words: list[str], per_word: int = 15) -> int:
                          "comments": int(r.get("comments_count") or 0),
                          "when": r.get("created_at") or "", "text": t[:300],
                          "by_uid": uid})
+        keep: list[dict] = []
         if docs:
-            coll.insert_many(docs)
-            n += len(docs)
-        print("  收帖 %-20s +%d" % (w[:20], len(docs)))
+            # 同 mid + 30 分钟桶只写一次：实测 hot_posts 24h 35,389 行里唯一 mid 仅 18,207
+            keep = dedup_post_docs(coll, docs)
+            if keep:
+                coll.insert_many(keep)
+            n += len(keep)
+        print("  收帖 %-20s +%d%s" % (w[:20], len(keep), "" if keep == docs else
+                                      "（跳过重复 %d）" % (len(docs) - len(keep))))
         time.sleep(2.5)
     return n
 

@@ -70,7 +70,8 @@ def profile(get_json, uid: str, cache: dict | None = None) -> dict:
     if cache is not None and uid in cache:
         return cache[uid]
     out = {"uid": uid, "ok": False, "gender": "", "fans": None, "posts": None,
-           "verified": False, "desc": "", "name": "", "at": time.time()}
+           "verified": False, "desc": "", "name": "", "avatar": "",
+           "default_avatar": None, "at": time.time()}
     try:
         r = get_json(API % uid) or {}
         u = ((r.get("data") or {}).get("userInfo")) or {}
@@ -83,10 +84,17 @@ def profile(get_json, uid: str, cache: dict | None = None) -> dict:
                 "verified": bool(u.get("verified")),
                 "desc": (u.get("description") or "")[:60],
                 "name": u.get("screen_name") or "",
+                # 无头像/默认头像是「批量注册号」最便宜的一个联合特征（不用额外请求，
+                # userInfo 里就有）；判定交给调用方，这里只原样给出与一个保守标记。
+                "avatar": (u.get("profile_image_url") or ""),
+                "default_avatar": ("default" in (u.get("profile_image_url") or "").lower()
+                                   or not (u.get("profile_image_url") or "")),
             })
     except Exception as e:                         # noqa: BLE001
         out["why"] = "%s: %s" % (type(e).__name__, e)
-    if cache is not None:
+    # 只缓存「问到了」的结果：把失败也写进缓存，会让后面每次调用都拿同一条失败，
+    # 看起来像「这批号没有主页」——2026-11-26 评论者画像连续几轮 n_prof=0 就是这个坑。
+    if cache is not None and out.get("ok"):
         cache[uid] = out
     return out
 
@@ -182,7 +190,7 @@ def detail(get_json, uid: str, cache: dict | None = None) -> dict:
     if cache is not None and key in cache:
         return cache[key]
     out = {"uid": uid, "ok": False, "birthday": "", "ip": "", "reg_day": "",
-           "age": None, "at": time.time()}
+           "age": None, "created_at": "", "age_days": None, "at": time.time()}
     try:
         from src.vetting import profile_detail
         d = profile_detail(get_json, uid) or {}
@@ -197,8 +205,17 @@ def detail(get_json, uid: str, cache: dict | None = None) -> dict:
                     break
                 except Exception:                  # noqa: BLE001
                     continue
+            cr = (d.get("created_at") or "")[:19]
+            days = None
+            if cr:
+                try:
+                    days = int((time.time() - time.mktime(
+                        time.strptime(cr, "%Y-%m-%d %H:%M:%S"))) / 86400)
+                except ValueError:
+                    days = None
             out.update({"ok": True, "birthday": bd, "ip": (d.get("ip") or "").strip(),
-                        "reg_day": (d.get("reg_day") or ""), "age": age})
+                        "reg_day": (d.get("reg_day") or ""), "age": age,
+                        "created_at": cr, "age_days": days})
     except Exception as e:                         # noqa: BLE001
         out["why"] = "%s: %s" % (type(e).__name__, e)
     if cache is not None:

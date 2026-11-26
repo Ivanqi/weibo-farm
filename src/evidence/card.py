@@ -84,6 +84,13 @@ def dbref(db):
     return as_db(db)
 
 
+def _now_ts() -> float:
+    """本文件只 import 了 datetime（没有 time）：注册卡片时要用时间戳，统一走这里，
+    别再写出 `time.time()` —— 2026-11-26 就是这个 NameError 被 except 吞掉，
+    注册表一整天是空的（出卡正常、回填永远 0 张）。"""
+    return datetime.datetime.now().timestamp()
+
+
 def post_hash(db, mids: Iterable[str], extra: str = "") -> str:
     """被引用帖子的字段指纹。字段集合故意小且稳定，只取会被人核对的那几个。"""
     mids = [str(m) for m in mids if m]
@@ -109,7 +116,8 @@ KIND_TITLE = {
     "subject": "议题判定", "buzz": "明星热搜", "chart": "榜单进场",
     "pool": "内容池分发", "reuse": "旧素材复用", "comments": "评论区控评",
     "alias": "一人多号", "screenshot": "截图转述", "heat": "热度异常",
-    "dup": "同稿核验", "reg": "批次注册", "matrix": "账号矩阵", "claim": "说法扩散",
+    "dup": "同稿核验", "reg": "批次注册", "claim": "说法扩散",
+    "uids": "跨词条同文号",
 }
 
 
@@ -208,9 +216,32 @@ class Card:
         day = self.at.strftime("%Y%m%d")
         out = EVID / day
         out.mkdir(parents=True, exist_ok=True)
-        if db is not None:
-            self.digest = post_hash(db, mids, extra=extra or self.subject)
+        _mids = [str(m) for m in mids if m]
         name = "%s-%s.md" % (self.kind, _slug(self.subject))
+        if db is not None:
+            self.digest = post_hash(db, _mids, extra=extra or self.subject)
+            # 登记卡片身份与 mid 基线：24 小时后要回填「这条帖后来怎样」。
+            # 必须放在 name 算出来之后：第一版写在前面，`self.path` 还没赋值，
+            # `str(self.path)` 抛 AttributeError 被 except 吞掉 → 注册表一直是空的。
+            try:
+                from src import outcomes as _OC
+                _base = {}
+                # 基线两处都要找：议题线的帖在 `posts`，热搜线的帖在 `hot_posts`
+                # （只查 posts 的话热搜卡基线恒空，回填算出来的增量为「全量」而不是增量）
+                for _c in ("posts", "hot_posts"):
+                    for row in db[_c].find({"mid": {"$in": _mids}},
+                                           {"mid": 1, "reposts": 1, "comments": 1,
+                                            "likes": 1}):
+                        _base.setdefault(str(row["mid"]), {
+                            k: int(row.get(k) or 0)
+                            for k in ("reposts", "comments", "likes")})
+                _OC.register(db, {
+                    "key": "%s:%s" % (self.kind, _slug(self.subject)),
+                    "kind": self.kind, "subject": self.subject, "verdict": self.verdict,
+                    "path": str(out / name), "day": day, "mids": _mids,
+                    "base": _base, "at": _now_ts()})
+            except Exception:                                # noqa: BLE001
+                pass
         self.path = out / name
         rev = 1
         if self.path.exists():
@@ -262,11 +293,16 @@ class Card:
         4. `## 2.5~2.8` 之外抓取进来的样本行（转发链/评论采样量随页数变）。
 
         剩下的（结论、依据表、证据号段、原始材料）才是证据本身。
+
+        2026-11-26：**不再截断前 4000 字**。原来截断到 4000 字，而我新加的
+        「同骨架簇」（§3 原始材料里）正好落在 4000 字之后 → 卡片内容变了、
+        claim 没变 → 被判「证据同、分析同」→ 新段永远写不进卡里（第三次同类事故）。
+        正文都由确定性计算产出，比对全文不会引入随机抖动。
         """
         t = self.render()
         t = _drop_section(t, "## 0.")
         t = _CLAIM_DROP.sub("", t)
-        return " ".join(t.split())[:4000]
+        return " ".join(t.split())
 
 
     def index(self) -> None:
@@ -344,7 +380,7 @@ def _find_earlier(name: str, day: str, claim: str, evidence_key: str = "") -> Pa
                 # 一个字没变，但我给卡片加了「触达分层/人群画像/批次注册」三段，
                 # 只凭 ev 相等就判「复现」，结果新分析永远写不进卡里
                 # —— 用户看到的就是「你说了要加，我没看到」。
-                old_claim = " ".join(_CLAIM_DROP.sub("", _drop_section(text, "## 0.")).split())[:4000]
+                old_claim = " ".join(_CLAIM_DROP.sub("", _drop_section(text, "## 0.")).split())
                 if old_claim == claim:
                     return f
                 continue          # 证据同、分析变 → 当成更新，走正常落盘

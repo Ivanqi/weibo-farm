@@ -43,6 +43,8 @@ COLL_DOC: dict[tuple[str, str], str] = {
     ("monitor", "evidence_queue"): "证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢）",
     ("monitor", "hot_signal"): "词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）",
     ("monitor", "comments"): "评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料）",
+    ("monitor", "comment_probe"): "评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、"
+                                   "粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用",
     ("monitor", "dup_vet"): "同稿核验留痕：每个议题每轮的同稿组 + 主页核验结论（matrix/batch/ambient/copy）",
 
     ("monitor", "posts"): "抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，"
@@ -152,6 +154,65 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "groups[].verdict": "该组结论（matrix / batch / ambient / copy）",
         "groups[].mids": "组内帖子 mid（点回原文核对用）",
     },
+    ("monitor", "comment_probe"): {
+        "mid": "被观测的帖（原帖 mid）",
+        "at": "抓取时刻（naive UTC，读出 +8 小时）",
+        "n": "本轮抓到多少条评论（只取前排 1~2 页）",
+        "n_uids": "这些评论来自多少个不同账号",
+        "n_dup": "控评组个数（同一句 + ≥3 个号 + 10 分钟内）",
+        "dup_groups": "控评组明细：text / n_uids / n / span_min / likes_max / uids",
+        "zero_like_share": "零赞评论占比（前排没人点赞 = 不自然）",
+        "fans_unknown": "粉丝数缺失的评论条数（缺失≠0 粉，R7）",
+        "fans_median": "评论者粉丝中位（只算已知的）",
+        "words": "所属热搜词条（hot_posts 的 words）",
+        "post_comments": "原帖当时的评论数",
+        "post_likes": "原帖当时的点赞数",
+    },
+    ("monitor", "card_outcomes"): {
+        "card": "卡片标识（kind:subject 形式）",
+        "kind": "卡片类型（subject/buzz/claim/...）",
+        "claim": "说法（claim 卡才有）",
+        "at": "回填时刻（naive UTC）",
+        "hours": "观测窗口（小时）",
+        "n_mids": "本次回填用到的 mid 数",
+        "window": "窗口描述串",
+        "hot_hit": "这些 mid 里有没有上过热搜",
+        "reposts.base": "基线转发数",
+        "reposts.now": "当前转发数",
+        "reposts.d": "增量（now − base）",
+        "comments.base": "基线评论数",
+        "comments.now": "当前评论数",
+        "comments.d": "增量",
+        "likes.base": "基线点赞数",
+        "likes.now": "当前点赞数",
+        "likes.d": "增量",
+    },
+    ("monitor", "evidence_cards"): {
+        "first_at": "首次登记时刻",
+        "base": "基线快照：按 mid 存抓取时刻的 reposts/comments/likes",
+        "base.*": "某条 mid 的基线快照",
+        "base.*.reposts": "基线转发数",
+        "base.*.comments": "基线评论数",
+        "base.*.likes": "基线点赞数",
+        "kind": "卡片类型",
+        "subject": "对象名（议题/词条/说法）",
+        "verdict": "卡片结论",
+        "path": "落盘路径",
+        "day": "检测日（YYYYMMDD）",
+        "mids": "卡片引用的 mid 列表",
+        "at": "注册时刻（naive UTC）",
+    },
+    ("monitor", "diffusion_edges"): {
+        "seed_mid": "种子帖 mid（这条边属于哪条转发链）",
+        "uid": "转发者 uid",
+        "name": "转发者昵称",
+        "fans": "转发者粉丝数",
+        "gender": "转发者性别（m/f，来源 container/getIndex）",
+        "at": "转发时刻（发布时间，不是抓取时刻）",
+        "text": "转发时写的话（纯转发为空）",
+        "claim": "这条边所属的说法（claim 卡写入时记）",
+        "first_seen": "首次入库时刻",
+    },
     ("monitor", "comments"): {
         "mid": "被采的帖（原帖 mid）",
         "topic": "所属议题（事件词则是「事件·xx」）",
@@ -233,6 +294,8 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
                           "检测时回写 + `scripts/backfill_abstract` 补存量帖。",
         "abstract_hit": "该帖是否 ≥ 阈值（默认 0.20）。**双通道**：正文分或截图分过一个就算。"
                         "**并且要过点赞门槛 `ABSTRACT_MIN_LIKES`(100)** —— 见 `abstract_lex`。",
+        "detail.min_likes": "抽象判据的点赞门槛（词表命中要达此赞数才算 hit）",
+        "detail.n_lex_only": "词表命中但未过点赞门槛的帖数（记进 abstract_lex）",
         "abstract_lex": "**候选池**：词表判定「像整活」，但点赞还没过 100（多半是刚发出来几十分钟的新帖）。"
                         "与 `abstract_hit` 互斥：lex=True 表示「现在还不能用，但值得等」。"
                         "涨赞之后下一轮检测会自动转正成 `abstract_hit`。"
@@ -648,6 +711,12 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
     },
     # ============================ 检测日集合（whistle / rumor / spam 共用一套骨架）
     ("*", "*"): {
+        "detail.min_likes": "抽象判据的点赞门槛（词表命中要达此赞数才算 hit）",
+        "detail.n_lex_only": "词表命中但未过点赞门槛的帖数",
+        "detail.ablate": "本轮是否跑了消融（关掉某个判据看结论变化）",
+        "extra.*": "心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome）",
+        "detail.formations[].*": "阵型元素字段（score/accounts/coverage/span_h/tag…），结构见 spam 段",
+        "detail.scores[].*": "逐帖评分元素字段（prob/hit/kinds/lex…），结构见 abstract 段",
         "mid": "帖 mid。**跨帖结论行是 `__topic__议题名`**（如 `__topic__女司机`），不是真帖。",
         "module": "哪条判据写的这一行。同一集合里混着多条判据，按它过滤。",
         "topic": "议题名。",
@@ -945,6 +1014,23 @@ def _docs_for(db: str, coll: str) -> dict[str, str]:
     return out
 
 
+def _lookup(doc: dict, path: str) -> str | None:
+    """按路径找说明，支持 `a.*` 通配。
+
+    有些字段天生是「map 里再放对象」——例如 `evidence_cards.base.<mid>.reposts`
+    （基线快照按 mid 存）。给每个 mid 单独登记说明没有意义，所以允许登记一层
+    `base.*` 通配（2026-11-26：78 个动态键把 --check 顶成失败）。
+    """
+    if path in doc:
+        return doc[path]
+    parts = path.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        k = ".".join(parts[:i]) + ".*"
+        if k in doc:
+            return doc[k]
+    return None
+
+
 def _coll_doc(db: str, coll: str) -> str:
     return (COLL_DOC.get((db, coll)) or COLL_DOC.get((db, "*"))
             or "（未登记）")
@@ -1080,7 +1166,7 @@ def render(rows: list[dict]) -> tuple[str, list[str]]:
             cnt = r["fields"][path]
             t = "\\|".join(k for k, _ in cnt.most_common())
             n = cnt.most_common(1)[0][1]
-            text = doc.get(path)
+            text = _lookup(doc, path)
             if text is None:
                 text = "⚠ 未登记"
                 missing.append("%s.%s → %s" % (r["db"], r["coll"], path))

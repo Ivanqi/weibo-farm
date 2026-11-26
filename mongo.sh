@@ -122,6 +122,15 @@ case "$cmd" in
     # 词条级证据卡：手动跑一轮（常驻是 scripts/words_watch.py，日志 data/daemons/words.log）
     exec "$PY" -u -m scripts.evidence_words "$@"
     ;;
+  outcome|兑现)
+    # 卡片结果回填：出卡 24h 后这条帖长了多少、有没有上热榜（--report 看兑现率）
+    exec "$PY" -u -m scripts.backfill_outcomes "$@"
+    ;;
+
+  cmt|评论观测)
+    # 评论区观测：每一行是一条热搜帖的前排评论抓取结果（含控评组）
+    exec "$PY" -u -m scripts.comment_probe --show "${2:-20}"
+    ;;
   claims|说法列表)
     # 说法簇列表：说法是主键（不是词条、不是单帖）
     exec "$PY" -u -m scripts.claims_list "$@"
@@ -133,6 +142,19 @@ case "$cmd" in
   claim|说法)
     # 说法卡：谁在推、用哪些号、推什么（转发链落库到 monitor.diffusion_edges）
     exec "$PY" -u -m scripts.claim_card "$@"
+    ;;
+  uidtime|号线|时间线)
+    # 账号时间线：一个号在哪些议题/词条上出现过（跨 7 天）。
+    # 「自重复率高 + 跨词条多 + 非媒体名」这批号，是单议题窗口里永远看不到的一层（P1）
+    exec "$PY" -u -m scripts.uid_timeline "$@"
+    ;;
+  gen|生成器)
+    # 生成器指纹：同一套文案骨架被多少个不同账号用过（换号换不掉模板）
+    exec "$PY" -u -m scripts.generator_scan "$@"
+    ;;
+  uids|同文号)
+    # 跨词条同文号：spam 判据换主键（uid 为主、议题为维度）。纯读库聚合，零请求
+    exec "$PY" -u -m scripts.spam_uids "$@"
     ;;
   matrix|矩阵)
     # 账号矩阵：同一段文字被哪些号发过 + 主页核验（注册日/属地）；--write 出证据卡

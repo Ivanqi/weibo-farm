@@ -55,7 +55,10 @@ def run_words(hours: float, limit: int, reg_budget: int, timeout: int) -> tuple[
     """跑一轮词条卡。返回 (出卡数, 耗时秒, 最后几行输出)。"""
     cmd = [sys.executable, "-u", "-m", "scripts.evidence_words",
            "--hours", "%g" % hours, "--limit", "%d" % limit,
-           "--reg", "--reg-budget", "%d" % reg_budget]
+           "--reg", "--reg-budget", "%d" % reg_budget,
+           # 定时的卡必须有转发层与画像，否则卡上「转发者画像」永远是 0 号
+           # （2026-11-26 用户指出）。代价：每词 +2~4 个转发请求 + <=10 次主页核验。
+           "--layers", "2", "--demog", "10"]
     t0 = time.time()
     try:
         p = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True,

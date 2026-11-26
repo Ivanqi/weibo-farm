@@ -59,15 +59,22 @@ LOCK_STALE_S = 5.0
 # 让出的配额：cascade 0.26→0.20（它正在 3 天观察期，n=90 一轮本来就要 14.5 分钟）、
 # hot 0.28→0.26、monitor 0.18→0.17、other 0.08→0.06、act 0.08→0.06。
 # 采集侧配比从 60:40 变成 hot 0.26 : monitor 0.17 = 60 : 40，比例没变，只是总量少了。
+# 2026-11-27：card 0.25 → 0.34（0.10 → 0.136 qps，一天 11,700 请求）。
+# 起因：证据卡是唯一「直接产出给人看的东西」的车道，却是最堵的一条 —— 一张说法卡
+# 60~90 个请求要 10~15 分钟，词条卡 40~80 个请求要 6~13 分钟，而 cards_watch
+# 每轮要塞 5~6 个子任务（回填 / 核验 / 说法卡 / 词条卡 / 年轻链 / 画像），
+# 实测出现过 card 桶长期 39/40 的积压。
+# 让出的配额：cascade 0.20→0.11（2026-11-27 起改「窄而深」：只跟 8 条，
+# 一轮 8 个请求 / 2 分钟，等于 0.067 qps 的需求），monitor / hot / act / other 不动。
+# 采集侧配比 hot 0.26 : monitor 0.17 仍是 60 : 40。
 WEIGHTS = {
     "monitor": float(os.environ.get("WF_W_MONITOR", "0.17")),
-    "cascade": float(os.environ.get("WF_W_CASCADE", "0.20")),
+    "cascade": float(os.environ.get("WF_W_CASCADE", "0.11")),
     "hot": float(os.environ.get("WF_W_HOT", "0.26")),
     # card 是「证据卡补料」专用车道：转发链 + 评论 + 主页属性 + 注册日，
     # 一次出卡 40~80 个请求。放在 other 车道（0.035/s）时每个请求等 28 秒，
     # 一张卡要 30 分钟，命令超时后卡片永远停在「只有发帖层有样本」。
-    # 采集侧的 60/40 没有动：hot 0.28 : monitor 0.18 ≈ 61 : 39。
-    "card": float(os.environ.get("WF_W_CARD", "0.25")),
+    "card": float(os.environ.get("WF_W_CARD", "0.34")),
     "act": float(os.environ.get("WF_W_ACT", "0.06")),
     "other": float(os.environ.get("WF_W_OTHER", "0.06")),
 }

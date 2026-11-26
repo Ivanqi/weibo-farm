@@ -23,6 +23,7 @@ mkdir -p "$LOG_DIR"
 
 MON_LOG="$LOG_DIR/monitor.log"
 CARD_LOG="$LOG_DIR/cards.log"
+CPROBE_LOG="$LOG_DIR/cprobe.log"
 WORD_LOG="$LOG_DIR/words.log"
 CAS_LOG="$LOG_DIR/cascade.log"
 HOT_LOG="$LOG_DIR/hot.log"
@@ -70,6 +71,7 @@ alive_comments() { pid_alive comments || [ -n "$(pid_of 'scripts.comment_watch')
 # 证据卡与账号核验：每个对象 40~80 个请求，不能待在 monitor 主循环里
 # （实测 monitor 排队占一轮 60~80%）。单独一个进程，按自己的节奏补。
 alive_cards()   { pid_alive cards || [ -n "$(pid_of 'scripts.cards_watch')" ]; }
+alive_cprobe()  { pid_alive cprobe || [ -n "$(pid_of 'scripts.comment_probe')" ]; }
 alive_words()   { pid_alive words || [ -n "$(pid_of 'scripts.words_watch')" ]; }
 
 # 词条级连续采样：热榜每 5 分钟只告诉我们「谁第几」，看不到「榜上那一刻话题页里发生什么」。
@@ -93,46 +95,40 @@ start_monitor() {
 }
 
 start_cascade() {
-  nohup "$PY" -u -m scripts.cascade_watch --loop --every 300 --n 90 --gap 240 --window 6 --young 3 --max-age-h 6 \
+  # 2026-11-27「窄而深」：不再每轮撒 25 条（实测每帖每小时只有 1 个点），
+  # 改成盯住最热的 8 条（发布 ≤2 小时），2 分钟一轮 ≈ 每条帖 5~7 分钟一个点。
+  # 请求量与旧版相当（8 条 / 120 秒 ≈ 0.067 qps，车道给 0.044 qps，会略排队），
+  # 换来的是 Hawkes 真正需要的「同一批帖的密采样」。
+  nohup "$PY" -u -m scripts.cascade_watch --loop --every 120 --n 8 --gap 60 \
+    --window 6 --young 3 --max-age-h 6 --focus 8 --focus-age-h 2 \
     >> "$CAS_LOG" 2>&1 < /dev/null &
   echo $! > "$(pidfile cascade)"
-  echo "  → cascade_watch 已启动（pid $!，log $CAS_LOG）"
+  echo "  → cascade_watch 已启动（pid $!，log $CAS_LOG，focus=8 / 120s）"
 }
 
 start_hot() {
   rm -f data/.hot_stop
-  # bash 循环：每 HOT_SLEEP 秒拍一张，检查 .hot_stop 优雅退出。
+  # 2026-11-27：hot_watch 与 hot_stream 合并成一个进程（scripts/hot_all.py）。
+  # 两条通道本来就是一件事的两半：拍榜（15 分钟）+ 抓词下实时帖（5 分钟），
+  # 各自还都往 hot_posts 写同一批 mid（24h 35,389 行 / 唯一 mid 18,207，重复 49%）。
+  # 合并后一个进程、一个节流表、一个退出文件；子任务仍各起独立 python，
+  # 一个 403 不会把另一个拖死。进程数 10 → 9。
   # 2026-11-26：热搜容器接口开始按 IP/账号 403（连 weibo.com/hot_band 也 403，
-  # 而 m.weibo.cn/api/config 正常），把默认间隔从 4 分钟拉到 15 分钟。
+  # 而 m.weibo.cn/api/config 正常），拍榜默认间隔从 4 分钟拉到 15 分钟。
   HOT_SLEEP="${HOT_SLEEP:-900}"
+  HOT_STREAM_EVERY="${HOT_STREAM_EVERY:-300}"
   HOT_MIN_GAP="${HOT_MIN_GAP:-900}"
   HOT_MIN_STORE_GAP="${HOT_MIN_STORE_GAP:-840}"
-  export HOT_SLEEP HOT_MIN_GAP HOT_MIN_STORE_GAP
-  nohup bash -c '
-    cd "'"$PWD"'" || exit 1
-    source scripts/env.sh
-    for i in $(seq 1 3000); do
-      if [ -f data/.hot_stop ]; then rm -f data/.hot_stop; break; fi
-      timeout 300 "$PY" -u -m scripts.hot_watch --limit "${HOT_LIMIT:-60}" --collect "${HOT_COLLECT:-6}" 2>&1 | tail -3
-      sleep "${HOT_SLEEP:-900}"
-    done' >> "$HOT_LOG" 2>&1 < /dev/null &
+  export HOT_SLEEP HOT_STREAM_EVERY HOT_MIN_GAP HOT_MIN_STORE_GAP
+  WF_LANE=hot nohup "$PY" -u -m scripts.hot_all >> "$HOT_LOG" 2>&1 < /dev/null &
   echo $! > "$(pidfile hot)"
-  echo "  → hot_watch 已启动（pid $!，log $HOT_LOG，间隔 ${HOT_SLEEP}s）"
+  echo "  → hot_all 已启动（pid $!，log $HOT_LOG，拍榜 ${HOT_SLEEP}s / 抓帖 ${HOT_STREAM_EVERY}s）"
 }
 
 start_stream() {
-  rm -f data/.stream_stop
-  nohup bash -c '
-    cd "'"$PWD"'" || exit 1
-    source scripts/env.sh
-    for i in $(seq 1 5000); do
-      if [ -f data/.stream_stop ]; then rm -f data/.stream_stop; break; fi
-      timeout 300 "$PY" -u -m scripts.hot_stream --top 12 --pages 1 --write 2>&1 | tail -4
-      "$PY" -m scripts.sched beat stream >/dev/null 2>&1
-      sleep 180
-    done' >> "$STR_LOG" 2>&1 < /dev/null &
-  echo $! > "$(pidfile stream)"
-  echo "  → hot_stream 已启动（pid $!，log $STR_LOG）"
+  # 2026-11-27 起 hot_stream 已并入 hot_all（见 start_hot），这里保留空实现
+  # 只是让 `daemons.sh start stream` 这类旧命令不至于报错。
+  echo "  → hot_stream 已并入 hot_all，无需单独启动"
 }
 
 start_threads() {
@@ -221,16 +217,33 @@ start_words() {
   echo "  → words（词条卡 · 热点覆盖）已启动（日志 $WORD_LOG）"
 }
 
+start_cprobe() {
+  rm -f data/.cprobe_stop
+  nohup bash -c '
+    cd "'"$PWD"'" || exit 1
+    source scripts/env.sh
+    for i in $(seq 1 5000); do
+      if [ -f data/.cprobe_stop ]; then rm -f data/.cprobe_stop; break; fi
+      WF_LANE=card timeout 900 "$PY" -u -m scripts.comment_probe --n 3 --prof 4 2>&1
+      echo "--- $(date "+%m-%d %H:%M:%S") 睡 600 秒"
+      sleep 600
+    done
+  ' >> "$CPROBE_LOG" 2>&1 < /dev/null &
+  echo $! > "$(pidfile cprobe)"
+  echo "  → cprobe（评论区观测）已启动（日志 $CPROBE_LOG）"
+}
+
 cmd_status() {  printf "%-14s %-6s %s\n" "" "状态" "代码"
   printf "%-14s %-6s %s\n" "monitor" "$(alive_monitor && echo 在跑 || echo 停了)" "$(code_age monitor)"
   printf "%-14s %-6s %s\n" "cascade_watch" "$(alive_cascade && echo 在跑 || echo 停了)" "$(code_age cascade)"
-  printf "%-14s %-6s %s\n" "hot_watch" "$(alive_hot && echo 在跑 || echo 停了)" "$(code_age hot)"
-  printf "%-14s %-6s %s\n" "hot_stream" "$(alive_stream && echo 在跑 || echo 停了)" "$(code_age stream)"
+  printf "%-14s %-6s %s\n" "hot_all" "$(alive_hot && echo 在跑 || echo 停了)" "$(code_age hot)"
+  printf "%-14s %-6s %s\n" "  ↑ 含拍榜+抓帖" "" ""
   printf "%-14s %-6s %s\n" "event_sweep" "$(alive_event && echo 在跑 || echo 停了)" "$(code_age event)"
   printf "%-14s %-6s %s\n" "deep_threads" "$(alive_threads && echo 在跑 || echo 停了)" "$(code_age threads)"
   printf "%-14s %-6s %s\n" "comments" "$(alive_comments && echo 在跑 || echo 停了)" "$(code_age comments)"
   printf "%-14s %-6s %s\n" "cards" "$(alive_cards && echo 在跑 || echo 停了)" "$(code_age cards)"
   printf "%-14s %-6s %s\n" "words" "$(alive_words && echo 在跑 || echo 停了)" "$(code_age words)"
+  printf "%-14s %-6s %s\n" "cprobe" "$(alive_cprobe && echo 在跑 || echo 停了)" "$(code_age cprobe)"
   echo "---- 请求配额（跨进程共用） ----" 2>/dev/null || true
 "$PY" -m src.ratelimit 2>/dev/null | tail -5
 echo "---- 数据水位 ----" 2>/dev/null || true
@@ -356,6 +369,7 @@ is_stale_proc() {
     threads) alive_threads || return 1 ;;
     comments) alive_comments || return 1 ;;
     cards)   alive_cards   || return 1 ;;
+    cprobe)  alive_cprobe  || return 1 ;;
     words)   alive_words   || return 1 ;;
   esac
   is_stale "$name"
@@ -366,11 +380,12 @@ cmd_ensure() {
   alive_monitor || { start_monitor; n=$((n+1)); }
   alive_cascade || { start_cascade; n=$((n+1)); }
   alive_hot     || { start_hot;     n=$((n+1)); }
-  alive_stream  || { start_stream;  n=$((n+1)); }
+  # 2026-11-27：stream 已并入 hot_all，不再单独守护
   alive_event   || { start_event;   n=$((n+1)); }
   alive_threads || { start_threads; n=$((n+1)); }
   alive_comments || { start_comments; n=$((n+1)); }
   alive_cards    || { start_cards;    n=$((n+1)); }
+  alive_cprobe   || { start_cprobe;   n=$((n+1)); }
   alive_words    || { start_words;    n=$((n+1)); }
 
   # --reload：把「代码比进程新」的常驻重载掉。

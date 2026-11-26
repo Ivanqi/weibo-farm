@@ -190,7 +190,8 @@ def main() -> int:
             doc_posts = {"word": w, "ts": now, "src": "realtime_stream",
                          "posts": r["posts"]}
             try:
-                db.client["monitor"]["hot_posts"].insert_many([
+                from src.mongo_store import dedup_post_docs as _dedup
+                _docs = _dedup(db.client["monitor"]["hot_posts"], [
                     {"ts": now, "word": w, "mid": p["mid"], "uid": p["uid"],
                      "name": p["name"], "followers": p["followers"],
                      "likes": p["likes"], "reposts": p["reposts"],
@@ -199,6 +200,8 @@ def main() -> int:
                      if p["when"] else "", "text": p["text"],
                      "src": "realtime_stream"}
                     for p in r["posts"]])
+                if _docs:
+                    db.client["monitor"]["hot_posts"].insert_many(_docs)
             except Exception as e:                               # noqa: BLE001
                 print("     （写 hot_posts 失败：%s）" % str(e)[:60])
             try:

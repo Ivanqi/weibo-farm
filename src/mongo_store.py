@@ -204,6 +204,41 @@ def parse_when(s: str) -> datetime | None:
     return None
 
 
+def dedup_post_docs(coll, docs: list[dict], bucket_s: float = 1800.0) -> list[dict]:
+    """同一条帖在一个时间桶里只写一次（`hot_posts` 用的去重）。
+
+    为什么必须去重：`hot_posts` 24 小时写进 35,389 行，而唯一 mid 只有 18,207
+    （重复率 **49%**）—— 同一个 mid 被不同轮次、不同来源（`hot_watch --collect`
+    与 `hot_stream`）各写一遍。重复行会让「帖数」虚高一倍，也让
+    `matrix_scan` / `spam_uids` 的账号覆盖统计按出现次数加权。
+
+    口径：同一个 `mid` 在最近 `bucket_s` 秒内已经写过就不写。**不按 (mid, word)**
+    —— 同一条帖挂在多个词条下是我们需要的信息，但它的内容不会因为词条多而变。
+    """
+    if not docs:
+        return docs
+    mids = [d.get("mid") for d in docs if d.get("mid")]
+    if not mids:
+        return docs
+    have = set()
+    q = {"mid": {"$in": mids}, "ts": {"$gte": time.time() - float(bucket_s)}}
+    try:
+        for x in coll.find(q, {"mid": 1}):
+            have.add(str(x.get("mid")))
+    except Exception:                                        # noqa: BLE001
+        # 去重失败不能挡住写入：宁可多写一行，也不要整轮丢数据
+        return docs
+    out = []
+    for d in docs:
+        mid = str(d.get("mid") or "")
+        if mid and mid in have:
+            continue
+        if mid:
+            have.add(mid)          # 同一批里去重（同轮同 mid 只留第一条）
+        out.append(d)
+    return out
+
+
 def plain_text(s: str) -> str:
     """HTML → 纯文本：删标签、解实体、压空白。**长度不变的意思也保住了**（不做截断）。
 

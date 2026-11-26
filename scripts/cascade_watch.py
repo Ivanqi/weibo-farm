@@ -100,7 +100,8 @@ def _pub_age_h(r: dict, now: float) -> float:
 
 def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
          young_h: float = 3.0, min_heat_fresh: int = 3,
-         fresh_share: float = 0.7, max_age_h: float = 6.0) -> list[dict]:
+         fresh_share: float = 0.7, max_age_h: float = 6.0,
+         focus: int = 0, focus_age_h: float = 2.0) -> list[dict]:
     """挑这一轮该采样的帖：真·新帖优先 → 同龄里上次采得最久远的优先。
 
     两个偏差是叠在一起的，缺一不可改：
@@ -172,6 +173,31 @@ def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
     # （cascade 车道 0.104 qps，n=90 也要 14 分钟），纯队列尾部的帖永远轮不到。
     # 所以加一条饥饿保护：超过 STARVE_S 没采到的，插到队首。它保证的是
     # 「优先采新帖」，不是「只采新帖」。
+    # 2026-11-27「窄而深」：focus>0 时只跟最热的 focus 条（发布 ≤focus_age_h）。
+    # 起因（实测）：6 小时内候选 688 条议题帖 + 9,471 条热搜帖，一轮 25 条 →
+    # 每帖每小时只有 1 个点（近 1h：300 点 / 290 帖）。Hawkes 要的是「少而密」，
+    # 撒胡椒面采出来的还是老帖尾巴。现在改成盯住 8 条，5~7 分钟一个点。
+    if focus > 0:
+        pool = []
+        for r in rows:
+            age = _pub_age_h(r, now)
+            if focus_age_h > 0 and age > focus_age_h:
+                continue
+            heat = (int(r.get("reposts") or 0) + int(r.get("comments") or 0)
+                    + int(r.get("likes") or 0))
+            pool.append((heat, age, r))
+        pool.sort(key=lambda x: (-x[0], x[1]))
+        keep, seen_mid = [], set()
+        for heat, age, r in pool:
+            if len(keep) >= focus:
+                break
+            mid = str(r["mid"])
+            if mid in seen_mid:
+                continue
+            seen_mid.add(mid)
+            keep.append(r)
+        return keep
+
     STARVE_S = max(1800.0, gap_s * 4)
     cand = fresh + old
     cand.sort(key=lambda x: (0 if (now - last.get(str(x[1]["mid"]), 0)) >= STARVE_S else 1,
@@ -191,10 +217,11 @@ def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
 def one_cycle(db, cli, window_h: float, min_heat: int, gap_s: float,
               n: int, sleep_s: float, young_h: float = 3.0,
               min_heat_fresh: int = 3, fresh_share: float = 0.7,
-              max_age_h: float = 6.0) -> tuple[int, int]:
+              max_age_h: float = 6.0, focus: int = 0,
+              focus_age_h: float = 2.0) -> tuple[int, int]:
     got = failed = 0
     for r in _due(db, window_h, min_heat, gap_s, n, young_h,
-                  min_heat_fresh, fresh_share, max_age_h):
+                  min_heat_fresh, fresh_share, max_age_h, focus, focus_age_h):
         mid = str(r["mid"])
         try:
             j = cli.status_show(mid)
@@ -217,15 +244,21 @@ def one_cycle(db, cli, window_h: float, min_heat: int, gap_s: float,
 def main() -> int:
     ap = argparse.ArgumentParser(description="给新帖加密采样，攒级联曲线")
     ap.add_argument("--loop", action="store_true", help="常驻，每 --every 秒一轮")
-    ap.add_argument("--every", type=float, default=300, help="常驻间隔秒数")
+    ap.add_argument("--every", type=float, default=120, help="常驻间隔秒数")
     ap.add_argument("--window", type=float, default=6, help="只采这么多小时内出现的帖")
     ap.add_argument("--min-heat", type=int, default=100, help="转评赞合计门槛")
-    ap.add_argument("--gap", type=float, default=240, help="同一条帖两次采样至少隔这么多秒")
-    ap.add_argument("--n", type=int, default=90, help="单轮最多采几条")
+    ap.add_argument("--gap", type=float, default=60,
+                    help="同一条帖两次采样至少隔这么多秒（focus 模式下一轮 8 条，约 100 秒一轮）")
+    ap.add_argument("--n", type=int, default=8,
+                    help="单轮最多采几条；focus 模式下就是「盯住几条」，8 条约 100 秒")
     ap.add_argument("--young", type=float, default=3.0, help="发布这么多小时内的帖算「新帖」，优先且降门槛")
     ap.add_argument("--min-heat-fresh", type=int, default=3, help="新帖的热度门槛（刚发的帖还没赞）")
     ap.add_argument("--fresh-share", type=float, default=0.7, help="本轮给新帖留的采样位占比")
     ap.add_argument("--sleep", type=float, default=1.8, help="请求间隔秒")
+    ap.add_argument("--focus", type=int, default=8,
+                    help="只跟最热的 N 条（0=不启用，回到全量撒胡椒面）；默认 8")
+    ap.add_argument("--focus-age-h", type=float, default=2.0,
+                    help="聚焦池的发布龄上限（小时）；超过的不进聚焦池")
     ap.add_argument("--max-age-h", type=float, default=6.0,
                     help="只采发布这么多小时内的帖（0=不限）；超过的不进级联序列")
     a = ap.parse_args()
@@ -237,7 +270,8 @@ def main() -> int:
     while True:
         t0 = time.time()
         got, failed = one_cycle(db, cli, a.window, a.min_heat, a.gap, a.n,
-                                a.sleep, a.young, max_age_h=a.max_age_h)
+                                a.sleep, a.young, max_age_h=a.max_age_h,
+                                focus=a.focus, focus_age_h=a.focus_age_h)
         try:
             from src import heartbeat as HB
             HB.beat("cascade", items_out=int(got), took_s=time.time() - t0,

@@ -1,0 +1,107 @@
+"""一个进程管两条热搜通道（把 hot_watch 与 hot_stream 合起来）。
+
+## 为什么要合
+
+两条通道其实是同一件事的两半：`hot_watch` 拍**榜单**（每 15 分钟一张，
+给「空降/飙升/长尾」用），`hot_stream` 抓**词下实时帖**（每 5 分钟一批，
+给打榜信号与图谱用）。它们各自要一个常驻进程、各自登录、各自 sleep，
+还都往 `hot_posts` 里写同一批 mid —— 24 小时写 35,389 行、唯一 mid 只有
+18,207（重复率 49%，去重已由 `dedup_post_docs()` 兜住）。
+
+合并后：一个进程、一份客户端、一个节流表、两条节奏（15 分钟拍榜 / 5 分钟抓帖），
+进程数 10 → 9。子任务仍然各自 `python -m` 起独立进程，**互不拖死**
+（一个 403 不该把另一个也带下去），但退出、看门狗、日志只剩一处。
+
+## 用法
+
+    bash scripts/daemons.sh start hot      # 常驻（内部按节奏跑两个子任务）
+    "$PY" -m scripts.hot_all --once        # 立刻各跑一次（调试用）
+    touch data/.hot_stop                   # 优雅退出（本轮子任务跑完再退）
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+STOP = ROOT / "data" / ".hot_stop"
+PY = sys.executable
+
+SNAP_EVERY = int(os.environ.get("HOT_SLEEP", "900"))          # 拍榜节奏
+STREAM_EVERY = int(os.environ.get("HOT_STREAM_EVERY", "300"))  # 抓帖节奏
+SNAP_LIMIT = os.environ.get("HOT_LIMIT", "60")
+SNAP_COLLECT = os.environ.get("HOT_COLLECT", "6")
+STREAM_TOP = os.environ.get("HOT_STREAM_TOP", "12")
+
+
+def _run(mod: str, args: list[str], timeout: float) -> int:
+    """跑一个子任务；失败只记日志，不打断循环。"""
+    cmd = [PY, "-u", "-m", mod] + args
+    try:
+        r = subprocess.run(cmd, cwd=str(ROOT), timeout=timeout,
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+    except subprocess.TimeoutExpired:
+        print("  [%s] 超时 %.0fs，跳过" % (mod, timeout))
+        return 1
+    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    for line in out.splitlines()[-4:]:
+        print("  " + line)
+    return r.returncode
+
+
+def beat(n_snap: int = 0, n_stream: int = 0, items: int = 0, err: bool = False) -> None:
+    try:
+        from src import heartbeat as HB
+        HB.beat("hot", items_out=int(items), ok=not err,
+                extra={"snap": int(n_snap), "stream": int(n_stream)})
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def main() -> int:
+    once = "--once" in sys.argv
+    last_snap = 0.0
+    last_stream = 0.0
+    print("hot_all 起来：拍榜每 %ds / 抓帖每 %ds" % (SNAP_EVERY, STREAM_EVERY))
+    while True:
+        if STOP.exists():
+            print("看到 data/.hot_stop → 退出")
+            try:
+                STOP.unlink()
+            except OSError:
+                pass
+            return 0
+        now = time.time()
+        n_snap = n_stream = 0
+        # 子任务「按计划跳过」（拍榜不足 14 分钟、抓帖全被去重）也是 rc=0，
+        # 不能算零产出/失败 —— 否则 sched 会把正常节流报成「上一轮失败」。
+
+        # 先抓帖（便宜、快），再拍榜（贵、慢）：让便宜的节奏不被贵的拖垮
+        if once or now - last_stream >= STREAM_EVERY:
+            rc = _run("scripts.hot_stream",
+                      ["--top", STREAM_TOP, "--pages", "1", "--write"], timeout=300)
+            last_stream = time.time()
+            if rc == 0:
+                n_stream = 1
+        if once or now - last_snap >= SNAP_EVERY:
+            rc = _run("scripts.hot_watch",
+                      ["--limit", SNAP_LIMIT, "--collect", SNAP_COLLECT], timeout=300)
+            last_snap = time.time()
+            if rc == 0:
+                n_snap = 1
+        # items_out 用「跑成的子任务数」而不是条文数：节流跳过与去重跳过都算跑成。
+        beat(n_snap, n_stream, items=(n_snap + n_stream),
+             err=(n_snap + n_stream == 0))
+        if once:
+            return 0
+        time.sleep(20)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -104,8 +104,65 @@ def drain_queue(max_n: int = 12) -> None:
     _log(f"  队列补卡 {made}/{len(rows)} 张")
 
 
+def harvest_profiles(cap: int = 6) -> int:
+    """给今天报警议题里的「证据号」补属性（性别/生日/属地/注册日），落 demog 缓存。
+
+    为什么放在这个进程：卡每 20 分钟重出一次，现抓会把配额烧在同一议题上；
+    这里每小时最多核 6 个号，攒几天后 subject 卡的「批次号画像」才有肉。
+    只核「证据号」（连号段 + 跨帖号 + 同稿组），不核背景样帖。
+    """
+    try:
+        from src.config import load as _load
+        from src.evidence import demog as DG
+        from src.mongo_store import MongoStore, as_db, default_db, default_uri
+        from scripts import hot_probe as HP
+        import datetime as _dt
+    except Exception as e:                             # noqa: BLE001
+        _log(f"画像补料：import 失败 {type(e).__name__}: {e}")
+        return 0
+    day = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).strftime("%Y%m%d")
+    db = as_db(MongoStore(default_uri(), default_db()))
+    uids: list[str] = []
+    try:
+        coll = db.client["spam"][day] if hasattr(db, "client") else db[day]
+        rows = list(coll.find({}))
+    except Exception as e:                             # noqa: BLE001
+        _log(f"画像补料：读 {day} 失败 {type(e).__name__}: {e}")
+        return 0
+    for r in rows:
+        d = r.get("detail") or {}
+        if isinstance(d, str):
+            continue
+        b = d.get("batch") or {}
+        uids += [str(x) for x in (b.get("batch_uids") or [])]
+        for g in (b.get("dup_groups") or []):
+            uids += [str(x) for x in (g.get("uids") or [])]
+        for c0 in ((d.get("coordination") or {}).get("cross") or []):
+            if c0.get("uid"):
+                uids.append(str(c0["uid"]))
+    uids = list(dict.fromkeys(uids))
+    if not uids:
+        return 0
+    cache = DG.load_cache()
+    todo = [u for u in uids if u not in cache][:cap]
+    if not todo:
+        return 0
+    try:
+        cli = HP._client(_load())
+        got = DG.harvest(cli.s.get_json, todo, cap=cap, cache=cache, throttle=0.8)
+        det = DG.harvest_details(cli.s.get_json, [g["uid"] for g in got if g.get("ok")],
+                                 cap=cap, cache=cache)
+        DG.save_cache(cache)
+        _log(f"画像补料 · {len(got)} 个号 · 详情 {len(det)}")
+        return len(got)
+    except Exception as e:                             # noqa: BLE001
+        _log(f"画像补料失败 {type(e).__name__}: {e}")
+        return 0
+
+
 def round_once(vet: bool, words: bool = False, claims: bool = False,
-               young: bool = False) -> None:
+               young: bool = False, outcome: bool = False,
+               uids: bool = False) -> None:
     # 0. 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
     # 1. 议题卡：纯读库，几乎不耗时
@@ -115,6 +172,8 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
     # 3. 同稿核验：要发请求，单独控制频率
     if vet:
         _run(["scripts.vet_dups", "--hours", "24", "--write"], timeout=1200.0)
+        # 3.5 证据号画像补料：每小时最多 6 个号，攒起来给 subject 卡的「批次号画像」用
+        harvest_profiles(6)
     # 4. 词条卡（热搜词级别的外部证据）——2026-11-26 接进来。
     #    此前 `evidence_words` 没有任何常驻在调（只有 docs 和测试引用它），
     #    所以「时政/经济/金融/文化/历史」的卡从来没被生产过：候选池修好了也没人跑。
@@ -125,12 +184,34 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
               "--reg", "--reg-budget", "12"], timeout=3000.0)
 
 
+    if uids:
+        # 跨词条同文号：以 uid 为主键（议题只是它的一个维度）。
+        # 纯读库聚合，零请求 —— 与「按议题判水军」是两条独立的线，
+        # 因为 93.9% 的号只出现在 1 个议题里，单议题窗口结构上看不见这批号。
+        # `--vet 30`：顺带核 30 个号的粉丝/属地（1~2 请求/号，走 demog 缓存增量补，
+        # 池子约 450 个 → 每 6 小时 30 个，4 天走完一遍）。
+        # 2026-11-26 复盘：这张卡**不出卡**了（用户判定为「名单」而非「案卷」）。
+        # 原因见 docs/water_army.md：底层水军号一年一换，任何「找同一批号复现」的判据
+        # 都注定空手 —— 它抓到的是买粉大V 与媒体分发网。uid 时间线保留为**工具**
+        # （`bash mongo.sh uids` / `mongo.sh uidtime`），只用来查个案、不再自动写卡。
+        _run(["scripts.spam_uids", "--days", "7", "--no-media", "--vet", "30"],
+             timeout=1800.0)
+
+    if outcome:
+        # 回填「这条帖后来怎样」：出卡 ≥24h 的卡抓一次现值，算增量与是否上热榜。
+        # 没有它，卡上的定性永远没有兑现率（这正是抽象度线踩过的坑）。
+        _run(["scripts.backfill_outcomes", "--min-age-h", "24", "--limit", "12",
+              "--write"], timeout=900.0)
+
     if young:
         # 趁转发还少时抓全链（20~400 转 = 1~20 页，一次能翻到底）。
         # 等它涨到几万转，接口只给最近几十条，「谁先转的」就永远答不出。
         # 代价：每条 1~20 页 ≈ 10~180 秒，所以默认 30 分钟一次、每次 2 条。
-        _run(["scripts.young_chain", "--write", "2", "--limit", "8",
-              "--max-age-h", "12", "--min-reposts", "20", "--max-reposts", "400"],
+        # 2026-11-26 收紧：≤12h/≥20 转 的候选在库里只有 8 条，且大多已过起量期。
+        # 改成 ≤3h/≥5 转、每 10 分钟一轮 —— 这时候链短（1~5 页），一次能翻到底，
+        # 覆盖率天然接近 100%，「首发」才配写回「首发」（否则永远只是「可及最早」）。
+        _run(["scripts.young_chain", "--write", "3", "--limit", "12",
+              "--max-age-h", "3", "--min-reposts", "5", "--max-reposts", "400"],
              timeout=900.0)
 
     if claims:
@@ -150,10 +231,14 @@ def main() -> int:
     ap.add_argument("--vet-every", type=float, default=3600, help="同稿核验间隔秒（0=不做）")
     ap.add_argument("--words-every", type=float, default=0,
                     help="已废弃：词条卡搬到 scripts/words_watch.py（这里保留参数只为旧脚本不报错）")
-    ap.add_argument("--young-every", type=float, default=1800,
+    ap.add_argument("--young-every", type=float, default=600,
                     help="年轻链间隔秒（0=不抓）；趁转发少时抓全")
+    ap.add_argument("--outcome-every", type=float, default=21600,
+                    help="每几秒回填一次卡片结果（默认 6 小时）")
     ap.add_argument("--claims-every", type=float, default=7200,
                     help="说法卡间隔秒（0=不做）；单卡 10~15 分钟，别调太小")
+    ap.add_argument("--uids-every", type=float, default=21600,
+                    help="跨词条同文号卡的间隔秒（0=不做）；纯读库，很便宜")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
 
@@ -161,6 +246,8 @@ def main() -> int:
     last_words = 0.0
     last_claims = 0.0
     last_young = 0.0
+    last_outcome = 0.0
+    last_uids = 0.0
     while True:
         if os.path.exists(STOP_FILE):
             _log("看到 data/.cards_stop → 退出")
@@ -170,29 +257,49 @@ def main() -> int:
                 pass
             return 0
         now = time.time()
-        vet = a.vet_every > 0 and (now - last_vet) >= a.vet_every
+        # 一次只跑一件「重活」：这五件每一件都要几十个请求（说法卡 60~90、
+        # 年轻链最多 900 秒、回填 12 张卡、同文号 30 个主页），串在同一轮里
+        # 会把 card 车道塞满（实测出现过桶里长期 39/40 的积压），
+        # 后面轮次排队、超时的子任务还被 timeout 掐断 → 产出一张卡都记不上。
+        # 所以按优先级只放一件过去，其余保持「未跑」状态（last_* 不动），下一轮再来。
+        PRIORITY = ("cl", "yg", "oc", "ud", "vet")
+        due = {
+            "vet": a.vet_every > 0 and (now - last_vet) >= a.vet_every,
+            "words": False,          # 已废弃：词条卡搬到 scripts/words_watch.py
+            "cl": a.claims_every > 0 and (now - last_claims) >= a.claims_every,
+            "yg": a.young_every > 0 and (now - last_young) >= a.young_every,
+            "oc": a.outcome_every > 0 and (now - last_outcome) >= a.outcome_every,
+            "ud": a.uids_every > 0 and (now - last_uids) >= a.uids_every,
+        }
+        todorun = [k for k in PRIORITY if due.get(k)]
+        for k in todorun[1:]:
+            due[k] = False
+        vet, words, cl, yg, oc, ud = (due["vet"], due["words"], due["cl"],
+                                      due["yg"], due["oc"], due["ud"])
         if vet:
             last_vet = now
-        words = a.words_every > 0 and (now - last_words) >= a.words_every
-        if words:
-            last_words = now
-        cl = a.claims_every > 0 and (now - last_claims) >= a.claims_every
         if cl:
             last_claims = now
-        yg = a.young_every > 0 and (now - last_young) >= a.young_every
         if yg:
             last_young = now
+        if oc:
+            last_outcome = now
+        if ud:
+            last_uids = now
         t0 = time.time()
-        round_once(vet, words, cl, yg)
+        round_once(vet, words, cl, yg, oc, ud)
         try:
             from src import heartbeat as HB
             HB.beat("cards", items_out=int(CARDS_MADE.get("n", 0)),
-                    took_s=time.time() - t0, extra={"vet": bool(vet), "words": bool(words), "claims": bool(cl)})
+                    took_s=time.time() - t0,
+                    extra={"vet": bool(vet), "words": bool(words),
+                           "claims": bool(cl), "outcome": bool(oc), "uids": bool(ud)})
         except Exception:  # noqa: BLE001
             pass
         _log(f"本轮完成 · {time.time() - t0:.0f}s"
              + ("（含核验）" if vet else "") + ("（含词条卡）" if words else "")
-             + ("（含说法卡）" if cl else "") + ("（含年轻链）" if yg else ""))
+             + ("（含说法卡）" if cl else "") + ("（含年轻链）" if yg else "")
+             + ("（含回填）" if oc else "") + ("（含同文号）" if ud else ""))
         if not a.loop:
             return 0
         time.sleep(max(60.0, a.every - (time.time() - t0)))

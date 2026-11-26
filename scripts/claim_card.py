@@ -87,7 +87,17 @@ def build_card(db, claim: dict, args, gj) -> dict:
     def _n(p):
         return ((p.get("reposts") or 0) * 10 + (p.get("comments") or 0) * 3
                 + (p.get("likes") or 0))
-    seeds = sorted(posts, key=_n, reverse=True)[:max(1, args.seeds)]
+    # 选种子要挑「补得全」的帖，不是挑最大的帖（2026-11-26 实测）：
+    # 一页只给 10 条、最深 ~500 页，6.9 万转的帖要 6,894 页 = 19 小时，覆盖率 0.1%；
+    # 而 200 转以内的帖 20 页就能翻到底，覆盖率 100%。所以先按「能否全量」分档，
+    # 档内再按热度排。`--seed-max-reposts` 调这个上限（0 = 不设限，退回旧行为）。
+    cap = int(getattr(args, "seed_max_reposts", 200) or 0)
+
+    def _tier(p):
+        rp = int(p.get("reposts") or 0)
+        return 0 if (not cap or rp <= cap) else 1
+
+    seeds = sorted(posts, key=lambda p: (_tier(p), -_n(p)))[:max(1, args.seeds)]
 
     seed_pub = {str(p.get("mid")): (p.get("t_pub") or p.get("ts") or 0.0) for p in seeds}
     _totals: list[dict] = []
@@ -148,6 +158,7 @@ def build_card(db, claim: dict, args, gj) -> dict:
             sm = DG.summarize(prof, det)
             sm["lines"] = DG.lines(sm, "转发者")
             out["demog"] = sm
+            out["_prof"], out["_det"] = prof, det
         except Exception as e:                              # noqa: BLE001
             print("  画像失败 %s: %s" % (type(e).__name__, e))
 
@@ -183,6 +194,215 @@ def build_card(db, claim: dict, args, gj) -> dict:
              for c in ((out.get("demand") or {}).get("commenters") or [])])
     except Exception as e:                                  # noqa: BLE001
         print("  触达层失败 %s: %s" % (type(e).__name__, e))
+
+    out["peer"] = _peer_block(claim, getattr(args, "_clusters", []) or [])
+    try:
+        from src import outcomes as _OC
+        out["hist"] = _OC.stats_for(_db_handle(db), "claim", hours=24.0, days=90.0)
+    except Exception:                                       # noqa: BLE001
+        out["hist"] = {}
+    out["sample"] = _sample_block(uniq, _totals, pages, seed_pub, origin)
+    out["joints"] = _joint_block(uniq, claim, out.get("_prof") or [], out.get("_det") or [],
+                                 posts, gj, args)
+    return out
+
+
+def _pct_rank(values, x):
+    """x 在 values 里的百分位（0~100）。空集返回 None。"""
+    vs = [v for v in values if v is not None]
+    if not vs or x is None:
+        return None
+    lo = sum(1 for v in vs if v < x)
+    eq = sum(1 for v in vs if v == x)
+    return 100.0 * (lo + eq / 2.0) / len(vs)
+
+
+def _db_handle(db):
+    """`build_card` 拿到的可能是 MongoStore 也可能是库句柄，交给 outcomes 统一归一。"""
+    return db
+
+
+def _peer_block(claim, clusters):
+    """同日全部说法簇里的位置。
+
+    ## 为什么这个是「免费的分母」
+
+    转移链的分母要花请求、还被接口截断（覆盖率 0.02%）；但「这个说法在同一天所有
+    说法里算大还是小」**不需要一条新请求** —— 簇已经在内存里。有了百分位，
+    「97 帖 / 88 号」才有意义：是当天第 3 大的说法，还是第 3000 大的。
+
+    ## 阈值怎么定（三条，写在卡上，不藏在代码里）
+
+    - 媒体名占比 ≥0.6 → **通稿分发**：一堆机构发同一段，不是投放，不值得当线索；
+    - 号数 ≥ p90 且 媒体名占比 < 0.5 → **当日头部非通稿说法**：值得人工看；
+    - 其余 → **长尾**：单看没有信息量，只能作为背景。
+    """
+    rep = (claim.get("rep") or "").strip()
+    if not clusters:
+        return {"n": 0}
+    # 同类 = 同日窗口内的全部簇（含本簇）；再单独给出「同词条」的簇数
+    ms = [c.get("n_uids") or 0 for c in clusters]
+    ps = [c.get("n_posts") or 0 for c in clusters]
+    vs = [c.get("variants") or 0 for c in clusters]
+    spans = [((c.get("last") or 0) - (c.get("first") or 0)) / 3600.0 for c in clusters]
+    words = set(claim.get("words") or [])
+    same_word = [c for c in clusters if words & set(c.get("words") or [])]
+    mshare = claim.get("media_share")
+    n_uids = claim.get("n_uids") or 0
+    p90 = sorted(ms)[int(len(ms) * 0.9)] if ms else 0
+    p50m = sorted(ms)[len(ms) // 2] if ms else 0
+    if mshare is not None and mshare >= 0.6:
+        band, why = "通稿分发", "媒体名占比 %.0f%% ≥60%%，是机构通发同一段，不算投放线索" % (100 * mshare)
+    elif n_uids >= p90 and (mshare is None or mshare < 0.5):
+        band, why = "当日头部·非通稿", (
+            "号数 %.0f 已过当日 p90（%.0f），媒体名占比 %s —— 值得人工看一眼是什么在扩散"
+            % (n_uids, p90, "—" if mshare is None else "%.0f%%" % (100 * mshare)))
+    else:
+        band, why = "长尾", "号数 %.0f 低于当日 p90（%d），单看没有区分度" % (n_uids, p90)
+    return {"n": len(clusters), "n_word": len(same_word),
+            "uids": {"x": n_uids, "pct": _pct_rank(ms, n_uids), "p50": p50m, "p90": p90},
+            "posts": {"x": claim.get("n_posts"), "pct": _pct_rank(ps, claim.get("n_posts"))},
+            "variants": {"x": claim.get("variants"), "pct": _pct_rank(vs, claim.get("variants"))},
+            "span": {"x": round(((claim.get("last") or 0) - (claim.get("first") or 0)) / 3600.0, 2),
+                     "pct": _pct_rank(spans, (claim.get("last") or 0) - (claim.get("first") or 0))},
+            "media_share": mshare, "band": band, "why": why}
+
+def _sample_block(uniq, totals, pages, seed_pub, origin):
+    """分母与不确定性：覆盖率、抽样方式、设计效应、按设计效应折过的区间、首发区间。"""
+    from src import statsx as SX
+    n = len(uniq)
+    tot_api = sum(int(x.get("total") or 0) for x in totals)
+    ps = [p for x in totals for p in (x.get("page_stats") or [])]
+    dv = SX.deff([(p["n_small"], p["n"]) for p in ps])
+    n_small = sum(1 for e in uniq if (e.get("fans") or 0) < 500)
+    n_bigv = sum(1 for e in uniq if (e.get("fans") or 0) >= 50000)
+    cnt = {}
+    for e in uniq:
+        cnt[e["uid"]] = cnt.get(e["uid"], 0) + 1
+    n_rep = sum(1 for e in uniq if cnt.get(e["uid"], 0) > 1)
+    reachable = max([x.get("reachable") or 0 for x in totals] or [0])
+    psize = max([x.get("psize") or 0 for x in totals] or [0])
+    plan = sorted({p for x in totals for p in (x.get("plan") or [])})
+    reasons = {}
+    for x in totals:
+        r = x.get("stop_reason") or "?"
+        reasons[r] = reasons.get(r, 0) + 1
+    # 首发区间：最早那条边所在的**那一页**覆盖的时间跨度 —— 真实首发只可能在这段里
+    page_at = {}
+    for e in uniq:
+        page_at.setdefault(e.get("page"), []).append(e.get("at") or 0)
+    span, fpage = None, None
+    if uniq:
+        fe = min(uniq, key=lambda e: e.get("at") or 0)
+        fpage = fe.get("page")
+        ts = sorted(page_at.get(fpage) or [])
+        span = (ts[-1] - ts[0]) if len(ts) > 1 else None
+    return {"n": n, "total_api": tot_api,
+            "coverage": (n / tot_api) if tot_api else None,
+            "pages": pages, "plan": plan, "reachable": reachable, "psize": psize,
+            "reasons": reasons, "deff": dv,
+            "small": SX.ci(n_small, n, dv), "bigv": SX.ci(n_bigv, n, dv),
+            "repeat": SX.ci(n_rep, n, dv),
+            "first_page": fpage, "first_span_s": span,
+            "seed_pub": seed_pub, "origin": origin, "at": time.time()}
+
+
+def _joint_block(uniq, claim, prof, det, posts, gj, args):
+    """「低粉」必须与「新号 / 无头像 / 同质文本」联合看，并给同议题基线做对照。
+
+    单看「低粉 82%」没有意义 —— 微博本来就长这样。要回答的是：
+    这批号是不是同时又是新号、又没头像、又没写自己的话，以及**比发帖层高多少**。
+    """
+    from src import statsx as SX
+    from src import claims as CL
+    from src.evidence import demog as DG
+    rep = claim.get("rep") or ""
+
+    def _homo(t):
+        s = (t or "").strip()
+        if len(s) < 6:
+            return True
+        try:
+            return bool(CL.similar(s, rep))
+        except Exception:                                   # noqa: BLE001
+            return False
+
+    info = {}
+    for p in prof:
+        info.setdefault(p["uid"], {}).update(
+            {"avatar_default": p.get("default_avatar"), "fans": p.get("fans")})
+    for d in det:
+        info.setdefault(d["uid"], {}).update({"age_days": d.get("age_days"),
+                                              "reg_day": d.get("reg_day")})
+    rows = []
+    for e in uniq:
+        it = info.get(e["uid"]) or {}
+        if not it:
+            continue
+        rows.append({
+            "uid": e["uid"], "name": e.get("name"),
+            "fans": e.get("fans") if e.get("fans") is not None else it.get("fans"),
+            "low": (e.get("fans") or 0) < 100,
+            "new": (it.get("age_days") is not None and it["age_days"] <= 180),
+            "noavatar": bool(it.get("avatar_default")),
+            "homo": _homo(e.get("text")),
+            "age_days": it.get("age_days"),
+        })
+    n = len(rows)
+    if not n:
+        return {"n": 0}
+    dv = SX.deff([(sum(1 for r in rows if r["low"]), n)])
+    out = {"n": n, "n_uids": len({r["uid"] for r in rows}),
+           "low": SX.ci(sum(1 for r in rows if r["low"]), n, 1.0),
+           "new": SX.ci(sum(1 for r in rows if r["new"]), n, 1.0),
+           "noavatar": SX.ci(sum(1 for r in rows if r["noavatar"]), n, 1.0),
+           "homo": SX.ci(sum(1 for r in rows if r["homo"]), n, 1.0),
+           "all4": SX.ci(sum(1 for r in rows if r["low"] and r["new"]
+                             and r["noavatar"] and r["homo"]), n, 1.0),
+           "low_noavatar": SX.ci(sum(1 for r in rows if r["low"] and r["noavatar"]), n, 1.0),
+           "age_median": sorted([r["age_days"] for r in rows
+                                 if r["age_days"] is not None])[len([r for r in rows
+                                 if r["age_days"] is not None]) // 2]
+           if any(r["age_days"] is not None for r in rows) else None,
+           "rows": rows[:10]}
+    # ── 基线：同词条「发帖层」随机 N 个号（默认 0 = 不采，要花请求）
+    bn = int(getattr(args, "baseline", 0) or 0)
+    if bn and posts:
+        seen = {e["uid"] for e in uniq}
+        pool = [str(p.get("uid") or "") for p in posts
+                if str(p.get("uid") or "") and str(p.get("uid")) not in seen]
+        # 均匀抽：等距取样，避免总取同一批
+        step = max(1, len(pool) // bn)
+        pick = pool[::step][:bn]
+        try:
+            cache = {}
+            bp = DG.harvest(gj, pick, cap=bn, cache=cache, throttle=1.0)
+            bd = DG.harvest_details(gj, pick, cap=bn, cache=cache, throttle=1.0)
+            binfo = {p["uid"]: {"avatar_default": p.get("default_avatar"),
+                                "fans": p.get("fans")} for p in bp if p.get("ok")}
+            for d in bd:
+                if d.get("ok"):
+                    binfo.setdefault(d["uid"], {})["age_days"] = d.get("age_days")
+            brows = [{"low": (v.get("fans") or 0) < 100,
+                      "new": (v.get("age_days") is not None and v["age_days"] <= 180),
+                      "noavatar": bool(v.get("avatar_default"))}
+                     for v in binfo.values()]
+            bn2 = len(brows)
+            if bn2:
+                out["base"] = {
+                    "n": bn2,
+                    "low": SX.ci(sum(1 for r in brows if r["low"]), bn2),
+                    "new": SX.ci(sum(1 for r in brows if r["new"]), bn2),
+                    "noavatar": SX.ci(sum(1 for r in brows if r["noavatar"]), bn2),
+                    "low_vs": SX.two_prop(sum(1 for r in rows if r["low"]), n,
+                                          sum(1 for r in brows if r["low"]), bn2),
+                    "new_vs": SX.two_prop(sum(1 for r in rows if r["new"]), n,
+                                          sum(1 for r in brows if r["new"]), bn2),
+                    "noavatar_vs": SX.two_prop(sum(1 for r in rows if r["noavatar"]), n,
+                                               sum(1 for r in brows if r["noavatar"]), bn2),
+                }
+        except Exception as e:                              # noqa: BLE001
+            out["base_err"] = "%s: %s" % (type(e).__name__, e)
     return out
 
 
@@ -207,6 +427,8 @@ def main() -> int:
     ap.add_argument("--word", help="只看某个热搜词")
     ap.add_argument("--claim", help="直接给说法 cid（从已有卡/边表里取）")
     ap.add_argument("--seeds", type=int, default=2, help="抓几条原帖的转发链")
+    ap.add_argument("--seed-max-reposts", type=int, default=200,
+                    help="优先选转发数 ≤ 这个值的帖（能翻到底、覆盖率 100%）；0=不设限")
     ap.add_argument("--pages", type=int, default=10, help="每条链最多抓几页（20 条/页）")
     ap.add_argument("--min-uids", type=int, default=6, help="说法至少几个账号才算数")
     ap.add_argument("--demog", type=int, default=0, help="核几个转发者的主页（0=不核）")
@@ -214,6 +436,8 @@ def main() -> int:
     ap.add_argument("--non-media", type=float, default=1.0, help="只挑媒体名占比低于此值的说法")
     ap.add_argument("--seed-scope", choices=("word", "claim"), default="word",
                     help="转发链从哪批帖里挑种子：word=同词条全部帖（默认，能抓到大节点）")
+    ap.add_argument("--baseline", type=int, default=0,
+                    help="同词条发帖层抽几个号做基线（回答「低粉 82%% 算不算高」）；默认 0 不采")
     ap.add_argument("--write", action="store_true", help="出卡落盘")
     a = ap.parse_args()
 
@@ -226,6 +450,7 @@ def main() -> int:
     from src import claims as CL
     cl = CL.cluster(posts, key_time="t_pub")
     print("说法簇 %d 个（≥%d 字）" % (len(cl), CL.MIN_CHARS))
+    a._clusters = cl
     cand = [c for c in cl if c["n_uids"] >= a.min_uids]
     if a.claim:
         cand = [c for c in cand if c["cid"] == a.claim]
@@ -273,7 +498,10 @@ def main() -> int:
         key = "lowfan"
     else:
         key = "none"
-    card = Card("claim", _title(top["rep"]), verdict=key,
+    # 抬头直接印 verdict 原文，英文 key 在卡上像 bug（2026-11-26 修）
+    LABEL = {"none": "未见异常结构", "lowfan": "低粉号为主扩散",
+             "burst": "少数号重复顶帖"}
+    card = Card("claim", _title(top["rep"]), verdict=LABEL.get(key, key),
                 scale="%d 帖 / %d 号 / 转发边 %d" % (top["n_posts"], top["n_uids"],
                                                   (data["diff"] or {}).get("n") or 0),
                 body=CC.render(data),

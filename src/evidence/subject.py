@@ -278,7 +278,199 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
                  if k in bots},
         "dup_groups": dup, "segments": segs, "cross": cross, "clusters": clusters,
         "posts": posts,
+        "gen_clusters": _gen_clusters(db, topic, posts),
+        "profiles": _profiles_from_cache(uids),
+        "kinds": _kind_share(uids),
     }
+
+
+def _gen_clusters(db, topic: str, posts: list, top: int = 3) -> list:
+    """本题材的「同骨架簇」——生成器指纹，用于 §3 的原文证据。
+
+    只在 spam 模块上调（议题级卡才有「批次/投放」的语义），其他模块返回空。
+    纯本地计算，不发请求；最坏情况（1,600 帖）耗时约 1~2 秒。
+    """
+    try:
+        from src import generator as G
+        from src.evidence.demog import load_cache
+        # 必须剥掉 `//@` 引用链：不然最大的簇永远是「一条爆帖被转 20 遍」，
+        # 那不是生成器，那是同一条原文（`text` 字段把引用链一起存了）。
+        from src.abstract import own_text
+        # 卡片的 `posts` 只是「本格证据」那 100~200 条，模板簇要在**整个议题**上找，
+        # 否则永远 0 簇（实测：157 条时 0 簇，1,600 条时 3 簇）。
+        try:
+            from src.mongo_store import as_db
+            more = list(as_db(db)["posts"].find({"topic": topic}).limit(1600))
+        except Exception as e:                     # noqa: BLE001
+            # 不再静默：这里吞掉异常的直接后果是「卡里少一段」，
+            # 而现场看到的是「你说加了、我没看到」（2026-11-26 又踩一次）。
+            import sys as _sys
+            print("  ! 同骨架簇：读 posts 失败 %s: %s" % (type(e).__name__, e), file=_sys.stderr)
+            more = []
+        seen, pool = set(), []
+        for p in list(posts) + more:
+            mid = p.get("mid")
+            if mid in seen:
+                continue
+            seen.add(mid)
+            pool.append(p)
+        cl = G.cluster([{"uid": p.get("uid"), "name": p.get("name") or "",
+                         "text": own_text(p.get("text") or ""), "mid": p.get("mid"),
+                         "t_pub": _pub_ts(p), "likes": p.get("likes")}
+                        for p in pool], min_uids=G.MIN_UIDS)
+        cache = load_cache()
+        for x in cl:
+            x["triage"] = G.triage(x, cache)
+        return cl[:top]
+    except Exception:                              # noqa: BLE001
+        return []
+
+
+def _pub_ts(p: dict) -> float:
+    """发布时间（不是抓取时间）。`posts` 里 `at` 是抓到的那一刻，`when` 才是发布。"""
+    w = p.get("when") or ""
+    if w:
+        try:
+            return time.mktime(time.strptime(w, "%a %b %d %H:%M:%S %z %Y")) - 8 * 3600.0
+        except Exception:                          # noqa: BLE001
+            pass
+    v = p.get("at")
+    return float(v) if isinstance(v, (int, float)) else 0.0
+
+
+def _profiles_from_cache(uids: list, cap: int = 12) -> dict:
+    """证据号的账号画像——**只读缓存，不发请求**。
+
+    为什么读缓存而不现抓：这张卡每 20 分钟重出一次，现抓会把配额烧在同一个议题上；
+    而画像数据在其他链路（buzz/claim/核验）里已经抓到就落 `data/.demog_cache.json`，
+    攒到就有，没攒到就写「已核验 0/N」，不让读者以为是「查了但没属性」。
+
+    2026-11-26 用户要求：spam 卡要有「批次人群画像 / 转发者画像 / 触达者画像」。
+    批次号是我们唯一能确定「同一批被唤起」的人群，所以先补这一层。
+    """
+    out = {"n": 0, "total": len(uids), "rows": [], "gender": {}, "fans": {},
+           "ip": {}, "reg_day": {}, "no_avatar": 0, "age": {}}
+    if not uids:
+        return out
+    try:
+        from src.evidence import demog as DG
+        cache = DG.load_cache()
+    except Exception:                                  # noqa: BLE001
+        return out
+    for u in list(dict.fromkeys(str(x) for x in uids if x))[:cap]:
+        p = cache.get(u) or {}
+        d = cache.get("d:" + u) or {}
+        if not p and not d:
+            continue
+        row = {"uid": u, "name": p.get("name") or "",
+               "gender": (p.get("gender") or "").lower(),
+               "fans": p.get("fans"), "birthday": d.get("birthday") or "",
+               "ip": d.get("ip") or "", "reg_day": d.get("reg_day") or "",
+               "age": d.get("age"), "no_avatar": bool(p.get("default_avatar"))}
+        out["rows"].append(row)
+        g = row["gender"] or "未知"
+        out["gender"][g] = out["gender"].get(g, 0) + 1
+        if row["fans"] is not None:
+            k = ("<100" if row["fans"] < 100 else "100-499" if row["fans"] < 500
+                 else "500-5k" if row["fans"] < 5000 else "5k-5万" if row["fans"] < 50000
+                 else "≥5万")
+            out["fans"][k] = out["fans"].get(k, 0) + 1
+        if row["ip"]:
+            out["ip"][row["ip"]] = out["ip"].get(row["ip"], 0) + 1
+        if row["reg_day"]:
+            out["reg_day"][row["reg_day"]] = out["reg_day"].get(row["reg_day"], 0) + 1
+        if row["age"] is not None:
+            out["age"][str(row["age"])] = out["age"].get(str(row["age"]), 0) + 1
+        if row["no_avatar"]:
+            out["no_avatar"] += 1
+    out["n"] = len(out["rows"])
+    return out
+
+
+def _kind_share(uids: list, cap: int = 60) -> dict:
+    """这批号**是谁**：政务 / 媒体 / 机构 / 个人（只读缓存，不发请求）。
+
+    2026-11-26 用户要求：遂川政法 这类政务号要在卡里单列一档 —— 政务/媒体号
+    发同一段是运营模板与通稿分发，与人肉投放是两件事，混在一张「疑似水军」表里
+    会让读者把「政务号转发」读成「水军」。判据量的是行为，「是谁」必须单独成行。
+    """
+    names = []
+    try:
+        from src.evidence import demog as DG
+        cache = DG.load_cache()
+    except Exception:                                  # noqa: BLE001
+        return {"n": 0}
+    for u in list(dict.fromkeys(str(x) for x in uids if x))[:cap]:
+        nm = (cache.get(u) or {}).get("name") or ""
+        if nm:
+            names.append(nm)
+    if not names:
+        return {"n": 0}
+    try:
+        from src import account_kind as AK
+        sh = AK.shares(names)
+    except Exception:                                  # noqa: BLE001
+        return {"n": 0}
+    sh["n"] = len(names)
+    return sh
+
+
+def _gen_block(w, c: dict) -> None:
+    """同骨架簇：换号、换地名、换金额都拦不住的那一层（生成器）。
+
+    为什么放在「原始材料」里而不是「判据表」里：
+    `src/generator.py` 的相似度没有人工标签，只能给排序与证据，不能单独定性。
+    这里只展示「哪几段话是同一套骨架、由哪些号在什么时间发的」，
+    判定仍交给读者 + 上面的批次/连号段两栏。
+    """
+    cl = c.get("gen_clusters") or []
+    if not cl:
+        return
+    from src import generator as G
+    w("### 同骨架簇（生成器指纹：换号换不掉模板）")
+    w("")
+    w("| 骨架 | 号 | 帖 | 跨度 | 这批号像谁 |")
+    w("|---|---|---|---|---|")
+    for x in cl[:3]:
+        tr = x.get("triage") or {}
+        span = (x["t_max"] - x["t_min"]) / 60.0 if x.get("t_min") else 0.0
+        w("| `%s` | %d | %d | %.0f 分 | %s |" % (
+            (x["sk"] or "")[:44], x["n_uids"], x["n_posts"], span, tr.get("label") or "待核"))
+    w("")
+    top = cl[0]
+    w("最大一簇的原文（按发布时间）：")
+    w("")
+    for p in sorted(top["posts"], key=lambda z: z.get("t_pub") or 0)[:4]:
+        t = ""
+        if p.get("t_pub"):
+            t = time.strftime("%m-%d %H:%M", time.gmtime(p["t_pub"] + 8 * 3600.0))
+        w("- **%s**（uid %s）发布 **%s** · 赞 %s" % (
+            p.get("name") or "?", p.get("uid"), t or "?", _s(p.get("likes"))))
+        w("  - %s" % (p.get("text") or "")[:100])
+        if p.get("mid"):
+            w("  - https://m.weibo.cn/detail/%s" % p["mid"])
+    w("")
+    # 三信号合取：只有生成器命中不等于投放。用户 2026-11-26 的方法论要求
+    # 「身份 · 生成器 · 调度器 · 批次 · 战役」分开取证、不能拿一条当三条用。
+    labs = [(x.get("triage") or {}).get("label") or "" for x in cl[:3]]
+    n_disp = sum(1 for x in labs if x.startswith("分发网"))
+    n_burst = sum(1 for x in labs if "齐发" in x)
+    n_scr = sum(1 for x in labs if "散点" in x)
+    w("**三信号怎么合取**：生成器命中 %d 簇 · 调度器（%d 分钟内齐发）%d 簇 · 散点 %d 簇。"
+      % (len(cl[:3]), 10, n_burst, n_scr))
+    w("")
+    if n_disp == len(labs):
+        w("> 这三簇都是**政务/媒体分发网**（同一家媒体的多个子号转发同一篇）。"
+          "分发网能让「换号」这一层失效，但它证明的是**通稿覆盖**，不是投放 —— "
+          "要判投放，需要同一批纯个人号在分钟级齐发（这三簇里 0 个）。")
+    elif n_burst and not n_disp:
+        w("> 有 %d 簇是**分钟级齐发**且不像机构号：这是调度器信号。"
+          "但注册日没拿到（缓存里没这批号的 `profile/detail`），"
+          "所以只能写「待核」——补料后再判。" % n_burst)
+    else:
+        w("> 分发网 %d 簇 · 齐发 %d 簇 · 散点 %d 簇：**没有一簇是「纯个人号 + 分钟级齐发」**，"
+          "按方法论属于「有模板、无调度证据」。" % (n_disp, n_burst, n_scr))
+    w("")
 
 
 def render(c: dict) -> str:
@@ -320,6 +512,15 @@ def render(c: dict) -> str:
             _s(100 * float(cp.get("low_fan_share") or 0), 0),
             _s(100 * float(cp.get("bot_share") or 0), 0),
             _s(100 * float(cp.get("media_share") or 0), 0)))
+        ks = c.get("kinds") or {}
+        if ks.get("n"):
+            w("| 号的分档 | 政务 %d · 媒体 %d · 机构 %d · 个人 %d（已核验 %d 个号，按名字判） |" % (
+                ks.get("c_gov", 0), ks.get("c_media", 0), ks.get("c_org", 0),
+                ks.get("c_person", 0), ks.get("n", 0)))
+            if ks.get("c_gov", 0) or ks.get("c_media", 0):
+                w("| 怎么读 | 上面这 %d 个号里政务/媒体占 %.0f%% —— 这类号发同一段是"
+                  "**运营模板与通稿分发**，与「人肉投放」要分开看 |" % (
+                      ks.get("n", 0), 100 * (ks.get("gov", 0.0) + ks.get("media", 0.0))))
         w("| 复制程度 | 逐字同稿占 %s%% |" % _s(100 * float(cp.get("verbatim_share") or 0), 0))
         if cp.get("kid"):
             w("| 台账 | 已登记 `%s`（累计见过 %s 个号） |" % (cp["kid"][:12], _s(cp.get("seen_uids"))))
@@ -491,6 +692,7 @@ def render(c: dict) -> str:
             w("| %s | %s | %s |" % (x.get("name") or x.get("uid"), _s(x.get("fans")),
                                     _s(x.get("seeds"))))
     w("")
+    _gen_block(w, c)
     bp = c.get("batch_posts") or []
     bt = c.get("batch") or {}
     if bp:
@@ -523,6 +725,46 @@ def render(c: dict) -> str:
                 _s(p.get("likes")), _when(p.get("when")), _when(p.get("fetched_at"))))
             w("  - %s" % txt)
             w("  - https://m.weibo.cn/detail/%s" % p.get("mid"))
+        w("")
+    # 批次号的账号画像（只读缓存）：这批号「是谁」——性别/粉丝/注册日/属地/无头像。
+    pf = c.get("profiles") or {}
+    w("### 批次号的账号画像（这一批是些什么号）")
+    w("")
+    if not pf.get("n"):
+        w("已核验 **0 / %d** 个号（属性靠其他链路顺带核，没核到的不编）。"
+          % max(1, pf.get("total") or 0))
+        w("需要现核就单独跑：`bash mongo.sh vet <uid>`（每次一个号一条请求，"
+          "带 `Referer: https://weibo.com/`）。")
+    else:
+        w("已核验 **%d / %d** 个号（属性来自缓存，不再发请求）。" % (pf["n"], pf["total"]))
+        w("")
+        w("| 维度 | 分布 |")
+        w("|---|---|")
+        if pf.get("gender"):
+            w("| 性别 | %s |" % " · ".join("%s %d" % (k, v) for k, v in
+                                        sorted(pf["gender"].items(), key=lambda x: -x[1])))
+        if pf.get("fans"):
+            w("| 粉丝档 | %s |" % " · ".join("%s %d" % (k, v) for k, v in
+                                         sorted(pf["fans"].items(), key=lambda x: -x[1])))
+        if pf.get("ip"):
+            w("| 属地（当前自报 IP） | %s |" % " · ".join("%s %d" % (k, v) for k, v in
+                                                  sorted(pf["ip"].items(), key=lambda x: -x[1])[:5]))
+        if pf.get("reg_day"):
+            w("| 注册日 | %s |" % " · ".join("%s %d" % (k, v) for k, v in
+                                         sorted(pf["reg_day"].items(), key=lambda x: -x[1])[:5]))
+        w("| 无头像/默认头像 | %d 个 |" % pf.get("no_avatar", 0))
+        w("")
+        w("| 账号 | 性别 | 粉丝 | 注册日 | 属地 |")
+        w("|---|---|---|---|---|")
+        for r in pf["rows"][:8]:
+            w("| %s | %s | %s | %s | %s |" % (
+                r.get("name") or r.get("uid"), r.get("gender") or "?",
+                _s(r.get("fans")), r.get("reg_day") or "?", r.get("ip") or "?"))
+        w("")
+        w("> 口径：同一批号指的是「连号段 + 跨号同稿」里被我们抓到的那几个，"
+          "不是全量；性别来自 `container/getIndex`，生日/属地/注册日来自 "
+          "`weibo.com/ajax/profile/detail`（**属地是当前自报 IP，不是注册地**）。"
+          "转发者与互动者画像不在这张卡里——那两层要单独抓转发链与评论区。")
         w("")
     w("### 背景样帖（按粉丝排序，**不是证据**）")
     w("")

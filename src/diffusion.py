@@ -74,7 +74,9 @@ def fetch_chain(get_json, mid: str, max_pages: int = MAX_PAGES,
     head, ok = _page(1)
     if not ok:
         return {"edges": [], "pages": 0, "complete": True, "total": total or 0,
-                "reach": 0, "blocked_at": 1, "fetched_at": time.time()}
+                "reach": 0, "blocked_at": 1, "fetched_at": time.time(),
+                "psize": 0, "last": 0, "plan": [], "page_stats": [],
+                "reachable": 0, "stop_reason": "no_data"}
     pages = 1
     # 每页实际返回多少条要**量**，不能假设 20：实测 repostTimeline 一页只给 10 条，
     # 按 20 算会把 2 页的帖当成 1 页，于是 `complete=True` 而实际只抓到一半（2026-11-26 修）。
@@ -141,15 +143,38 @@ def fetch_chain(get_json, mid: str, max_pages: int = MAX_PAGES,
             seen.add(key)
             edges.append({"uid": uid, "name": u.get("screen_name") or "",
                           "fans": _fans(u), "gender": u.get("gender") or "",
-                          "at": at, "text": (d.get("text") or "")[:200]})
+                          "at": at, "text": (d.get("text") or "")[:200],
+                          "page": n})
         if len(edges) >= max_edges:
             break
 
     covered = len(edges) >= min(int(total or 0), MAX_EDGES) if total else False
     complete = (not blocked_at) and (last in plan_used or covered)
+    # 截断原因要能写进卡里，别让读者猜「为什么只有 11 条」（2026-11-26 用户要求）
+    if complete:
+        reason = "ok"
+    elif blocked_at:
+        reason = "blocked"
+    elif last not in plan_used and not covered:
+        reason = "sampled"
+    elif reachable < last:
+        reason = "page_cap"
+    elif len(edges) >= max_edges:
+        reason = "max_edges"
+    else:
+        reason = "unknown"
+    page_stats = []
+    for n in sorted(plan_used):
+        rows = [e for e in edges if e.get("page") == n]
+        if rows:
+            page_stats.append({"page": n, "n": len(rows),
+                               "n_small": sum(1 for e in rows
+                                              if (e.get("fans") or 0) < 500)})
     return {"edges": edges, "pages": pages, "complete": bool(complete),
             "total": total, "reach": len(edges), "blocked_at": blocked_at,
             "reachable": reachable, "empty_pages": empty_pages,
+            "psize": psize, "last": last, "plan": list(plan),
+            "page_stats": page_stats, "stop_reason": reason,
             "fetched_at": time.time()}
 
 
