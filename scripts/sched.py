@@ -31,10 +31,17 @@ CST = timezone(timedelta(hours=8))
 # - zero_rounds：连续几轮零产出算空转。2 太敏感（正常的空窗口），5 太钝（一天才发现）。
 PLUGINS = {
     "monitor":   {"stale_after": 3600, "zero_rounds": 3, "every": "~20 分钟"},
-    "cascade":   {"stale_after": 900,  "zero_rounds": 3, "every": "300 秒"},
+    # 2026-11-26：n 45→90 之后一轮要 90/0.104≈14.5 分钟（配额限速），
+    # 900 秒的阈值会把「正在跑」误报成「没心跳」——阈值要跟着一轮最长时长走。
+    "cascade":   {"stale_after": 1800, "zero_rounds": 3, "every": "300 秒 + 采样"},
+
     "hot_watch": {"stale_after": 1200, "zero_rounds": 3, "every": "~5 分钟"},
+    "words":     {"stale_after": 3600, "zero_rounds": 3, "every": "30 分钟"},
     "cards":     {"stale_after": 2400, "zero_rounds": 4, "every": "15 分钟"},
-    "comments":  {"stale_after": 3600, "zero_rounds": 3, "every": "按配额"},
+    # comments 只在活动时段跑（养号 active_hours：工作日 6-9 / 18-24，周末全时段），
+    # 深夜没心跳是**按设计**，不是故障。`quiet` 里的小时不报异常。
+    "comments":  {"stale_after": 3600, "zero_rounds": 3, "every": "按配额",
+                  "quiet": (0, 6)},
     # 下面三个用 bash 循环跑、脚本内部没有「一轮产出」的概念，
     # 所以由循环末尾调 `sched beat <名>` 报活，items_out=None（不参与零产出判定）。
     "stream":    {"stale_after": 1800, "zero_rounds": 3, "every": "~5 分钟"},
@@ -66,6 +73,14 @@ def cmd_status(as_json: bool = False) -> int:
     for name, cfg in PLUGINS.items():
         b = beats.get(name) or {}
         state, why = HB.judge(b, now, cfg["stale_after"], cfg["zero_rounds"])
+        # 静默时段（例如深夜不跑评论）：不报异常，但仍显示状态，免得「不报警」被当成「没问题」
+        q = cfg.get("quiet")
+        if q and state in ("absent", "stale"):
+            hour = datetime.now().hour
+            lo, hi = q
+            inside = (lo <= hour < hi) if lo <= hi else (hour >= lo or hour < hi)
+            if inside:
+                state, why = "quiet", "静默时段(%02d-%02d 点不跑)" % (lo, hi)
         rows.append({
             "name": name,
             "state": state,

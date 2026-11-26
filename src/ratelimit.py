@@ -55,17 +55,21 @@ LOCK_STALE_S = 5.0
 # 采集侧只有两条车道（monitor=守议题、hot=跟榜），它们在采集预算里占
 # monitor 0.20 : hot 0.30 = 40% : 60%；cascade（级联采样）与养号不参与这个配比，
 # 各自保留 0.30 / 0.10，other 0.10。合计 1.00。
+# 2026-11-26：card 0.12 → 0.25（0.048 → 0.10 qps）。
+# 让出的配额：cascade 0.26→0.20（它正在 3 天观察期，n=90 一轮本来就要 14.5 分钟）、
+# hot 0.28→0.26、monitor 0.18→0.17、other 0.08→0.06、act 0.08→0.06。
+# 采集侧配比从 60:40 变成 hot 0.26 : monitor 0.17 = 60 : 40，比例没变，只是总量少了。
 WEIGHTS = {
-    "monitor": float(os.environ.get("WF_W_MONITOR", "0.18")),
-    "cascade": float(os.environ.get("WF_W_CASCADE", "0.26")),
-    "hot": float(os.environ.get("WF_W_HOT", "0.28")),
+    "monitor": float(os.environ.get("WF_W_MONITOR", "0.17")),
+    "cascade": float(os.environ.get("WF_W_CASCADE", "0.20")),
+    "hot": float(os.environ.get("WF_W_HOT", "0.26")),
     # card 是「证据卡补料」专用车道：转发链 + 评论 + 主页属性 + 注册日，
     # 一次出卡 40~80 个请求。放在 other 车道（0.035/s）时每个请求等 28 秒，
     # 一张卡要 30 分钟，命令超时后卡片永远停在「只有发帖层有样本」。
     # 采集侧的 60/40 没有动：hot 0.28 : monitor 0.18 ≈ 61 : 39。
-    "card": float(os.environ.get("WF_W_CARD", "0.12")),
-    "act": float(os.environ.get("WF_W_ACT", "0.08")),
-    "other": float(os.environ.get("WF_W_OTHER", "0.08")),
+    "card": float(os.environ.get("WF_W_CARD", "0.25")),
+    "act": float(os.environ.get("WF_W_ACT", "0.06")),
+    "other": float(os.environ.get("WF_W_OTHER", "0.06")),
 }
 
 # 每车道的最小爆发额度（不足则用 BURST_MIN）。card 一次要发 40~80 个请求，

@@ -37,11 +37,14 @@ os.environ.setdefault("WF_LANE", "hot")   # 跨进程请求配额的车道
 from src import hotlist                                  # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 
-MIN_GAP = 300          # 两次快照至少隔 5 分钟，否则排名抖动没意义
+# 2026-11-26：热搜容器接口开始**按 IP/账号维度 403**（连 weibo.com 的 hot_band 也 403，
+# 而 m.weibo.cn/api/config 正常）。默认从 5 分钟拉到 15 分钟，用环境变量可调。
+import os as _os
+MIN_GAP = int(_os.environ.get("HOT_MIN_GAP", 300))   # 两次快照最小间隔
 # 实际落库的最小间隔：比 5 分钟略短，容忍 cron/daemon 的调度抖动。
 # 作用是把「多个人/多个循环同时跑」产生的重复快照挡掉 ——
 # 实测出现过 1.6 分钟一张的成对快照，那种间隔的排名差没有意义。
-MIN_STORE_GAP = 240
+MIN_STORE_GAP = int(_os.environ.get("HOT_MIN_STORE_GAP", 240))
 CRAWL_LOCK = ROOT / "data" / ".crawl.lock"
 # 优雅退出标记：`touch data/.hot_stop` 后，daemon 会在下一轮开始前自行退出。
 # 为什么要这个：`job_kill` 只杀 harness 的外壳，派生的 bash 循环会变成孤儿

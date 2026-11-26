@@ -29,7 +29,11 @@ UTC = timezone.utc
 BANDS = {
     "whistle": ("疑似狗哨", 3.0, 8.0),
     "rumor": ("未核实说法", 5.0, 12.0),
-    "spam": ("疑似跨帖号协同", 1.0, 4.0),
+    # spam 2026-11-26 换口径：按 (议题, 天) 去重，不按行。旧的 1~4% 是按行定的，
+    # 换口径必须重定（R5）。新区间 = 「16 个议题里每天最多 2 个被报」= 12.5%：
+    # 一个议题持续被报（彩礼 20/20 轮）算 1 个议题、不再按轮数放大。
+    # 实测（11-23~11-25，按新口径）：1/16 · 1/16 · 1/16 = 6.2% 恒定。
+    "spam": ("疑似跨帖号协同", 0.0, 12.5),
 }
 
 
@@ -102,13 +106,44 @@ def main(argv: list[str] | None = None) -> int:
             if line == "spam":
                 from src import det_spam as SP
                 def _spam_hit(r: dict) -> bool:
+                    # 用**当前**规则重算（2026-11-26 起），否则体检报的是历史结论：
+                    # 11-25 那 23 行「batch 单独报警」在库里仍写着 alarm=True。
                     d = r.get("detail") or {}
-                    if "alarm" in d:
-                        return bool(d.get("alarm"))
-                    return SP.cross_signal((d.get("coordination") or {}))[2]
+                    d = dict(d, hit=bool(d.get("hit", True)))
+                    return SP.alarm_from_detail(d)
                 hit = sum(1 for r in rows if _spam_hit(r))
                 rate = 100.0 * hit / len(rows)
-                note = "（按 detail.alarm，判据自认）"
+                # 2026-11-26 换口径：spam 按 (议题, 天) 去重后再算，不按行。                # 每轮每议题写一行，同一件事持续 20 轮就是 20 行 —— 按行算量的是
+                # 「这件事持续了多久」，不是「有多少议题被投放」。11-23 就是例子：
+                # 按行只有 2.8%（看着最健康），其实彩礼从早到晚每一轮都在报警。
+                topics_all = {r.get("topic") for r in rows}
+                topics_hit = {r.get("topic") for r in rows if _spam_hit(r)}
+                rows_hit = sum(1 for r in rows if _spam_hit(r))
+                hit = len(topics_hit)
+                n = len(topics_all)
+                rate = 100.0 * hit / n if n else 0.0
+                print(f"  {day}: {len(rows):5d} 行 / {n:2d} 议题 · 报警议题 "
+                      f"{sorted(topics_hit)} → {hit}/{n} ({rate:5.1f}%)"
+                      f"（行级 {rows_hit}/{len(rows)} = {100.0 * rows_hit / len(rows):.1f}%）")
+                agg_hit += hit
+                agg_n += n
+                day_rate.append((day, rate))
+                # 当天刚开跑时只有几个议题（凌晨 6 个），分母小会把比例放大成 33%，
+                # 这类天不参与区间判定，只在日明细里显示。
+                if n < 8:
+                    agg_hit -= hit
+                    agg_n -= n
+                    print(f"      （当天只跑了 {n} 个议题，不计入区间判定）")
+                for t in sorted(topics_hit):
+                    sel = [r for r in rows if r.get("topic") == t and _spam_hit(r)]
+                    tot = sum(1 for r in rows if r.get("topic") == t)
+                    r0 = max(sel, key=lambda r: -(r.get("score") or 0))
+                    det = r0.get("detail") or {}
+                    co = det.get("coordination") or {}
+                    print("      · %s: 报警 %d/%d 轮 · 跨帖低粉 %s/%s · signals %s"
+                          % (t, len(sel), tot, co.get("cross_low_n"), co.get("n_seeds"),
+                             ",".join(det.get("signals") or [])))
+                continue
             else:
                 note = ""
             print(f"  {day}: {len(rows):5d} 行 · {hit_name} {hit:4d} ({rate:5.1f}%){note}"

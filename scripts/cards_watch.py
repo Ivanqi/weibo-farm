@@ -47,7 +47,12 @@ def _run(args: list[str], timeout: float = 900.0) -> int:
         return 1
     text = p.stdout or ""
     # 出卡脚本都会打印 "→ 路径.md"，用它数卡（不解析口径，只数产物）
-    CARDS_MADE["n"] = CARDS_MADE.get("n", 0) + text.count("→ data")
+    # 2026-11-26：不能数 "→ data" —— 证据目录搬到 article/ 之后，输出行变成
+    # 「→ D:\...\article\evidence\...」，这个子串再也匹配不上，
+    # 于是心跳连续 11 轮报「零产出」，而日志里其实每轮都在出卡（R1：身份只由被观察对象决定）。
+    for ln in text.splitlines():
+        if "→" in ln and "evidence" in ln:
+            CARDS_MADE["n"] = CARDS_MADE.get("n", 0) + 1
     for line in text.strip().splitlines()[-6:]:
         print(f"    {line}", flush=True)
     if p.returncode not in (0, 1):
@@ -99,7 +104,8 @@ def drain_queue(max_n: int = 12) -> None:
     _log(f"  队列补卡 {made}/{len(rows)} 张")
 
 
-def round_once(vet: bool) -> None:
+def round_once(vet: bool, words: bool = False, claims: bool = False,
+               young: bool = False) -> None:
     # 0. 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
     # 1. 议题卡：纯读库，几乎不耗时
@@ -109,6 +115,32 @@ def round_once(vet: bool) -> None:
     # 3. 同稿核验：要发请求，单独控制频率
     if vet:
         _run(["scripts.vet_dups", "--hours", "24", "--write"], timeout=1200.0)
+    # 4. 词条卡（热搜词级别的外部证据）——2026-11-26 接进来。
+    #    此前 `evidence_words` 没有任何常驻在调（只有 docs 和测试引用它），
+    #    所以「时政/经济/金融/文化/历史」的卡从来没被生产过：候选池修好了也没人跑。
+    #    代价：一个词 40~80 个请求，card 车道 0.048 qps → 单轮 25~50 分钟，
+    #    期间本进程被占住（drain_queue 会推迟），所以默认 6 小时一次、每次只做 2 个词。
+    if False:      # 词条卡已独立成 scripts/words_watch.py 常驻（2026-11-26）
+        _run(["scripts.evidence_words", "--hours", "12", "--limit", "2",
+              "--reg", "--reg-budget", "12"], timeout=3000.0)
+
+
+    if young:
+        # 趁转发还少时抓全链（20~400 转 = 1~20 页，一次能翻到底）。
+        # 等它涨到几万转，接口只给最近几十条，「谁先转的」就永远答不出。
+        # 代价：每条 1~20 页 ≈ 10~180 秒，所以默认 30 分钟一次、每次 2 条。
+        _run(["scripts.young_chain", "--write", "2", "--limit", "8",
+              "--max-age-h", "12", "--min-reposts", "20", "--max-reposts", "400"],
+             timeout=900.0)
+
+    if claims:
+        # 说法卡（claim）：谁在推、用哪些号、推什么——九段里八段要现抓，
+        # 一个说法 = 1 条种子的转发链（6 页）+ 10 个转发者主页 + 2 帖评论区
+        # ≈ 60~90 个请求。card 车道 0.10 qps → 单卡 10~15 分钟，所以默认 2 小时一次、
+        # 一次只做一个说法（宁可少而准，也不要一次排 5 个把车道堵死）。
+        _run(["scripts.claim_card", "--days", "1", "--min-uids", "8",
+              "--seeds", "1", "--pages", "6", "--demog", "8", "--comments", "2",
+              "--write"], timeout=2400.0)
 
 
 def main() -> int:
@@ -116,10 +148,19 @@ def main() -> int:
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--every", type=float, default=900, help="出卡间隔秒")
     ap.add_argument("--vet-every", type=float, default=3600, help="同稿核验间隔秒（0=不做）")
+    ap.add_argument("--words-every", type=float, default=0,
+                    help="已废弃：词条卡搬到 scripts/words_watch.py（这里保留参数只为旧脚本不报错）")
+    ap.add_argument("--young-every", type=float, default=1800,
+                    help="年轻链间隔秒（0=不抓）；趁转发少时抓全")
+    ap.add_argument("--claims-every", type=float, default=7200,
+                    help="说法卡间隔秒（0=不做）；单卡 10~15 分钟，别调太小")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
 
     last_vet = 0.0
+    last_words = 0.0
+    last_claims = 0.0
+    last_young = 0.0
     while True:
         if os.path.exists(STOP_FILE):
             _log("看到 data/.cards_stop → 退出")
@@ -132,15 +173,26 @@ def main() -> int:
         vet = a.vet_every > 0 and (now - last_vet) >= a.vet_every
         if vet:
             last_vet = now
+        words = a.words_every > 0 and (now - last_words) >= a.words_every
+        if words:
+            last_words = now
+        cl = a.claims_every > 0 and (now - last_claims) >= a.claims_every
+        if cl:
+            last_claims = now
+        yg = a.young_every > 0 and (now - last_young) >= a.young_every
+        if yg:
+            last_young = now
         t0 = time.time()
-        round_once(vet)
+        round_once(vet, words, cl, yg)
         try:
             from src import heartbeat as HB
             HB.beat("cards", items_out=int(CARDS_MADE.get("n", 0)),
-                    took_s=time.time() - t0, extra={"vet": bool(vet)})
+                    took_s=time.time() - t0, extra={"vet": bool(vet), "words": bool(words), "claims": bool(cl)})
         except Exception:  # noqa: BLE001
             pass
-        _log(f"本轮完成 · {time.time() - t0:.0f}s" + ("（含核验）" if vet else ""))
+        _log(f"本轮完成 · {time.time() - t0:.0f}s"
+             + ("（含核验）" if vet else "") + ("（含词条卡）" if words else "")
+             + ("（含说法卡）" if cl else "") + ("（含年轻链）" if yg else ""))
         if not a.loop:
             return 0
         time.sleep(max(60.0, a.every - (time.time() - t0)))

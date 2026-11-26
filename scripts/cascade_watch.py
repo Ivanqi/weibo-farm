@@ -163,21 +163,27 @@ def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
             continue
         (fresh if age <= young_h else old).append((age, r))
 
-    fresh.sort(key=lambda x: x[0])                       # 越新越先
-    old.sort(key=lambda x: last.get(str(x[1]["mid"]), 0))  # 越久没采越先
-    n_fresh = int(round(n * max(0.0, min(1.0, fresh_share))))
+    # 2026-11-26 改优先级：**全量按发布龄升序**，不再先填满「新帖配额」。
+    # 起因：6h 内新帖有 672 条，而每轮只采 45 条 —— 旧逻辑先给 age≤young_h 留 70% 名额，
+    # 再用「最久没采」补剩余，结果刚发布的高价值帖排在老帖后面，采样点全落在尾巴上。
+    # 现在：谁的龄短谁先；同一条帖仍受 gap_s 限制（1 小时内用一半间隔）。
+    #
+    # 但纯按龄排序会饿死「不够新、又还没采过」的那批：每轮的请求数是**配额定死的**
+    # （cascade 车道 0.104 qps，n=90 也要 14 分钟），纯队列尾部的帖永远轮不到。
+    # 所以加一条饥饿保护：超过 STARVE_S 没采到的，插到队首。它保证的是
+    # 「优先采新帖」，不是「只采新帖」。
+    STARVE_S = max(1800.0, gap_s * 4)
+    cand = fresh + old
+    cand.sort(key=lambda x: (0 if (now - last.get(str(x[1]["mid"]), 0)) >= STARVE_S else 1,
+                             x[0],
+                             last.get(str(x[1]["mid"]), 0)))
 
     keep: list[dict] = []
-    for age, r in fresh:
-        if len(keep) >= n_fresh:
+    for age, r in cand:
+        if len(keep) >= n:
             break
         need = gap_s / 2 if age <= 1.0 else gap_s      # 一小时内的用一半间隔
         if now - last.get(str(r["mid"]), 0) >= need:
-            keep.append(r)
-    for age, r in old:
-        if len(keep) >= n:
-            break
-        if now - last.get(str(r["mid"]), 0) >= gap_s:
             keep.append(r)
     return keep
 
@@ -215,7 +221,7 @@ def main() -> int:
     ap.add_argument("--window", type=float, default=6, help="只采这么多小时内出现的帖")
     ap.add_argument("--min-heat", type=int, default=100, help="转评赞合计门槛")
     ap.add_argument("--gap", type=float, default=240, help="同一条帖两次采样至少隔这么多秒")
-    ap.add_argument("--n", type=int, default=45, help="单轮最多采几条")
+    ap.add_argument("--n", type=int, default=90, help="单轮最多采几条")
     ap.add_argument("--young", type=float, default=3.0, help="发布这么多小时内的帖算「新帖」，优先且降门槛")
     ap.add_argument("--min-heat-fresh", type=int, default=3, help="新帖的热度门槛（刚发的帖还没赞）")
     ap.add_argument("--fresh-share", type=float, default=0.7, help="本轮给新帖留的采样位占比")

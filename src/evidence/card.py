@@ -109,7 +109,7 @@ KIND_TITLE = {
     "subject": "议题判定", "buzz": "明星热搜", "chart": "榜单进场",
     "pool": "内容池分发", "reuse": "旧素材复用", "comments": "评论区控评",
     "alias": "一人多号", "screenshot": "截图转述", "heat": "热度异常",
-    "dup": "同稿核验", "reg": "批次注册",
+    "dup": "同稿核验", "reg": "批次注册", "matrix": "账号矩阵", "claim": "说法扩散",
 }
 
 

@@ -261,11 +261,20 @@ MIN_CROSS_LOW = int(_os.environ.get("SPAM_MIN_CROSS_LOW", "5"))
 # 且这样的号至少 2 个。理由见 cross_signal 的 docstring —— 「跨 2 条」是同好不是养号池。
 MIN_CROSS_SEEDS = int(_os.environ.get("SPAM_MIN_CROSS_SEEDS", "3"))
 MIN_CROSS_COUNT = int(_os.environ.get("SPAM_MIN_CROSS_COUNT", "2"))
+# 低粉账号里「跨帖」的比例门槛。自然人群是长尾（少数最活跃的人跨好几条），
+# 养号池是整批（多数低粉号都在跨）。10% 是两者之间的空档：
+# 实测彩礼 6/88 帖的重度同好 ≈ 5~7%，而核验出的媒体号矩阵是 60%+。
+MIN_CROSS_SHARE = float(_os.environ.get("SPAM_MIN_CROSS_SHARE", "0.10"))
 # 已知搬运号（主页核验出来的 media_bot）在窗口里的占比。
 # 这是**先验知识**，不是从本窗口学到的：同一个人被核验出每 11 秒发一帖之后，
 # 它此后在任何议题里出现都算证据。阈值比连号判据宽松，因为名单本身已经筛过一遍。
-BOT_SHARE_MIN = float(_os.environ.get("SPAM_BOT_SHARE", "0.15"))
+BOT_SHARE_MIN = float(_os.environ.get("SPAM_BOT_SHARE", "0.05"))
 BOT_MIN_POSTS = int(_os.environ.get("SPAM_BOT_MIN_POSTS", "8"))
+# 2026-11-26 改：原来只看「核验号帖数占比 ≥15%」，实测全议题都过不去（最高 6.8%），
+# 一条 106 个号的核验名单等于白建。改成「**不同核验号个数** + 占比」双条件：
+# 一个议题窗口里撞进 8 个以上已验证的自动化号，不是巧合（全议题实测中位数是 1 个）。
+# 注意它证明的是「搬运号密度高」，不是「有人在操纵这个议题」—— 两者要在结论里分开写。
+BOT_MIN_UIDS = int(_os.environ.get("SPAM_BOT_MIN_UIDS", "8"))
 MIN_CROSS_RATIO = float(_os.environ.get("SPAM_MIN_CROSS_RATIO", "0.10"))
 
 
@@ -367,13 +376,63 @@ def coordination(posts: list[dict]) -> dict:
                  and c["seeds"] >= MIN_CROSS_SEEDS]
     odd = [{"uid": c["uid"], "name": c["name"], "fans": c["fans"], "seeds": c["seeds"]}
            for c in cross_low if c["seeds"] >= 3]
+    # 低粉账号的**基数**：跨帖号必须与它比，而不是与 n_seeds 比。
+    # 起因（2026-11-26）：彩礼 84 条原帖里有 5~6 个低粉号各跨 3~7 条，
+    # 占比 6%，却因为「低粉跨帖 ≥3 个」这一条连着 20 轮报警。
+    # 拉出账号看：献哥16 从 9 月发到现在、6193751364 横跨 9 个议题 —— 是重度同好，不是养号池。
+    # 真正能区分的是「低粉账号里有多大比例在跨帖」：自然人群是长尾（几个最活跃的人），
+    # 养号池是整批（大多数低粉号都跨）。
+    low_n = sum(1 for u, f in fans.items() if f is not None and f < 100)
     return {"clusters": clusters, "odd_accounts": odd[:6],
             "cross": cross[:10], "cross_n": len(cross),
             "cross_low_n": len(cross_low),
+            "low_n": low_n,
+            "cross_low_share": (len(cross_low) / low_n) if low_n else 0.0,
             "n_seeds": len(seeds), "n_nodes": len(graph)}
 
 
 # ---------------------------------------------------------------- 判定
+def alarm_from_detail(d: dict) -> bool:
+    """从 detail（或等价的轻量 dict）重算「要不要推给人看」。
+
+    为什么必须分开：`hit`（有一条证据成立）是**事实**，`alarm` 是**决策**。
+    16 议题 × 48 轮 = 768 行/天，命中率只要到 10% 就是每天 77 条要人看，
+    结果就是全亮=全瞎（87% 命中那次已经演过一遍）。
+
+    规则：两条以上独立信号 = 报警；单信号只有在**硬证据**时才报警
+    —— 阵型分 ≥0.55、跨帖号占比 ≥15%、连号段（且必须有旁证）、主页核验出的搬运号。
+
+    这个函数同时被 `Verdict.alarm` 和 `scripts/threshold_audit.py` 使用 ——
+    体检对历史行也按**当前**规则重算，而不是相信当时写库的结论。
+    """
+    if not d.get("hit") and not d.get("signals"):
+        return False
+    sg = d.get("signals") or []
+    if d.get("bots", {}).get("hit"):
+        return True
+    if len(sg) >= 2:
+        return True
+    fm = d.get("formations") or []
+    if "formation" in sg and any((f.get("score") or 0) >= 0.55 for f in fm):
+        return True
+    co = d.get("coordination") or {}
+    if "cross" in sg and cross_signal(co)[1] >= 0.15:
+        return True
+    b = d.get("batch") or {}
+    if "batch" in sg and b.get("hit_by") == "uid_segment":
+        # 2026-11-26 收紧：batch 单独不足以报警。
+        # 起因：11-25 全职妈妈连续 23/29 轮只命中 batch 就报警，而 `batch` 量的是
+        # 「库里已核验的搬运号有几个撞进了本窗口」——它随库存大小走，不随议题走。
+        # 要求它与「跨帖低粉号 ≥3」或「同稿重复 ≥2 组」共现，才算这一波被投放。
+        dup_groups = len(b.get("dup_groups") or [])
+        if cross_signal(co)[0] >= 3 or dup_groups >= 2:
+            return True
+        return bool(b.get("vet_hit"))
+    # 主页核验出来是自动化搬运号（每 11 秒一帖、6 万帖），这是硬证据 ——
+    # 比「连号」更硬，因为它不依赖我们对号段分布的任何假设。
+    return bool(b.get("vet_hit"))
+
+
 @dataclass
 class Verdict:
     score: float = -1.0
@@ -426,41 +485,33 @@ class Verdict:
                and c.get("seeds", 0) >= MIN_SEEDS_PER_CLUSTER
                for c in (self.coord.get("clusters") or [])):
             out.append("cluster")
-        if len(self.coord.get("odd_accounts") or []) >= 3:
+        # 低粉跨帖号必须同时满足「人数够」和「在低粉账号里占得够多」（见 MIN_CROSS_SHARE）。
+        share = float(self.coord.get("cross_low_share") or 0.0)
+        if len(self.coord.get("odd_accounts") or []) >= 3 and share >= MIN_CROSS_SHARE:
             out.append("odd")
-        if cross_signal(self.coord)[2]:
+        if cross_signal(self.coord)[2] and share >= MIN_CROSS_SHARE:
             out.append("cross")
         if self.batch.get("hit"):
             out.append("batch")
+        if self.bots.get("hit"):
+            out.append("bots")
         return out
 
     @property
     def alarm(self) -> bool:
         """要不要推给人看 —— 与 `hit` 分开，因为两者的错判代价不对称。
 
-        为什么必须分开：`hit`（有一条证据成立）是**事实**，`alarm` 是**决策**。
-        16 议题 × 48 轮 = 768 行/天，命中率只要到 10% 就是每天 77 条要人看，
-        结果就是全亮=全瞎（87% 命中那次已经演过一遍）。
-
-        规则：两条以上独立信号 = 报警；单信号只有在**硬证据**时才报警
-        —— 连号段（买号是号段买的）、跨帖号占比 ≥15%、阵型分 ≥0.55。
+        实现放在 `alarm_from_detail()` 里（模块级），这样体检脚本对**历史行**
+        也能用同一份规则重算，而不是相信当时写库时留下的结论（R4：概念一处实现）。
         """
-        if not self.hit:
-            return False
-        sg = self.signals
-        if len(sg) >= 2:
-            return True
-        if "formation" in sg and any(f.score >= 0.55 for f in self.formations):
-            return True
-        if "cross" in sg and cross_signal(self.coord)[1] >= 0.15:
-            return True
-        if "batch" in sg and self.batch.get("hit_by") == "uid_segment":
-            return True
-        # 主页核验出来是自动化搬运号（每 11 秒一帖、6 万帖），这是硬证据 ——
-        # 比「连号」更硬，因为它不依赖我们对号段分布的任何假设。
-        if self.batch.get("vet_hit"):
-            return True
-        return False
+        return alarm_from_detail({
+            "hit": self.hit,
+            "signals": self.signals,
+            "bots": self.bots,
+            "formations": [{"score": f.score} for f in self.formations],
+            "coordination": self.coord,
+            "batch": self.batch,
+        })
 
     @property
     def top_formation(self) -> Formation | None:
@@ -575,7 +626,8 @@ def known_bot_share(posts: list[dict], bots: dict | None = None) -> dict:
         "names": [str(bots[u].get("name") or "") for u in uids[:5]],
         "share": round(share, 3),
         "roster": len(bots),
-        "hit": bool(len(hit) >= BOT_MIN_POSTS and share >= BOT_SHARE_MIN),
+        "hit": bool(len(hit) >= BOT_MIN_POSTS and share >= BOT_SHARE_MIN
+                    and len(uids) >= min(BOT_MIN_UIDS, max(1, len(bots)))),
     }
 
 

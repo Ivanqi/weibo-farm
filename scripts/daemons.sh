@@ -23,6 +23,7 @@ mkdir -p "$LOG_DIR"
 
 MON_LOG="$LOG_DIR/monitor.log"
 CARD_LOG="$LOG_DIR/cards.log"
+WORD_LOG="$LOG_DIR/words.log"
 CAS_LOG="$LOG_DIR/cascade.log"
 HOT_LOG="$LOG_DIR/hot.log"
 STR_LOG="$LOG_DIR/stream.log"
@@ -69,6 +70,7 @@ alive_comments() { pid_alive comments || [ -n "$(pid_of 'scripts.comment_watch')
 # 证据卡与账号核验：每个对象 40~80 个请求，不能待在 monitor 主循环里
 # （实测 monitor 排队占一轮 60~80%）。单独一个进程，按自己的节奏补。
 alive_cards()   { pid_alive cards || [ -n "$(pid_of 'scripts.cards_watch')" ]; }
+alive_words()   { pid_alive words || [ -n "$(pid_of 'scripts.words_watch')" ]; }
 
 # 词条级连续采样：热榜每 5 分钟只告诉我们「谁第几」，看不到「榜上那一刻话题页里发生什么」。
 # 买榜在榜单层面是黑盒（没有热度值、没有付款方），唯一拿得到证据的是上榜之后的内容工程：
@@ -91,7 +93,7 @@ start_monitor() {
 }
 
 start_cascade() {
-  nohup "$PY" -u -m scripts.cascade_watch --loop --every 300 --n 45 --gap 240 --window 6 --young 3 --max-age-h 6 \
+  nohup "$PY" -u -m scripts.cascade_watch --loop --every 300 --n 90 --gap 240 --window 6 --young 3 --max-age-h 6 \
     >> "$CAS_LOG" 2>&1 < /dev/null &
   echo $! > "$(pidfile cascade)"
   echo "  → cascade_watch 已启动（pid $!，log $CAS_LOG）"
@@ -99,17 +101,23 @@ start_cascade() {
 
 start_hot() {
   rm -f data/.hot_stop
-  # 仍是 bash 循环：每 5 分钟拍一张，检查 .hot_stop 优雅退出
+  # bash 循环：每 HOT_SLEEP 秒拍一张，检查 .hot_stop 优雅退出。
+  # 2026-11-26：热搜容器接口开始按 IP/账号 403（连 weibo.com/hot_band 也 403，
+  # 而 m.weibo.cn/api/config 正常），把默认间隔从 4 分钟拉到 15 分钟。
+  HOT_SLEEP="${HOT_SLEEP:-900}"
+  HOT_MIN_GAP="${HOT_MIN_GAP:-900}"
+  HOT_MIN_STORE_GAP="${HOT_MIN_STORE_GAP:-840}"
+  export HOT_SLEEP HOT_MIN_GAP HOT_MIN_STORE_GAP
   nohup bash -c '
     cd "'"$PWD"'" || exit 1
     source scripts/env.sh
     for i in $(seq 1 3000); do
       if [ -f data/.hot_stop ]; then rm -f data/.hot_stop; break; fi
-      timeout 300 "$PY" -u -m scripts.hot_watch --limit 60 --collect 6 2>&1 | tail -3
-      sleep 240
+      timeout 300 "$PY" -u -m scripts.hot_watch --limit "${HOT_LIMIT:-60}" --collect "${HOT_COLLECT:-6}" 2>&1 | tail -3
+      sleep "${HOT_SLEEP:-900}"
     done' >> "$HOT_LOG" 2>&1 < /dev/null &
   echo $! > "$(pidfile hot)"
-  echo "  → hot_watch 已启动（pid $!，log $HOT_LOG）"
+  echo "  → hot_watch 已启动（pid $!，log $HOT_LOG，间隔 ${HOT_SLEEP}s）"
 }
 
 start_stream() {
@@ -197,6 +205,22 @@ start_cards() {
   echo "  → cards（证据卡 + 核验）已启动（日志 $CARD_LOG）"
 }
 
+start_words() {
+  rm -f data/.words_stop
+  nohup bash -c '
+    cd "'"$PWD"'" || exit 1
+    source scripts/env.sh
+    for i in $(seq 1 5000); do
+      if [ -f data/.words_stop ]; then rm -f data/.words_stop; break; fi
+      timeout 1700 "$PY" -u -m scripts.words_watch --once --hours 12 --limit 3 --reg-budget 12 2>&1
+      echo "--- $(date "+%m-%d %H:%M:%S") 睡 1800 秒"
+      sleep 1800
+    done
+  ' >> "$WORD_LOG" 2>&1 < /dev/null &
+  echo $! > "$(pidfile words)"
+  echo "  → words（词条卡 · 热点覆盖）已启动（日志 $WORD_LOG）"
+}
+
 cmd_status() {  printf "%-14s %-6s %s\n" "" "状态" "代码"
   printf "%-14s %-6s %s\n" "monitor" "$(alive_monitor && echo 在跑 || echo 停了)" "$(code_age monitor)"
   printf "%-14s %-6s %s\n" "cascade_watch" "$(alive_cascade && echo 在跑 || echo 停了)" "$(code_age cascade)"
@@ -206,6 +230,7 @@ cmd_status() {  printf "%-14s %-6s %s\n" "" "状态" "代码"
   printf "%-14s %-6s %s\n" "deep_threads" "$(alive_threads && echo 在跑 || echo 停了)" "$(code_age threads)"
   printf "%-14s %-6s %s\n" "comments" "$(alive_comments && echo 在跑 || echo 停了)" "$(code_age comments)"
   printf "%-14s %-6s %s\n" "cards" "$(alive_cards && echo 在跑 || echo 停了)" "$(code_age cards)"
+  printf "%-14s %-6s %s\n" "words" "$(alive_words && echo 在跑 || echo 停了)" "$(code_age words)"
   echo "---- 请求配额（跨进程共用） ----" 2>/dev/null || true
 "$PY" -m src.ratelimit 2>/dev/null | tail -5
 echo "---- 数据水位 ----" 2>/dev/null || true
@@ -252,6 +277,8 @@ cmd_stop() {
       threads) touch data/.threads_stop; echo "  → 深挖转发链收到 .threads_stop，本轮结束后退出" ;;
       comments) touch data/.comments_stop; echo "  → 评论采样收到 .comments_stop，本轮结束后退出" ;;
       cards) touch data/.cards_stop; echo "  → 证据卡进程收到 .cards_stop，本轮结束后退出" ;;
+      words) for pid in $(ps -ef | grep -a -F "scripts.words_watch" | grep -av grep | awk '{print $2}'); do kill "$pid" 2>/dev/null; done
+             touch data/.words_stop; echo "  → 词条卡进程已停（.words_stop 会在下轮清掉）" ;;
       stream) for pid in $(ps -ef | grep -a -F "scripts.hot_stream" | grep -av grep | awk '{print $2}'); do kill "$pid" 2>/dev/null && echo "  已停 hot_stream ($pid)"; done ;;
     esac
     sleep 3
@@ -329,6 +356,7 @@ is_stale_proc() {
     threads) alive_threads || return 1 ;;
     comments) alive_comments || return 1 ;;
     cards)   alive_cards   || return 1 ;;
+    words)   alive_words   || return 1 ;;
   esac
   is_stale "$name"
 }
@@ -343,6 +371,7 @@ cmd_ensure() {
   alive_threads || { start_threads; n=$((n+1)); }
   alive_comments || { start_comments; n=$((n+1)); }
   alive_cards    || { start_cards;    n=$((n+1)); }
+  alive_words    || { start_words;    n=$((n+1)); }
 
   # --reload：把「代码比进程新」的常驻重载掉。
   # 这是本项目最贵的一类事故：改完判据只重启了 cascade，monitor 用旧代码
@@ -366,7 +395,7 @@ cmd_ensure() {
         echo 0 > data/daemons/monitor.defer
       fi
     fi
-    for pair in "cascade:cascade_watch" "hot:hot_watch" "stream:hot_stream" "event:event_sweep" "threads:hot_threads" "comments:scripts.comment_watch"; do
+    for pair in "cascade:cascade_watch" "hot:hot_watch" "stream:hot_stream" "event:event_sweep" "threads:hot_threads" "comments:scripts.comment_watch" "cards:cards_watch" "words:words_watch"; do
       name="${pair%%:*}"; label="${pair##*:}"
       if is_stale_proc "$name"; then stop_one "$name"; "start_${name}"; m=$((m+1)); fi
     done

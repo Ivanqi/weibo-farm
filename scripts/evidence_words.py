@@ -46,9 +46,30 @@ from scripts import hot_probe as HP                  # noqa: E402
 LOW_FAN = 0.50
 ZERO_LIKE = 0.80
 
+# 2026-11-26 加：领域配额。
+# 起因：用户问「为什么没看到时政/经济/文化领域的水军卡」。
+# 答案不是「没采」，是**候选排序把它们挤掉了**：老逻辑按
+# `shill*2 + 小号数/10 + 零赞率 + 小号率` 排序，而时政/经济词天然是
+# 官媒首发 + 媒体跟进（小号率 ~0、零赞 ~8%），永远排不过娱乐/商业词（小号 40~60%）。
+# 更要紧的是入口过滤：`low_fan>=0.5 且 zero_like>=0.8` 是**两道都得过**，
+# 时政词结构上就过不了 → 连候选池都进不来。
+# 现在分两步：入口只保留 shill 或「任一比例偏高」；排序先按领域轮转（每域先出一个），
+# 再按分数补满 —— 保证每个有信号的领域都能出卡，而不是「谁吵谁上榜」。
+DOMAINS = ("时政", "经济", "金融", "文化", "历史", "民生", "商业", "科技", "军事", "娱乐")
+# 这五个域「小号率天然低」，不能靠可疑度筛，只能靠配额保证出卡。
+SOFT_DOMAINS = ("时政", "经济", "金融", "文化", "历史")
+SOFT_MIN_POSTS = 8
+
+
+def _domain(word: str) -> str:
+    from src.buckets import bucket_of
+    # min_len=2：热搜词本身很短（「陈吉宁被查」5 字），按帖的 6 字门槛会整类归不了。
+    d = bucket_of(word, min_len=2)
+    return d or "其他"
+
 
 def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
-    """从 hot_signal 里挑「值得看一眼」的词。"""
+    """从 hot_signal 里挑「值得看一眼」的词（按领域轮转，不按吵架热度）。"""
     since = time.time() - hours * 3600
     rows = list(db["hot_signal"].find(
         {"at": {"$gte": since}},
@@ -61,21 +82,52 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
         if not word:
             continue
         shill = bool(r.get("shill_hit"))
-        shady = (r.get("low_fan") or 0) >= LOW_FAN and (r.get("zero_like") or 0) >= ZERO_LIKE
-        if not (shill or shady):
+        low_fan = r.get("low_fan") or 0
+        zero_like = r.get("zero_like") or 0
+        # 入口放宽：老口径要求两个比例同时超线，等于把「一大V多、零赞少」的
+        # 时政/经济词整类挡在门外；改成「任一超线」即可入池，再由排序决定谁出卡。
+        shady = low_fan >= LOW_FAN or zero_like >= ZERO_LIKE
+        # 五个「难被看见」的域：结构上就不会有小号铺量（官媒首发 + 媒体跟进），
+        # 但它们恰恰是最需要出一张「未发现协同」的负结论卡的地方 —— 没有卡，
+        # 用户就只能看到娱乐/商业，会以为监控没覆盖这些领域。
+        soft = _domain(word) in SOFT_DOMAINS and (r.get("n_posts") or 0) >= SOFT_MIN_POSTS
+        if not (shill or shady or soft):
             continue
         score = (2 if shill else 0) + (r.get("shill_accounts") or 0) / 10 \
-            + (r.get("zero_like") or 0) + (r.get("low_fan") or 0)
+            + zero_like + low_fan
         cur = best.get(word)
         if not cur or score > cur["score"]:
             best[word] = {
                 "word": word, "score": score, "shill": shill,
                 "accounts": r.get("shill_accounts") or 0,
-                "low_fan": r.get("low_fan") or 0,
-                "zero_like": r.get("zero_like") or 0,
+                "low_fan": low_fan,
+                "zero_like": zero_like,
                 "n_posts": r.get("n_posts") or 0,
                 "at": r.get("at"),
             }
+    pool = sorted(best.values(), key=lambda x: -x["score"])
+    # 领域轮转：同一领域内按分数排队，一轮取一个，直到满 limit。
+    # 这样「时政/经济」不会因为小号率低而被娱乐词挤掉，也避免一个领域占满全部名额。
+    by_dom: dict[str, list[dict]] = {}
+    for c in pool:
+        c["domain"] = _domain(c["word"])
+        by_dom.setdefault(c["domain"], []).append(c)
+    order = [d for d in DOMAINS if d in by_dom] + \
+            [d for d in by_dom if d not in DOMAINS]
+    out: list[dict] = []
+    while len(out) < limit:
+        progressed = False
+        for d in order:
+            lst = by_dom.get(d) or []
+            if lst:
+                out.append(lst.pop(0))
+                progressed = True
+                if len(out) >= limit:
+                    break
+        if not progressed:
+            break
+    return out
+
     out = sorted(best.values(), key=lambda x: -x["score"])
     return out[:limit]
 

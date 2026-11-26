@@ -35,6 +35,8 @@
 #   bash mongo.sh pick                          # 二创素材榜：按「能吐槽的程度」排（不是好笑程度）
 #   bash mongo.sh pick -n 20 --explain           # 打四分项：吐槽/对象/素材/传播
 #   bash mongo.sh angle -n 10                    # 给前 10 条配「可反驳点 + 不能碰的地方」
+#   bash mongo.sh words --hours 12 --limit 3      # 词条卡手动跑一轮（常驻见 daemons.sh）
+#   bash mongo.sh matrix --min-uids 6 --non-media 0.6 --vet 6 --write 3   # 账号矩阵：谁在发同一段
 #   bash mongo.sh weird 激女 -n 15               # 某议题的奇葩榜
 #   bash mongo.sh weird --min-whistle 3          # 只看「狗哨 3/3」的议题
 #   bash mongo.sh weird --min-whistle 0          # 关掉议题门槛（不过滤）
@@ -115,6 +117,26 @@ case "$cmd" in
   angle|角度)
     # 给素材配「可反驳点 + 不能碰的地方」（调 DeepSeek，一条一次调用）
     exec "$PY" -u -m scripts.pick_angles "$@"
+    ;;
+  words|词条卡)
+    # 词条级证据卡：手动跑一轮（常驻是 scripts/words_watch.py，日志 data/daemons/words.log）
+    exec "$PY" -u -m scripts.evidence_words "$@"
+    ;;
+  claims|说法列表)
+    # 说法簇列表：说法是主键（不是词条、不是单帖）
+    exec "$PY" -u -m scripts.claims_list "$@"
+    ;;
+  young|年轻链)
+    # 趁转发还少时把转发链抓全（等涨到几万转，接口只给最近几十条）
+    exec "$PY" -u -m scripts.young_chain "$@"
+    ;;
+  claim|说法)
+    # 说法卡：谁在推、用哪些号、推什么（转发链落库到 monitor.diffusion_edges）
+    exec "$PY" -u -m scripts.claim_card "$@"
+    ;;
+  matrix|矩阵)
+    # 账号矩阵：同一段文字被哪些号发过 + 主页核验（注册日/属地）；--write 出证据卡
+    exec "$PY" -u -m scripts.matrix_scan --by-text "$@"
     ;;
   trend)
     # 舆情序列单独一个脚本（不在 mongo_q 里）：它要算桶、要写时序集合，
