@@ -501,10 +501,22 @@ def main() -> int:
     # 抬头直接印 verdict 原文，英文 key 在卡上像 bug（2026-11-26 修）
     LABEL = {"none": "未见异常结构", "lowfan": "低粉号为主扩散",
              "burst": "少数号重复顶帖"}
+    try:
+        from src import claims as _CL
+        data["trail"] = _CL.trail(db, top.get("rep") or "", days=7)
+    except Exception as _e:                       # noqa: BLE001
+        print("  轨迹段跳过：%s: %s" % (type(_e).__name__, _e))
+
+    _ct = ""
+    try:
+        from src.evidence.sources import contrast as _CT
+        _ct = _CT.section(top.get("cid") or "", top.get("posts") or [], unit="claim", vet=8)
+    except Exception as _e:                       # noqa: BLE001
+        print("  对照段跳过：%s: %s" % (type(_e).__name__, _e))
     card = Card("claim", _title(top["rep"]), verdict=LABEL.get(key, key),
                 scale="%d 帖 / %d 号 / 转发边 %d" % (top["n_posts"], top["n_uids"],
                                                   (data["diff"] or {}).get("n") or 0),
-                body=CC.render(data),
+                body=CC.render(data, contrast=_ct),
                 metrics={"claim": top["cid"], "edges": (data["diff"] or {}).get("n") or 0})
     card.evidence_key = "claim:%s" % top["cid"]
     mids = [str(p.get("mid")) for p in top["posts"][:6] if p.get("mid")]

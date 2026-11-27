@@ -1,4 +1,4 @@
-"""明星热搜营销：证据卡。
+"""热搜营销：证据卡（原来写死「明星热搜」，2026-11-27 改成按领域）。
 
 ## 这份东西回答什么
 
@@ -216,7 +216,24 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "reg": reg or {},
     }
 
-def render(c: dict) -> str:
+def _dom_label(c: dict) -> str:
+    """卡标题里的领域名。判不出就用「热搜」，不要瞎猜成「明星」。"""
+    dom = (c.get("domain") or "").strip()
+    if not dom:
+        try:
+            dom = _domain_of(c.get("kw") or "") or ""
+        except Exception:                              # noqa: BLE001
+            dom = ""
+    return {"商业": "商业", "明星": "明星", "社会": "社会", "时政": "时政",
+            "经济": "经济", "金融": "金融", "科技": "科技", "文化": "文化",
+            "历史": "历史", "娱乐": "娱乐", "民生": "民生"}.get(dom, "")
+
+
+def render(c: dict, contrast: str = "") -> str:
+    """`contrast` = 对抗性对照段（`sources/contrast.py` 生成），插在 0.5 之后。
+
+    两栏并排放在最前面：读者先看到「同一件事有两拨人」，再看后面所有比例。
+    """
     w = []
     A = w.append
     sh = c["shill"]
@@ -234,7 +251,8 @@ def render(c: dict) -> str:
         verdict = "本次抓取里没有成组的同标签栈齐发"
         level = "无"
 
-    A("# 明星热搜营销 · 证据卡：%s" % c["kw"])
+    # 标题按领域走：以前写死「明星热搜」，历史/文化/时政词条挂上去就是错的
+    A("# %s热搜 · 证据卡：%s" % (_dom_label(c), c["kw"]))
     A("")
     A("抓取时间 **%s** · 样本 **%d 条**（综合页 + 实时页去重）· 本次判定强度 **%s**"
       % (_t(c["at"]), c["n"], level))
@@ -275,6 +293,9 @@ def render(c: dict) -> str:
     for _ln in _FOCUS.get(_dom, _FOCUS["其他"]):
         A("- " + _ln)
     A("")
+
+    if contrast:
+        A(contrast)
 
     A("")
     A("| 档位 | 帖数 | 占比 |")

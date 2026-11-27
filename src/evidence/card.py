@@ -113,7 +113,7 @@ def post_hash(db, mids: Iterable[str], extra: str = "") -> str:
 KIND_TITLE = {
     "boost": "热搜词条",
     "tagstuff": "模板化贴标",
-    "subject": "议题判定", "buzz": "明星热搜", "chart": "榜单进场",
+    "subject": "议题判定", "buzz": "热搜", "case": "案卷", "chart": "榜单进场",
     "pool": "内容池分发", "reuse": "旧素材复用", "comments": "评论区控评",
     "alias": "一人多号", "screenshot": "截图转述", "heat": "热度异常",
     "dup": "同稿核验", "reg": "批次注册", "claim": "说法扩散",

@@ -140,7 +140,11 @@ def _hot_words(db, top: int) -> list[str]:
     if not last:
         return []
     ts = last["ts"]
-    rows = db.client["monitor"]["hot_items"].find({"ts": ts}, sort=[("rank", 1)]).limit(top)
+    # 主榜优先：分类榜的 rank 是各榜内序号，混排会让「第 1 名」变成四个榜的第 1 名。
+    rows = list(db.client["monitor"]["hot_items"].find({"ts": ts}))
+    rows.sort(key=lambda r: (0 if (r.get("board") or "realtimehot") == "realtimehot" else 1,
+                             int(r.get("rank") or 999)))
+    rows = rows[:top]
     return [r["word"] for r in rows if r.get("word")]
 
 

@@ -207,7 +207,13 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
         verdict, scale = "商业投放迹象", "%d 号 · %s 分钟同栈" % (len(c["group"]), c.get("span_min", "-"))
     else:
         verdict, scale = "未发现协同", "0 号"
-    card = Card("buzz", word, verdict, scale, BZ.render(c))
+    _ct = ""
+    try:
+        from src.evidence.sources import contrast as _CT
+        _ct = _CT.section(word, d.get("posts") or [], vet=8)
+    except Exception as _e:                       # noqa: BLE001
+        print("  对照段跳过：%s: %s" % (type(_e).__name__, _e))
+    card = Card("buzz", word, verdict, scale, BZ.render(c, contrast=_ct))
     info = {"word": word, "n": c["n"], "shill": bool(c["shill"].get("hit")),
             "accounts": len(c["group"]), "verdict": verdict, "scale": scale,
             "small": c["small_share"], "bigv": c["bigv_share"],

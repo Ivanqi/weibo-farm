@@ -127,6 +127,13 @@ case "$cmd" in
     exec "$PY" -u -m scripts.backfill_outcomes "$@"
     ;;
 
+  mature|成熟度)
+    # 热搜抽象帖成熟度回填：判形态时大多 0 赞（发布龄中位 0.7h），12~24h 后看真实互动
+    #   bash mongo.sh mature            # 回填一批
+    #   bash mongo.sh mature --report   # 只看分布，不发请求
+    exec "$PY" -u -m scripts.mature_hot "$@"
+    ;;
+
   cmt|评论观测)
     # 评论区观测：每一行是一条热搜帖的前排评论抓取结果（含控评组）
     exec "$PY" -u -m scripts.comment_probe --show "${2:-20}"
@@ -169,6 +176,10 @@ case "$cmd" in
     # 归因：把报警格拆成「哪几条原帖 + 谁在转」
     exec "$PY" -u -m scripts.attribute "$@"
     ;;
+  case|案卷)
+    exec "$PY" -m scripts.case_card "$@" ;;
+  ledger|每日账)
+    exec "$PY" -m scripts.ledger "$@" ;;
   sched|调度)
     # 调度视图：一张表看清谁在跑、干出了什么、有没有空转
     exec "$PY" -u -m scripts.sched "$@"

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from collections import defaultdict
 
 N = 4
@@ -137,3 +138,60 @@ def cluster(posts: list[dict], key_text: str = "text",
         })
     out.sort(key=lambda c: (-c["n_posts"], -c["n_uids"]))
     return out
+
+
+def trail(db, rep: str, days: int = 7, thr: float = 0.72, limit: int = 6000):
+    """同一说法在别处出现过吗——跨天、跨词条。
+
+    buzz 卡的单元是「词条」，它答不了这个问题；claim 卡的单元是「说法」，只有它
+    能指着同一句话问「上次是谁在说、换了几个词条」。这也是两张卡唯一结构性的区别。
+
+    成本：只读库、零请求。语料取最近 `limit` 条帖（`posts` + `hot_posts`），
+    用倒排索引取候选再逐条 `similar`，避免 O(n²)。
+    """
+    from src.mongo_store import MongoStore          # 避免循环导入
+
+    rep = (rep or "").strip()
+    if len(rep) < MIN_CHARS:
+        return []
+    cut = time.time() - days * 86400
+    rows = []
+    for coll in ("posts", "hot_posts"):
+        q = {"$or": [{"when_ts": {"$gte": cut}}, {"ts": {"$gte": cut}}]}
+        for r in db[coll].find(q, {"text": 1, "uid": 1, "topic": 1, "word": 1,
+                                   "when_ts": 1, "ts": 1}).limit(limit // 2):
+            t = r.get("text") or ""
+            if len(t) >= MIN_CHARS:
+                rows.append({"text": t, "uid": str(r.get("uid") or ""),
+                             "word": r.get("word") or r.get("topic") or "",
+                             "t": r.get("when_ts") or r.get("ts") or 0})
+    idx = {}
+    for i, r in enumerate(rows):
+        for g in shingles(norm(r["text"])):
+            idx.setdefault(g, []).append(i)
+    cand = {}
+    for g in shingles(norm(rep)):
+        hit = idx.get(g) or []
+        if 0 < len(hit) <= 400:
+            for i in hit:
+                cand[i] = cand.get(i, 0) + 1
+    ra = shingles(norm(rep))
+    out = {}
+    for i in sorted(cand, key=lambda k: -cand[k])[:400]:
+        r = rows[i]
+        rb = shingles(norm(r["text"]))
+        inter = len(ra & rb)
+        jac = inter / max(1, len(ra | rb))
+        if jac < thr:
+            continue
+        day = time.strftime("%Y-%m-%d", time.localtime(r["t"] or 0))
+        key = (day, r["word"])
+        it = out.setdefault(key, {"day": day, "word": r["word"], "n": 0,
+                                  "uids": set(), "t0": r["t"]})
+        it["n"] += 1
+        it["uids"].add(r["uid"])
+        it["t0"] = min(it["t0"] or r["t"], r["t"])
+    res = [{"day": v["day"], "word": v["word"], "n": v["n"], "n_uids": len(v["uids"]),
+            "t0": v["t0"]} for v in out.values()]
+    res.sort(key=lambda r: (r["day"], -r["n"]))
+    return res

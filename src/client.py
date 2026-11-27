@@ -226,16 +226,61 @@ class WeiboClient:
             action="回复评论",
         )
 
-    def create_post(self, content: str) -> dict:
-        """发原创微博（长文）。
+    def upload_pic(self, path: str, ctype: str = "image/png") -> str:
+        """上传一张图，返回 pic_id（发博时作为 `picId` 传进去）。
+
+        端点实测（2026-11-27）：`/api/statuses/uploadPic` 是对的 —— 无 csrf 时返回
+        `403 {"ok":0,"errno":"100006","msg":"请求非法"}`（看起来像封禁，其实是缺 token）。
+        带上 `csrf_token` + `X-XSRF-TOKEN` + multipart 就能过。
+        老接口 `picupload.weibo.com/interface/pic_upload.php` 现在恒定返回 `ret=-8`
+        （两个账号、PNG/JPEG、各种参数组合都一样），别再走那条。
+        """
+        from pathlib import Path as _P
+        p = _P(path)
+        data = p.read_bytes()
+        tok = self.s.xsrf_token()
+        headers = {"X-XSRF-TOKEN": tok, "Origin": M_WEIBO}
+        payload = {"_sina_uid": self.uid, "csrf_token": tok, "type": ctype}
+        for attempt in (1, 2):
+            r = self.s.request(
+                "POST", f"{M_WEIBO}/api/statuses/uploadPic",
+                referer=f"{M_WEIBO}/compose/", data=payload,
+                extra_headers=headers,
+                files={"pic": (p.name, data, ctype)},
+            )
+            try:
+                j = r.json()
+            except ValueError:
+                raise WeiboError(f"上传图片失败: 非 JSON HTTP {r.status_code}")
+            pid = ""
+            d = j.get("data")
+            if isinstance(d, dict):
+                pid = str(d.get("pic_id") or d.get("picId") or "")
+            pid = pid or str(j.get("pic_id") or "")
+            if pid:
+                return pid
+            if attempt == 1 and ("100006" in str(j) or "请求非法" in str(j)):
+                self.s.ensure_m_weibo()          # token 轮换：换一颗再试
+                tok = self.s.xsrf_token()
+                headers["X-XSRF-TOKEN"] = tok
+                payload["csrf_token"] = tok
+                continue
+            raise WeiboError(f"上传图片失败: {str(j)[:120]}")
+        raise WeiboError("上传图片失败: csrf 重试后仍失败")
+
+    def create_post(self, content: str, pic_id: str = "") -> dict:
+        """发原创微博（可带一张图）。
 
         端点实测：`/api/statuses/update` 存在（GET 返回 403 + errno 100007「不符合的请求方式」），
         POST 加 csrf 即可。`/api/compose/post`、`/compose/send` 都是 404。
         正文上限约 2000 字，超了会截断，publisher 负责预检。
         """
+        data = {"content": content, "success_url": f"{M_WEIBO}/compose/"}
+        if pic_id:
+            data["picId"] = pic_id
         return self._write(
             "/api/statuses/update",
-            {"content": content, "success_url": f"{M_WEIBO}/compose/"},
+            data,
             referer=f"{M_WEIBO}/compose/",
             action="发微博",
         )

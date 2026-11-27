@@ -162,7 +162,7 @@ def harvest_profiles(cap: int = 6) -> int:
 
 def round_once(vet: bool, words: bool = False, claims: bool = False,
                young: bool = False, outcome: bool = False,
-               uids: bool = False) -> None:
+               uids: bool = False, mature: bool = False) -> None:
     # 0. 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
     # 1. 议题卡：纯读库，几乎不耗时
@@ -224,6 +224,14 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
               "--write"], timeout=2400.0)
 
 
+    if mature:
+        # 热搜抽象帖的「成熟度」回填：判形态时它们 p90 只有 4 个赞，0 赞不能说明没价值
+        # （发布龄中位 0.7 小时），要等 12~24 小时再看真实互动。
+        # 走 card 车道：other 车道 0.024 qps（40 秒/请求），60 条要 40 分钟，实测被饿死。
+        _run(["scripts.mature_hot", "--min-age-h", "12", "--limit", "40"],
+             timeout=1200.0)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--loop", action="store_true")
@@ -239,6 +247,8 @@ def main() -> int:
                     help="说法卡间隔秒（0=不做）；单卡 10~15 分钟，别调太小")
     ap.add_argument("--uids-every", type=float, default=21600,
                     help="跨词条同文号卡的间隔秒（0=不做）；纯读库，很便宜")
+    ap.add_argument("--mature-every", type=float, default=21600,
+                    help="热搜抽象帖成熟度回填间隔秒（0=不做）；默认 6 小时 40 条")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
 
@@ -248,6 +258,7 @@ def main() -> int:
     last_young = 0.0
     last_outcome = 0.0
     last_uids = 0.0
+    last_mature = 0.0
     while True:
         if os.path.exists(STOP_FILE):
             _log("看到 data/.cards_stop → 退出")
@@ -262,7 +273,7 @@ def main() -> int:
         # 会把 card 车道塞满（实测出现过桶里长期 39/40 的积压），
         # 后面轮次排队、超时的子任务还被 timeout 掐断 → 产出一张卡都记不上。
         # 所以按优先级只放一件过去，其余保持「未跑」状态（last_* 不动），下一轮再来。
-        PRIORITY = ("cl", "yg", "oc", "ud", "vet")
+        PRIORITY = ("cl", "yg", "oc", "mt", "ud", "vet")
         due = {
             "vet": a.vet_every > 0 and (now - last_vet) >= a.vet_every,
             "words": False,          # 已废弃：词条卡搬到 scripts/words_watch.py
@@ -270,12 +281,13 @@ def main() -> int:
             "yg": a.young_every > 0 and (now - last_young) >= a.young_every,
             "oc": a.outcome_every > 0 and (now - last_outcome) >= a.outcome_every,
             "ud": a.uids_every > 0 and (now - last_uids) >= a.uids_every,
+            "mt": a.mature_every > 0 and (now - last_mature) >= a.mature_every,
         }
         todorun = [k for k in PRIORITY if due.get(k)]
         for k in todorun[1:]:
             due[k] = False
-        vet, words, cl, yg, oc, ud = (due["vet"], due["words"], due["cl"],
-                                      due["yg"], due["oc"], due["ud"])
+        vet, words, cl, yg, oc, ud, mt = (due["vet"], due["words"], due["cl"],
+                                          due["yg"], due["oc"], due["ud"], due["mt"])
         if vet:
             last_vet = now
         if cl:
@@ -286,20 +298,24 @@ def main() -> int:
             last_outcome = now
         if ud:
             last_uids = now
+        if mt:
+            last_mature = now
         t0 = time.time()
-        round_once(vet, words, cl, yg, oc, ud)
+        round_once(vet, words, cl, yg, oc, ud, mt)
         try:
             from src import heartbeat as HB
             HB.beat("cards", items_out=int(CARDS_MADE.get("n", 0)),
                     took_s=time.time() - t0,
                     extra={"vet": bool(vet), "words": bool(words),
-                           "claims": bool(cl), "outcome": bool(oc), "uids": bool(ud)})
+                           "claims": bool(cl), "outcome": bool(oc), "uids": bool(ud),
+                           "mature": bool(mt)})
         except Exception:  # noqa: BLE001
             pass
         _log(f"本轮完成 · {time.time() - t0:.0f}s"
              + ("（含核验）" if vet else "") + ("（含词条卡）" if words else "")
              + ("（含说法卡）" if cl else "") + ("（含年轻链）" if yg else "")
-             + ("（含回填）" if oc else "") + ("（含同文号）" if ud else ""))
+             + ("（含回填）" if oc else "") + ("（含同文号）" if ud else "")
+             + ("（含成熟度）" if mt else ""))
         if not a.loop:
             return 0
         time.sleep(max(60.0, a.every - (time.time() - t0)))

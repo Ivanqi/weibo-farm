@@ -92,7 +92,8 @@ def _store(items: list[dict]) -> MongoStore:
     db = MongoStore(default_uri(), default_db())
     coll = db.db["hot_items"]
     coll.insert_many([{"ts": it["ts"], "word": it["word"], "rank": it["rank"],
-                       "query": it["query"], "uid": it["uid"]} for it in items])
+                       "query": it["query"], "uid": it.get("uid", ""),
+                       "board": it.get("board") or "realtimehot"} for it in items])
     return db
 
 
@@ -108,7 +109,9 @@ def _prev(db: MongoStore, ts: float) -> tuple[dict[str, int], float]:
     if not pts:
         return {}, 0.0
     prev_ts = pts[-1]
-    prev = {d["word"]: d["rank"] for d in coll.find({"ts": prev_ts}, {"word": 1, "rank": 1})}
+    # 只跟主榜比：分类榜的排名和主榜不是一套序号，混在一起算「涨了 12 位」毫无意义。
+    q_prev = {"ts": prev_ts, "board": {"$in": ["realtimehot", None]}}
+    prev = {d["word"]: d["rank"] for d in coll.find(q_prev, {"word": 1, "rank": 1})}
     return prev, float(ts - prev_ts)
 
 
@@ -267,6 +270,10 @@ def main() -> int:
                     help="对涨幅前 N 个词（没有涨幅时取榜单前 N）搜帖入库，给图谱攒边")
     ap.add_argument("--collect-cluster", type=int, default=1,
                     help="收帖时优先挑「被铺量的主体」名下的词条（1=开，0=按涨幅挑）")
+    ap.add_argument("--boards", default="tech,life,sport,city",
+                    help="顺带拍哪些分类榜（逗号分隔；传空串=只拍主榜）。"
+                         "可用：tech/life/sport/city —— 秒级实测 ent/social/acg 无效")
+    ap.add_argument("--board-limit", type=int, default=30, help="每个分类榜取前 N 条")
     ap.add_argument("--probe", type=int, default=0,
                     help="对涨幅前 N 名再搜帖，看文本重复率")
     a = ap.parse_args()
@@ -294,6 +301,22 @@ def main() -> int:
     if not items:
         print("没拿到热搜（接口变更或 cookie 过期）")
         return 1
+    # 分类榜：主榜 88 条几乎全是时政/社会事件，科技/体育/同城的热词根本不在这儿。
+    # 每张多 4 个请求（0.0044 qps），失败不影响主榜。
+    if a.boards:
+        try:
+            bids = hotlist.fetch_boards(cates=[c for c in a.boards.split(",") if c],
+                                        limit=a.board_limit,
+                                        ts=items[0]["ts"])   # 与主榜同一张快照
+            if bids:
+                print("分类榜 %d 条：%s" % (
+                    len(bids),
+                    " · ".join("%s %d" % (hotlist.BOARDS.get(c, c),
+                                          sum(1 for b in bids if b["board"] == c))
+                               for c in {b["board"] for b in bids})))
+                items = items + bids
+        except Exception as e:                           # noqa: BLE001
+            print("分类榜失败（不影响主榜）：%s: %s" % (type(e).__name__, e))
     _pid_log("snap", "items=%d" % len(items))
     try:
         from src import heartbeat as HB
@@ -316,7 +339,11 @@ def main() -> int:
         return 0
 
     movers = []
-    for it in items:
+    # 只对主榜算涨幅：分类榜的排名是各自榜内的序号，拿它跟主榜的上一次排名比，
+    # 「新上榜进前 20」会一次报满四个榜（实测 119 条里 40+ 条误报）。
+    main_rows = [x for x in items
+                 if (x.get("board") or "realtimehot") == "realtimehot"]
+    for it in main_rows:
         w, r = it["word"], it["rank"]
         old = prev.get(w)
         if old is None:

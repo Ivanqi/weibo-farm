@@ -216,6 +216,30 @@ def _joint_section(A, c):
     A.append("")
 
 
+
+def _trail_section(add, c: dict):
+    """同一说法的轨迹：换过几个词条、跨了几天。
+
+    buzz 卡以「词条」为单元，答不了这个；claim 以「说法」为单元，只有它能答。
+    """
+    tr = c.get("trail") or []
+    add("## 1.5 同一说法的轨迹（跨天 / 跨词条）")
+    add("")
+    if not tr:
+        add("> 近 7 天其它词条里没找到这段文字（含改写）——它是**只在这一条热搜里出现过**的说法。")
+        add("")
+        return
+    add("| 日期 | 词条 | 帖 | 号 |")
+    add("|---|---|---|---|")
+    for r in tr[:12]:
+        add("| %s | %s | %d | %d |" % (r["day"], (r["word"] or "—")[:18], r["n"], r["n_uids"]))
+    add("")
+    words = {r["word"] for r in tr if r["word"]}
+    add("> 共 %d 段出现、涉及 %d 个词条。**换词条不等于换人**——这是「同一段文案被搬到新热点上」"
+        "最直接的证据，也是 buzz 卡（按词条切）结构上看不见的一层。" % (len(tr), len(words)))
+    add("")
+
+
 def verdict(c: dict) -> tuple[str, str]:
     """结论与强度。**只看结构，不猜动机。**"""
     d = c.get("diff") or {}
@@ -234,7 +258,7 @@ def verdict(c: dict) -> tuple[str, str]:
     return "转发层结构未见异常", "弱"
 
 
-def render(c: dict) -> str:
+def render(c: dict, contrast: str = "") -> str:
     d = c.get("diff") or {}
     claim = c.get("claim") or {}
     A = []
@@ -247,6 +271,13 @@ def render(c: dict) -> str:
         "首次出现 **%s** · 抓取 **%s**"
         % (claim.get("cid") or "?", claim.get("n_posts") or 0, claim.get("n_uids") or 0,
            claim.get("variants") or 0, _t(claim.get("first")), _t(c.get("at"))))
+    add("")
+
+    add("## 这张卡和 buzz 卡的分工（先读这段）")
+    add("")
+    add("- **buzz 卡以「词条」为单元**：这一屏是谁在发、有没有买榜、同稿几组。")
+    add("- **这张卡以「说法」为单元**：这一句话从哪出来、被改成多少个版本、现在谁还在搬。")
+    add("- 重叠的那两段（传播分层、转发者画像）这里只给结论行，展开看 buzz 卡。")
     add("")
 
     add("## 0. 结论：谁在推")
@@ -315,6 +346,8 @@ def render(c: dict) -> str:
     _hist_section(A, c)
     _sample_section(A, c)
     _joint_section(A, c)
+    if contrast:
+        A.append(contrast)
 
     add("## 1. 说法与变体")
     add("")
@@ -328,6 +361,8 @@ def render(c: dict) -> str:
     add("| 涉及词条 | %s |" % (" / ".join("`%s`" % w for w in (claim.get("words") or [])[:4]) or "—"))
     add("| 时间跨度 | %s → %s |" % (_t(claim.get("first")), _t(claim.get("last"))))
     add("")
+
+    _trail_section(add, c)
 
     add("## 2. 首发时序（最早 10 条转发）")
     add("")

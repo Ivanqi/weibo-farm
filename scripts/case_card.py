@@ -1,0 +1,91 @@
+"""出案卷：只对「疑似投放」那一档出卡。
+
+用法：
+    bash mongo.sh case 卫生巾            # 先看会出什么（不落盘）
+    bash mongo.sh case 卫生巾 --write    # 落卡
+    bash mongo.sh case --from-ledger     # 按今天每日账里「疑似投放」的事件逐个出卡
+
+链路：`scripts/ledger.py` 给档位 → 这里只接「疑似投放」→ 出 `case-<词条>.md`。
+理由：案卷是重活（要点名到 uid、要核主页），不能对每个事件都做；而且
+「自然扩散」的事件根本不需要案卷——那只会制造噪音。
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from src.evidence.card import Card                       # noqa: E402
+from src.evidence.sources import case as CS              # noqa: E402
+from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
+
+
+def _db():
+    return MongoStore(default_uri(), default_db()).db
+
+
+def build(db, word: str, days: int = 7, write: bool = False) -> int:
+    ev = CS.pick(db, word, days=days)
+    lvl, txt = CS.verdict(ev)
+    print("  %-24s 簇 %d · 档位 %s" % (word[:24], len(ev.get("clusters") or []), lvl))
+    if lvl == "none":
+        print("    → 不出案卷：%s" % txt)
+        return 0
+    rows = []
+    try:
+        for coll, key in (("hot_posts", "word"), ("posts", "topic")):
+            rows += list(db[coll].find({key: word}).limit(400))
+    except Exception:                                  # noqa: BLE001
+        pass
+    body = CS.render(ev, txt, rows_for_contrast=rows)
+    if not write:
+        print("    （未落盘，加 --write 出卡）")
+        return 0
+    card = Card("case", word, "链条", "近 %d 天" % days, body)
+    p = card.write(db, [], extra="%s|case" % word)
+    print("    → %s" % p)
+    return 1
+
+
+def from_ledger(db, day: str, write: bool) -> int:
+    """从每日账里挑「疑似投放」的事件。账是纯计算，直接调 ledger。"""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from scripts import ledger as LG
+
+    rows = LG.rows_for_day(db, day) if hasattr(LG, "rows_for_day") else []
+    if not rows:
+        print("每日账没有可用的行（先跑：bash mongo.sh ledger --top 16）")
+        return 0
+    n = 0
+    for r in rows:
+        if r.get("verdict") != "疑似投放":
+            continue
+        n += build(db, r["word"], write=write)
+    print("共出案卷 %d 张" % n)
+    return n
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="案卷：疑似投放那一档的链条")
+    ap.add_argument("word", nargs="?", default="", help="词条名")
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--write", action="store_true")
+    ap.add_argument("--from-ledger", dest="from_ledger", action="store_true")
+    ap.add_argument("--day", default="")
+    a = ap.parse_args()
+
+    db = _db()
+    day = a.day or __import__("time").strftime("%Y%m%d")
+    if a.from_ledger:
+        return 0 if from_ledger(db, day, a.write) >= 0 else 1
+    if not a.word:
+        ap.error("要给词条名，或用 --from-ledger")
+    build(db, a.word, days=a.days, write=a.write)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -26,7 +26,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -101,3 +101,78 @@ def available() -> bool:
         return bool(fetch(limit=3))
     except Exception:                                    # noqa: BLE001
         return False
+
+
+# ── 分类榜（2026-11-27 接入）──────────────────────────────────────────────
+#
+# 主榜（realtimehot）只有 88 条，且被时政/社会事件占满 —— 科技、体育、同城
+# 这些领域的热词在别的榜上。m.weibo.cn 那套 `filter_type` 试过 17 个名字，
+# 只有 `realtimehot` 和 `social` 有数据（其余 ok=0）；桌面端 `s.weibo.com`
+# 反而能按 cate 拿到独立榜单：
+#
+#     tech  ✓ 30 条（大疆竞业协议 / 海康威视午休）
+#     life  ✓ 50 条（褪黑素 / 女性别放弃学业事业）
+#     sport ✓ 50 条（MotoGP / 前F1车手怒斥维斯塔潘）
+#     city  ✓ 32 条（广东婴儿带完整胎膜出生）
+#
+# 小时榜/昨日/前日/周榜/男榜/女榜**拿不到**：cate=hour/day/week/male/female
+# 全部静默回退成主榜（返回 53 条、内容和 realtimehot 一模一样），说明那批榜
+# 是前端另一个接口在供数（`weibo.com/ajax/statuses/hot_band`，实测 403）。
+BOARDS = {"tech": "科技", "life": "生活", "sport": "体育", "city": "同城"}
+BOARD_URL = "https://s.weibo.com/top/summary?cate=%s"
+RE_ROW = re.compile(r'<td class="td-02">\s*<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>', re.S)
+RE_TAG = re.compile(r"<[^>]+>")
+
+
+def fetch_board(cate: str, limit: int = 50, sess=None, ts: float | None = None) -> list[dict]:
+    """拍一张分类榜。返回 [{rank, word, query, url, ts, board}]。
+
+    这一张走的是 **HTML** 页面（不是 JSON）：`s.weibo.com/top/summary` 是服务端
+    渲染的表格，每行 `<td class="td-02"><a href="/weibo?q=...">词</a></td>`。
+    置顶那条的 td-01 里没有排名数字，按「必须有排名」自然过滤掉。
+    """
+    import html as _html
+
+    if sess is None:
+        sess, _ = _session()
+    url = BOARD_URL % cate
+    r = sess.s.get(url, headers={"Referer": "https://s.weibo.com/",
+                                 "User-Agent": "Mozilla/5.0"}, timeout=20)
+    if r.status_code != 200 or not r.text:
+        return []
+    ts = ts or time.time()      # 同一张快照的所有榜必须共用一个 ts，否则「一次快照」
+                                # 会被拆成多个时刻（实测：最新 ts 只剩 city 29 条）
+    out = []
+    for i, m in enumerate(RE_ROW.finditer(r.text), start=1):
+        href = m.group(1) or ""
+        word = _html.unescape(RE_TAG.sub("", m.group(2) or "")).strip()
+        if not word or word in ("\u2022", "热搜"):
+            continue
+        qs = parse_qs(urlparse(href).query)
+        raw = (qs.get("q") or [word])[0]
+        out.append({"rank": i, "word": word,
+                    "query": raw.strip("#").strip() or word,
+                    "url": href, "ts": ts, "board": cate})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fetch_boards(cates=None, limit: int = 50, sess=None,
+                 ts: float | None = None) -> list[dict]:
+    """依次拍多个分类榜；某个榜失败不影响其它榜。"""
+    cates = cates or list(BOARDS)
+    if sess is None:
+        sess, _ = _session()
+    out = []
+    snap_ts = ts or time.time()
+    for c in cates:
+        try:
+            rows = fetch_board(c, limit=limit, sess=sess, ts=snap_ts)
+        except Exception as e:                           # noqa: BLE001
+            print("  分类榜 %s 失败：%s" % (c, type(e).__name__))
+            continue
+        if rows:
+            out.extend(rows)
+        time.sleep(2.0)          # 桌面端比 H5 敏感，慢慢来
+    return out

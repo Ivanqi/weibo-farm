@@ -244,6 +244,7 @@ class Session:
     def request(self, method: str, url: str, *, referer: str | None = None,
                 data: dict | str | None = None, params: dict | None = None,
                 extra_headers: dict | None = None, json_body: Any = None,
+                files: dict | None = None,
                 allow_retry: bool = True) -> requests.Response:
         self._pace()
         h = {}
@@ -254,7 +255,9 @@ class Session:
                       for k, v in extra_headers.items()})
 
         body: Any = data
-        if isinstance(data, dict) and not json_body:
+        if files is not None:
+            body = data or None          # multipart：data 原样交给 requests 拼表单
+        elif isinstance(data, dict) and not json_body:
             body = urlencode(data)
 
         attempt = 0
@@ -269,7 +272,8 @@ class Session:
                 self.request_count += 1
                 resp = self.s.request(
                     method, url, data=body, params=params, json=json_body,
-                    headers=h, timeout=self.cfg.get("http.timeout", 20),
+                    headers=h, files=files,
+                    timeout=self.cfg.get("http.timeout", 20),
                 )
                 if resp.status_code in (403, 418, 429) and attempt <= max_r:
                     RL.note_403()              # 该车道进入冷却，速率减半
