@@ -45,9 +45,36 @@ def load_posts(db, days: float, word: str | None) -> list[dict]:
     if word:
         q["word"] = word
     from src.mongo_store import parse_when
-    cur = db["hot_posts"].find(q, {"uid": 1, "name": 1, "word": 1, "ts": 1, "text": 1,
-                                   "mid": 1, "likes": 1, "comments": 1, "reposts": 1,
-                                   "followers": 1, "when": 1, "_id": 0})
+    coll = db["hot_posts"]
+    # 说法卡原来只读 hot_posts（热搜帖）。议题线（posts）里的帖一个也看不见，
+    # 于是「卫生巾带货水军」这种只存在于议题线的案子，说法卡永远说「没有满足条件的说法」。
+    # 这里给一个回退：热搜里找不到词，就按议题名去 posts 取，把 topic 当 word 用。
+    if word and coll.count_documents(q) == 0:
+        # topic_rel=False = 「标签对、内容不对」（留学生只有 63.6% 相关）。
+        # 不过滤的话，卫生巾的说法簇会聚出「路边撒尿的狗」这种完全跑题的第一名（2026-11-28 实测）。
+        q2 = {"when_ts": {"$gte": time.time() - days * 86400}, "topic": word,
+              "topic_rel": {"$ne": False}}
+        if db["posts"].count_documents(q2):
+            cur = db["posts"].find(
+                q2, {"uid": 1, "name": 1, "text": 1, "mid": 1, "likes": 1, "comments": 1,
+                     "reposts": 1, "followers": 1, "when": 1, "topic": 1, "_id": 0})
+            out0, seen0 = [], set()
+            for r in cur:
+                k = (str(r.get("uid")), str(r.get("text"))[:60])
+                if k in seen0:
+                    continue
+                seen0.add(k)
+                r["word"] = r.get("topic") or word
+                try:
+                    dt = parse_when(str(r.get("when") or ""))
+                    r["t_pub"] = dt.timestamp() if dt else 0.0
+                except Exception:                               # noqa: BLE001
+                    r["t_pub"] = 0.0
+                out0.append(r)
+            return out0
+    cur = coll.find(q, {"uid": 1, "name": 1, "word": 1, "ts": 1, "text": 1,
+                        "mid": 1, "likes": 1, "comments": 1, "reposts": 1,
+                        "followers": 1, "when": 1, "_id": 0})
     out, seen = [], set()
     for r in cur:
         k = (str(r.get("uid")), str(r.get("text"))[:60])
@@ -75,6 +102,33 @@ def build_card(db, claim: dict, args, gj) -> dict:
     # 说法首次出现 = 发布时间最早的**原帖**，不是最早被抓到的
     origin = min([p.get("t_pub") or p.get("ts") or 0 for p in posts]) or 0.0
 
+    # ── 共用锚点：案卷说「这一分钟谁在齐发」，本卡说「这句话被改成几个变体」，
+    #    两边必须看同一条原帖，否则读者无法对齐（用户 2026-11-27：看不出关联）。
+    #    有锚点时把锚点帖排到种子最前面，而不是另挑一个热度最高的。
+    _anc = None
+    try:
+        from src import anchor as AN
+        _day = time.strftime("%Y%m%d")
+        _anc = AN.find(db, getattr(args, "word", "") or "", _day)
+    except Exception as e:                               # noqa: BLE001
+        print("   锚点查询失败（不影响出卡）：%s" % str(e)[:60])
+    if _anc and _anc.get("mid"):
+        _am = str(_anc["mid"])
+        _hit = [p for p in posts if str(p.get("mid")) == _am]
+        if not _hit:
+            _p = _anc.get("post") or {}
+            if _p.get("mid"):
+                _hit = [{"mid": _p.get("mid"), "uid": _p.get("uid"),
+                         "name": _p.get("name"), "text": _p.get("text"),
+                         "when": _p.get("when"), "t_pub": _p.get("when") or _p.get("ts"),
+                         "ts": _p.get("ts"), "reposts": _p.get("reposts") or 0,
+                         "comments": _p.get("comments") or 0,
+                         "likes": _p.get("likes") or 0,
+                         "followers": _p.get("followers") or 0, "word": ""}]
+        if _hit:
+            posts = _hit + [p for p in posts if str(p.get("mid")) != _am]
+            print("   锚点：%s（%s）" % (_am, _anc.get("why") or ""))
+
     # ── 取种子帖：转发最多的 K 条（转发数缺失时按点赞）
     # 种子从**同一批词条**里挑，而不是只从同文簇里挑：
     # 一个说法在热搜上往往是「媒体发同文 → 明星/大V 转发带流量」，大节点和同文帖
@@ -98,12 +152,20 @@ def build_card(db, claim: dict, args, gj) -> dict:
         return 0 if (not cap or rp <= cap) else 1
 
     seeds = sorted(posts, key=lambda p: (_tier(p), -_n(p)))[:max(1, args.seeds)]
+    # 锚点必须第一个被尝试：它是案卷也在看的那条原帖。若它 0 转发（带货券帖常见），
+    # 后面的种子会补上，但卡上必须写清「时间线基于哪条原帖、锚点差在哪」。
+    _anc_mid = str((_anc or {}).get("mid") or "")
+    if _anc_mid:
+        _first = [p for p in seeds if str(p.get("mid")) == _anc_mid]
+        if _first:
+            seeds = _first + [p for p in seeds if str(p.get("mid")) != _anc_mid]
 
     seed_pub = {str(p.get("mid")): (p.get("t_pub") or p.get("ts") or 0.0) for p in seeds}
     _totals: list[dict] = []
     edges: list[dict] = []
     pages = 0
     complete = True
+    _ok_mids: list[str] = []
     for p in seeds:
         mid = str(p.get("mid") or "")
         if not mid:
@@ -116,6 +178,8 @@ def build_card(db, claim: dict, args, gj) -> dict:
         for e in ch["edges"]:
             e["seed_mid"] = mid
             e["delay_s"] = (e.get("at") or 0) - seed_pub.get(mid, 0)
+        if ch["edges"]:
+            _ok_mids.append(mid)
         edges += ch["edges"]
         print("  链 %s：%d 条边 / %d 页%s"
               % (mid, len(ch["edges"]), ch["pages"], "" if ch["complete"] else "（未到底）"))
@@ -140,6 +204,7 @@ def build_card(db, claim: dict, args, gj) -> dict:
     except Exception:                                        # noqa: BLE001
         orig_stats = {}
     out = {"claim": claim, "diff": st, "pages": pages, "complete": complete,
+           "anchor": _anc, "seeds_used": _ok_mids,
            "orig_stats": orig_stats,
            "total": max([len(uniq)] + [x.get("total") or 0 for x in _totals]),
            "blocked_at": min([x.get("blocked_at") or 0 for x in _totals] or [0]),
@@ -432,7 +497,8 @@ def main() -> int:
     ap.add_argument("--pages", type=int, default=10, help="每条链最多抓几页（20 条/页）")
     ap.add_argument("--min-uids", type=int, default=6, help="说法至少几个账号才算数")
     ap.add_argument("--demog", type=int, default=0, help="核几个转发者的主页（0=不核）")
-    ap.add_argument("--comments", type=int, default=0, help="抓几条帖的评论（0=不抓）")
+    ap.add_argument("--comments", type=int, default=1,
+                    help="抓几条帖的评论（默认 1；0=不抓，§5 互动者画像会是空的）")
     ap.add_argument("--non-media", type=float, default=1.0, help="只挑媒体名占比低于此值的说法")
     ap.add_argument("--seed-scope", choices=("word", "claim"), default="word",
                     help="转发链从哪批帖里挑种子：word=同词条全部帖（默认，能抓到大节点）")

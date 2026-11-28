@@ -178,6 +178,12 @@ case "$cmd" in
     ;;
   case|案卷)
     exec "$PY" -m scripts.case_card "$@" ;;
+  rel|相关性)
+    exec "$PY" -u -m scripts.backfill_rel "$@"
+    ;;
+  product|商品)   exec "$PY" -u -m scripts.product_scan "$@" ;;
+  scav|搜券词)   exec "$PY" -u -m scripts.scavenge_domains "$@" ;;
+  domain|领域扫描)   exec "$PY" -u -m scripts.domain_scan "$@" ;;
   ledger|每日账)
     exec "$PY" -m scripts.ledger "$@" ;;
   sched|调度)

@@ -30,7 +30,7 @@ EVID = ROOT / "article" / "evidence"
 CST = datetime.timezone(datetime.timedelta(hours=8))
 
 TEMPLATE_TITLE = {
-    "subject": "议题判定",
+    "subject": "议题台账",
     "buzz": "明星/词条营销",
     "chart": "榜单进场",
     "pool": "内容池分发",
@@ -113,7 +113,7 @@ def post_hash(db, mids: Iterable[str], extra: str = "") -> str:
 KIND_TITLE = {
     "boost": "热搜词条",
     "tagstuff": "模板化贴标",
-    "subject": "议题判定", "buzz": "热搜", "case": "案卷", "chart": "榜单进场",
+    "subject": "议题台账", "buzz": "热搜", "case": "案卷", "chart": "榜单进场",
     "pool": "内容池分发", "reuse": "旧素材复用", "comments": "评论区控评",
     "alias": "一人多号", "screenshot": "截图转述", "heat": "热度异常",
     "dup": "同稿核验", "reg": "批次注册", "claim": "说法扩散",
@@ -160,6 +160,15 @@ class Card:
     # ---- 组装 -------------------------------------------------------
     def header(self) -> str:
         title = KIND_TITLE.get(self.kind) or TEMPLATE_TITLE.get(self.kind, self.kind)
+        # 议题卡有两种形态（2026-11-28）：有锚点 = 一卡一案，没锚点 = 台账。
+        # 标题必须跟着内容走，否则读者看到的永远是「议题台账」，
+        # 而正文其实是案卷 —— 第一眼就不知道该按什么读。
+        if self.kind == "subject":
+            _b = self.body or ""
+            # `strip_head()` 会把开头那个 `# 案卷 · …` 整行去掉，
+            # 所以判形态要看正文里的固定段落，不能看首行。
+            title = ("议题案卷" if "## 1. 这一分钟发生了什么" in _b
+                     else "议题台账")
         lines = [
             f"# {title} · 证据卡",
             "",

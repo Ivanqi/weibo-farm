@@ -58,6 +58,8 @@ def main() -> int:
     ap.add_argument("--alarms", action="store_true", help="所有报警格")
     ap.add_argument("--days", type=int, default=3, help="在最近几个检测日里找（默认 3）")
     ap.add_argument("--no-write", action="store_true")
+    ap.add_argument("--prof", type=int, default=0,
+                    help="逐个核验批次号主页（性别/年龄/属地/注册日），0=只读缓存")
     args = ap.parse_args()
 
     c = MongoStore(default_uri(), default_db())
@@ -88,6 +90,23 @@ def main() -> int:
         if not d.get("ok"):
             print("跳过 %s / %s：%s" % (day, topic, d.get("why") or "无判定行"))
             continue
+        if args.prof > 0:
+            # 全量核验：缓存里命中多少算多少，剩下的一次性问完（1.2 秒/号）
+            try:
+                from src.config import load as _load
+                from scripts import hot_probe as HP
+                from src.evidence import people as PP
+                _uids = [str(x) for x in ((d.get("batch") or {}).get("batch_uids") or [])]
+                if not _uids:   # 批次判据可能只留了 seed 的转发者，退回锚点里的号
+                    _uids = [str(x) for x in ((d.get("anchor") or {}).get("uids") or [])]
+                if _uids:
+                    cli = HP._client(_load())
+                    gj = getattr(getattr(cli, "s", None), "get_json", None) or cli.get_json
+                    d["people"] = PP.verify(gj, _uids, cap=args.prof)
+                    print("  核验 %d / %d 个号"
+                          % (d["people"].get("n") or 0, d["people"].get("n_total") or 0))
+            except Exception as e:                          # noqa: BLE001
+                print("  ! 核验失败 %s: %s" % (type(e).__name__, e))
         text = E.render(d)
         print(text)
         print()

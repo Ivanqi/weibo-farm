@@ -64,6 +64,40 @@ def save_cache(c: dict) -> None:
         pass
 
 
+# 缓存只增不减会一直膨胀：每个号约 300~400 字节，5 万个号就是 15~20 MB，
+# 而 `load_cache()` 每次出卡都要把它整个读进内存（`cards_watch` 每 15 分钟一次）。
+# 所以给一个「就地裁剪」：超过 `KEEP_DAYS` 又没被任何卡引用的老条目直接丢。
+# 判据用的是条目自己的 `at`（写入/核验时间），不是文件 mtime —— R6 的同一道理。
+KEEP_DAYS = float(os.environ.get("DEMOG_KEEP_DAYS", "120"))
+MAX_ITEMS = int(os.environ.get("DEMOG_MAX_ITEMS", "60000"))
+
+
+def prune(c: dict, keep_days: float = KEEP_DAYS, max_items: int = MAX_ITEMS) -> int:
+    """裁掉过老的缓存条目，返回丢掉几条。
+
+    优先级：①按 `at` 超过 keep_days 的先丢；②还超 max_items，就按 `at` 从旧到新丢到线内。
+    领域画像条目（键前缀 `p:`）同样处理 —— 它也是随时间失效的东西（人会换兴趣）。
+    """
+    now = time.time()
+    cut = now - keep_days * 86400
+    drop = []
+    for k, v in c.items():
+        at = 0.0
+        if isinstance(v, dict):
+            at = float(v.get("at") or 0)
+        if at and at < cut:
+            drop.append(k)
+    for k in drop:
+        c.pop(k, None)
+    if len(c) > max_items:
+        keep = sorted(c.items(), key=lambda kv: float((kv[1] or {}).get("at") or 0)
+                      if isinstance(kv[1], dict) else 0.0, reverse=True)[:max_items]
+        c.clear()
+        c.update(dict(keep))
+        drop += ["<overflow>"]
+    return len(drop)
+
+
 def profile(get_json, uid: str, cache: dict | None = None) -> dict:
     """一个号的属性。带缓存（同一号一次会话只问一次）。"""
     uid = str(uid)

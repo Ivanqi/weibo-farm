@@ -161,6 +161,12 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "n_uids": "这些评论来自多少个不同账号",
         "n_dup": "控评组个数（同一句 + ≥3 个号 + 10 分钟内）",
         "dup_groups": "控评组明细：text / n_uids / n / span_min / likes_max / uids",
+        "dup_groups[].text": "同一句话的正文（判重复用）",
+        "dup_groups[].n": "这句话出现了几条",
+        "dup_groups[].n_uids": "发这句话的不同账号数（≥3 才算控评组）",
+        "dup_groups[].uids": "发这句话的账号列表",
+        "dup_groups[].span_min": "这几条评论的时间跨度（分钟，>10 分钟不判控评）",
+        "dup_groups[].likes_max": "这几条评论里的最高点赞",
         "zero_like_share": "零赞评论占比（前排没人点赞 = 不自然）",
         "fans_unknown": "粉丝数缺失的评论条数（缺失≠0 粉，R7）",
         "fans_median": "评论者粉丝中位（只算已知的）",
@@ -299,6 +305,13 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
                         "**并且要过点赞门槛 `ABSTRACT_MIN_LIKES`(100)** —— 见 `abstract_lex`。",
         "detail.min_likes": "抽象判据的点赞门槛（词表命中要达此赞数才算 hit）",
         "detail.n_lex_only": "词表命中但未过点赞门槛的帖数（记进 abstract_lex）",
+        "topic_rel": "**这条帖到底属不属于这个议题**（2026-11-28 新增）。"
+                     "`posts.topic` 是「用哪个词抓到的」，不是「讲什么」：转发链会把父帖正文一起"
+                     "带进来，实测 topic=留学生 的 1,758 条里正文含「留学/海归/出国」的只有 63.6%。"
+                     "判据见 `src/relevance.py`（正文含关键词 / 话题标签含关键词 / 转发原帖含关键词，"
+                     "任一成立即相关）。`posts_of()` 默认排除 `topic_rel=False`，老数据没这个字段时"
+                     "视为相关（`$ne: False`），不会因为一次改动把历史分母清零。",
+        "rel_why": "相关性的判定依据（给人看的一句话，例如「正文含「彩礼」」/「转发的原帖含「留学」」）。",
         "abstract_lex": "**候选池**：词表判定「像整活」，但点赞还没过 100（多半是刚发出来几十分钟的新帖）。"
                         "与 `abstract_hit` 互斥：lex=True 表示「现在还不能用，但值得等」。"
                         "涨赞之后下一轮检测会自动转正成 `abstract_hit`。"
@@ -720,6 +733,19 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "detail.ablate": "本轮是否跑了消融（关掉某个判据看结论变化）",
         "extra.*": "心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome）",
         "detail.formations[].*": "阵型元素字段（score/accounts/coverage/span_h/tag…），结构见 spam 段",
+        # 锚点：一条判定必须能指出「指的是哪一件事」（2026-11-27 加）。
+        "detail.anchor": "**这条判定指的是哪一件事**。空 {} = 没有共同锚点，卡里只能写单点证据。",
+        "detail.anchor.kind": "锚点种类：`seed`=这批号共同转发的原帖；`text`=同一个号反复发的那段话。",
+        "detail.anchor.seed": "kind=seed 时的原帖 mid。",
+        "detail.anchor.text": "kind=text 时被复读的那段正文（剥过 `//@`）。",
+        "detail.anchor.uid": "kind=text 时发这段的号。",
+        "detail.anchor.name": "kind=text 时该号昵称。",
+        "detail.anchor.n_posts": "kind=text 时该号在本窗口发了多少条。",
+        "detail.anchor.overlap": "kind=text 时相邻两条的 4-gram 相似度中位。",
+        "detail.anchor.n_uids": "kind=seed 时有多少个号转了这条。",
+        "detail.anchor.uids": "kind=seed 时转这条的号列表（卡片按它取证据帖）。",
+        "detail.anchor.bucket_at": "kind=seed 时那一分钟桶的起点（判「齐发」用）。",
+        "rejudged": "被 `scripts.rejudge` 重算覆盖的时刻（判据改口径后回填历史行用）。",
         "detail.scores[].*": "逐帖评分元素字段（prob/hit/kinds/lex…），结构见 abstract 段",
         "mid": "帖 mid。**跨帖结论行是 `__topic__议题名`**（如 `__topic__女司机`），不是真帖。",
         "module": "哪条判据写的这一行。同一集合里混着多条判据，按它过滤。",
@@ -756,6 +782,7 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
 # 单独写一份说明是因为字段名和证据线重叠（topic/style/risk 等在两边语义不同）。
 FIELD_DOC.update({
     ("monitor", "talk_queue"): {
+        "drop_at": "人工丢掉这条草稿的时刻（`article.sh drop`）。",
         "src_mid": "被二创的原帖 mid",
         "topic": "来源议题或热搜词",
         "text_orig": "原帖正文（卡片图里印的那段）",

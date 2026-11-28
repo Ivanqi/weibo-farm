@@ -48,6 +48,16 @@ NG = 4
 # 降到 2 之后必须同时要求文本高度相似（MIN_SELF_OVERLAP=0.55）：
 # 一个号在同一个议题下发两条**不同**的帖是正常参与，不是刷屏。
 MIN_POSTS_PER_UID = 2
+def _own(text: str) -> str:
+    """只取「他自己写的话」：剥 `//@` 引用链、去话题标签。工具函数来自 abstract 线。"""
+    try:
+        from .abstract import own_text
+        return (own_text(text) or "").strip()
+    except Exception:                                     # noqa: BLE001
+        return (text or "").strip()
+
+
+SELF_MIN_CHARS = 15          # 剥掉引用链后至少这么长，才算「他自己写了东西」
 MIN_SELF_OVERLAP = 0.55        # 自己重复自己，4-gram 重合到这个值
 MAX_UID_SAMPLE = 60            # 一条帖里最多查几个 uid（防空数据把内存吃掉）
 
@@ -108,14 +118,22 @@ def repeaters(posts: list[dict]) -> list[Repeater]:
     for uid, rows in by_uid.items():
         if len(rows) < MIN_POSTS_PER_UID:
             continue
-        gs = [_grams(p.get("text") or "") for p in rows[:MAX_UID_SAMPLE]]
+        # 只看「他自己写的话」：`src.abstract.own_text` 会剥掉 `//@` 引用链和纯转发。
+        # 不剥就会出现「6 条一模一样的『转发微博』→ 相似度 1.00 → 同号复读 0.833」
+        # 这种假证据（2026-11-27 宠物动保卡就是这么来的）。
+        # 剥完还剩不足 SELF_MIN_CHARS 字的帖直接不算：纯转发的人本来就没有可比的文本。
+        own = [_own(p.get("text") or "") for p in rows[:MAX_UID_SAMPLE]]
+        keep = [t for t in own if len(t) >= SELF_MIN_CHARS]
+        if len(keep) < max(2, len(own) // 2):
+            continue
+        gs = [_grams(t) for t in keep]
         sims = [_jaccard(a, b) for a, b in combinations(gs, 2)]
         out.append(Repeater(
             uid=uid,
             name=str(rows[0].get("name") or ""),
             n_posts=len(rows),
             overlap=round(_median(sims), 3),
-            sample=str(rows[0].get("text") or "")[:80],
+            sample=str(keep[0] if keep else "")[:80],
         ))
     out.sort(key=lambda r: -r.score)
     return out
@@ -433,6 +451,34 @@ def alarm_from_detail(d: dict) -> bool:
     return bool(b.get("vet_hit"))
 
 
+def _anchor_of(v) -> dict:
+    """这条判定指的是哪一件事。
+
+    两级锚点，优先「原帖」再「文本」：
+    - `kind="seed"`：这批号共同转发的那条原帖（有 mid 可点开核对）；
+    - `kind="text"`：没有共同原帖、但有一个号在反复发同一段（短剧/小说/带货推广号）——
+      这时锚点是**那段文本**，不是某条微博。
+    都没有就返回空 dict，卡片会显式写「没有共同锚点」。
+    """
+    bt = v.batch or {}
+    if bt.get("hit") and bt.get("top_seed"):
+        return {"kind": "seed",
+                "seed": bt.get("top_seed") or "",
+                "n_uids": int(bt.get("top_seed_n") or 0),
+                "uids": list(bt.get("top_seed_uids") or []),
+                "bucket_at": bt.get("bucket_at", 0)}
+    # 重复发同一段的号（按帖子数排序，取第一个够格的）
+    for r in (v.repeaters or []):
+        if r.overlap >= 0.70 and r.n_posts >= 6:
+            return {"kind": "text",
+                    "text": (r.sample or "").strip(),
+                    "uid": str(r.uid),
+                    "name": r.name,
+                    "n_posts": int(r.n_posts),
+                    "overlap": float(r.overlap)}
+    return {}
+
+
 @dataclass
 class Verdict:
     score: float = -1.0
@@ -549,6 +595,10 @@ class Verdict:
                 "names": f.accounts[:5],
             } for f in self.formations[:5]],
             "bots": dict(self.bots or {}),
+            # 锚点：一条判定必须能指出「指的是哪一件事」。
+            # 只有批次命中、且这批号确实共同转过某一条时才有值；
+            # 其它情况留空，卡片会显式写「没有共同锚点，以下证据只算单点」。
+            "anchor": _anchor_of(self),
             "batch": {
                 "hit": bool(self.batch.get("hit")),
                 "hit_by": self.batch.get("hit_by", ""),
@@ -733,6 +783,16 @@ def judge(posts: list[dict]) -> Verdict:
     if bs.get("hit") and v not in ("自动化搬运矩阵", "疑似批次投放"):
         v = "自动化账号搬运（背景）"
         best = max(best, 0.45)
+    # 「一个号反复发同一段」不是阵型。
+    # 2026-11-27 用户看大女主卡：结论写「疑似水军阵型」，点开只有一个号（盐言剧场）
+    # 发了 8 条同一段短剧文案 —— 这是**单账号推广号**，和「一批号被同时唤起」
+    # 是两种东西。凡是靠 repeaters 的分数顶上去、而阵型/共转簇/批次都没命中的，
+    # 一律改叫「同号复读（单账号）」。
+    if v in ("疑似水军阵型", "疑似协同投放"):
+        _fm = any(f.score >= 0.40 and f.unlabelled >= 3 for f in fms)
+        if rps and not _fm and not cl and not bt.get("hit"):
+            v = "同号复读（单账号）"
+            best = min(best, round(max(r.score for r in rps), 3))
     return Verdict(score=round(best, 3), verdict=v, formations=fms,
                    repeaters=rps, n_posts=len(rows), n_uids=len(uids),
                    coord=coord, batch=bt, bots=bs)
@@ -750,3 +810,35 @@ def note(posts: list[dict], min_score: float = 0.40) -> str:
     if r and r.score > 0:
         parts.append(r.headline())
     return " · ".join(parts)
+
+def tag_topic(v: "Verdict", topic: str, keywords: list[str]) -> "Verdict":
+    """锚点是不是这个议题的事？
+
+    2026-11-28 的事故：`留学生` 词条下，12 个连号号转的是环球时报的
+    「#中剧正在全球吸粉#」通稿 —— 同步是真的，但那件事跟留学生毫无关系。
+    判据按「话题 × 窗口」聚合，看不到这一层，于是把一个**别的议题**的阵型
+    记在了留学生头上。读卡的人只能问「这跟我有什么关系」。
+
+    这里只做一件事：锚点正文/作者里有没有本议题的关键词。
+    没有就把结论降级成「与本议题无关」，hit 置 False（**不报警**），
+    并在 detail 里留下 `anchor_offtopic`，让卡片直接写清楚。
+    """
+    d = v.detail() if hasattr(v, "detail") else {}
+    anc = (d or {}).get("anchor") or {}
+    if not anc:
+        return v
+    hay = str(anc.get("text") or "") + " " + str(anc.get("name") or "")
+    kws = [k for k in (keywords or []) if k]
+    if not hay.strip() or not kws:
+        return v
+    low = hay.lower()
+    if any(k.lower() in low for k in kws):
+        return v
+    v.verdict = "同批号转发与本议题无关"
+    v.hit = False
+    d["anchor_offtopic"] = True
+    d["verdict_before"] = d.get("verdict")
+    d["verdict"] = v.verdict
+    d["hit"] = False
+    v._detail_override = d
+    return v

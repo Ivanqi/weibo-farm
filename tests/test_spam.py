@@ -45,8 +45,11 @@ def test_cross_seed_accounts_counted():
     posts = []
     for seed in ("A", "B", "C"):
         for u in ("v", "w", "x", "y", "z"):
+            # 文本必须够长：`repeaters()` 现在只看「他自己写的话」
+            # （剥 `//@` 后 >= SELF_MIN_CHARS 字），纯转发（「转发微博」）不算复读 ——
+            # 2026-11-27 宠物动保那张卡就是被 6 条「转发微博」判成同号复读的。
             posts.append({"uid": u, "name": u.upper(), "seed": seed,
-                          "followers": 5, "text": "同一条转发"})
+                          "followers": 5, "text": "同一条转发文案，长度够得上是自己写的"})
             # 每条原帖再配几个只转一次的普通号，避免簇判定被单帖扇出干扰
             posts.append({"uid": "n%s%s" % (seed, u), "seed": seed,
                           "followers": 800, "text": "路过"})

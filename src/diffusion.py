@@ -94,7 +94,14 @@ def fetch_chain(get_json, mid: str, max_pages: int = MAX_PAGES,
 
     top = min(last, PAGE_CAP)
     reachable = 1
-    if top > 1:
+    if 1 < top <= 8:
+        # 小帖（≤8 页）用指数步进会一步跨过全部页（cur=8 > top 时循环不执行），
+        # `reachable` 停在 1、plan 只有 [1] —— 52 条转发只取到 8 条，对账永远重合 0。
+        for n in range(2, top + 1):
+            if not get(n):
+                break
+            reachable = n
+    elif top > 8:
         cur = 8
         while cur <= top:
             if not get(cur):

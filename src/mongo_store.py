@@ -34,6 +34,8 @@ import time
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
+from . import relevance as _rel
+
 # 连接串和库名**不写死在这里**。
 #
 # 写死的代价是换台机器、换个端口、或者上云（Atlas 的串是一长串带账号密码的）
@@ -373,7 +375,7 @@ class MongoStore:
 
     # ------------------------------------------------------------- 帖子
 
-    def add_posts(self, rows: list[dict], topic: str = "") -> int:
+    def add_posts(self, rows: list[dict], topic: str = "", keywords=None) -> int:
         """批量入库，返回**新增**条数。
 
         已存在的 mid 走 `$setOnInsert` —— 正文不动，跟 `INSERT OR IGNORE` 一致。
@@ -431,6 +433,21 @@ class MongoStore:
             for k in ("pics", "img_kind", "ocr_text"):
                 if r.get(k):
                     doc[k] = r[k]
+            # 这条帖到底属不属于这个议题（2026-11-28 治根）。
+            # 实测 topic=留学生 的 1,728 条里，正文出现「留学/海归/出国」的只有 707 条（41%）
+            # —— 转发链会把父帖正文一起带进来，`topic` 于是变成「用哪个词抓到的」，
+            # 不是「讲什么」。所有议题级比例的分母都被这批帖污染。
+            # 判定逻辑放 `src/relevance.py`（一处实现），这里只写入结果：
+            #   topic_rel=True/False + rel_why（给人看的一句话理由）
+            # 不删数据：跑题帖照样留着，`posts_of()` 默认不把它们算进分母，
+            # 需要看「被判跑题的都是什么」时用 `include_offtopic=True`。
+            if keywords:
+                try:
+                    _ok, _why = _rel.score(doc["text"], keywords)
+                    doc["topic_rel"] = bool(_ok)
+                    doc["rel_why"] = _why
+                except Exception:                       # noqa: BLE001
+                    pass
             _times(doc)
             # 互动数要**持续更新**，不能走 $setOnInsert。
             #
@@ -463,8 +480,13 @@ class MongoStore:
                 continue
         return added
 
-    def posts_of(self, topic: str, limit: int = 2000, since: float = 0.0) -> list[dict]:
+    def posts_of(self, topic: str, limit: int = 2000, since: float = 0.0,
+                 include_offtopic: bool = False) -> list[dict]:
         q: dict = {"topic": topic}
+        # 老数据没有 `topic_rel` 字段 → 用 `$ne: False` 而不是 `True`，
+        # 这样「没判过」的帖仍然照常参与，不会因为一次改动把历史分母清零。
+        if not include_offtopic:
+            q["topic_rel"] = {"$ne": False}
         if since:
             q["fetched_at"] = {"$gte": float(since)}
         cur = self.posts.find(q, {"_id": 0}).sort("fetched_at", -1).limit(limit)
@@ -1034,6 +1056,14 @@ class MongoStore:
                 # 存 HTML 原文的话，屏幕上是一堆 `<a href=...containerid...>`。
                 if not doc.get("text"):
                     doc["text"] = plain_text(p.get("text"))
+            # 这条帖到底属不属于这个议题（2026-11-28 治根）。
+            # 实测 topic=留学生 的 1,728 条里，正文出现「留学/海归/出国」的只有 707 条（41%）
+            # —— 转发链会把父帖正文一起带进来，`topic` 于是变成「用哪个词抓到的」，
+            # 不是「讲什么」。所有议题级比例的分母都被这批帖污染。
+            # 判定逻辑放 `src/relevance.py`（一处实现），这里只写入结果：
+            #   topic_rel=True/False + rel_why（给人看的一句话理由）
+            # 不删数据：跑题帖照样留着，`posts_of()` 默认不把它们算进分母，
+            # 需要看「被判跑题的都是什么」时用 `include_offtopic=True`。
             _times(doc)
             # module 必须写进去。同一个 `whistle.20261114` 里躺着四条判据的记录，
             # 没有这个字段就分不清哪条是议题结论、哪条是逐帖预设。

@@ -42,6 +42,7 @@ from src.evidence import reach as RE
 from src.evidence.card import dbref  # 统一 MongoStore / Database
 from src.evidence import actors as AC
 from src.evidence import baseline as BL
+from src import events as EV
 
 CST = datetime.timezone(datetime.timedelta(hours=8))
 WINDOW_MIN = 5          # 与 shill_signal 的滑动窗一致，写进卡片供读者复核
@@ -182,6 +183,17 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     buckets = d["buckets"]
     gram = _name_shared([g["name"] for g in group])
     hist = _hist(d["kw"])
+
+    # §2 的簇要包含**锚点周边**的帖（库里同议题 + 同一条原帖），否则「五个带货号
+    # 同发同一段」这种最该出现的簇永远不在样本里（2026-11-28 实测：31 条聚成 31 簇）。
+    _evp = list(d.get("posts") or [])
+    _seen_mid = {str(p.get("mid") or "") for p in _evp}
+    for _p in (d.get("anchor_posts") or []):
+        _m = str(_p.get("mid") or "")
+        if _m and _m not in _seen_mid:
+            _seen_mid.add(_m)
+            _evp.append(_p)
+
     return {
         "kw": d["kw"], "at": d["at"], "n": d["n"], "name_gram": gram, "hist": hist,
         "buckets": buckets,
@@ -192,8 +204,18 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "gap_small_bigv_h": round((d["t_bigv"] - d["t_small"]) / 3600, 1)
         if d["t_small"] and d["t_bigv"] else None,
         "shill": sh, "group": group, "span_min": round(span, 1),
+        # 这两个是样本口径：没有它们，「首发时差 19860 小时」这种坏数字无法被读者识别
+        "span_h": d.get("span_h") or 0.0, "dropped_old": d.get("dropped_old") or 0,
+        "link_case": d.get("link_case") or {},
         "dup_groups": d["dup_groups"], "tags": d["tags"],
         "first": posts[:20],
+        # 词条是个「话题桶」，里面混着广告/新闻/牢骚。首发时序只能对**同一件事**谈，
+        # 所以先把桶拆成说法簇（复用 src.claims 的 4-gram + 并查集），
+        # 卡片只对最大那一簇排时间线，其余簇单列（2026-11-28 用户提问：
+        # 「卢诗翰只是提一句卫生巾也算带货？」「牛油果大王oo 发句牢骚为何进首发时序？」）。
+        "events": EV.cluster(_evp),
+        "ev_sum": dict(EV.summary(EV.cluster(_evp)),
+                       n_anchor=len(d.get("anchor_posts") or [])),
         # ── 下面三块是「为什么这张卡不平淡」的部分（2026-11-24 加）：
         # 在推什么（主体与利益方）、跟同期词条比算不算异常、转发者是谁。
         "actors": AC.actors(posts, d["kw"]),
@@ -270,11 +292,22 @@ def render(c: dict, contrast: str = "") -> str:
                                           "、".join(_n(g["likes"]) for g in group[:6])))
     A("- 账号结构：粉丝 <500 的号占 **%.0f%%**，≥5 万的号占 **%.0f%%**，零赞占 **%.0f%%**"
       % (c["small_share"] * 100, c["bigv_share"] * 100, c["zero_share"] * 100))
-    if c["gap_small_bigv_h"] is not None:
-        A("- 首发时差：最小号比第一个大V（≥1 万粉）**早 %.1f 小时**" % c["gap_small_bigv_h"]
-          if c["gap_small_bigv_h"] >= 0 else
-          "- 首发时差：第一个大V 比最小号早 %.1f 小时（自然扩散形态）" % -c["gap_small_bigv_h"])
+    # 首发时差只在「样本确实很短」时才配叫首发。
+    # 2026-11-28 事故：搜索混进 2024 年的老爆款，这一行印出「早 19860.2 小时」= 825 天。
+    _gap = c.get("gap_small_bigv_h")
+    _span = (c.get("span_h") or 0.0)
+    if _gap is None:
+        A("- 首发时差：样本里没有「小号」或没有「大V（≥1 万粉）」，这一项不适用")
+    elif _span > 24 * 7 or abs(_gap) > 24 * 7:
+        A("- 首发时差：**不可用** —— 样本跨了 %.0f 天（最早与最晚两条帖的时间差），"
+          "这种跨度下「谁先发」没有意义。已按近 7 天过滤，仍剩这些老帖说明搜索把它们当同词条返回。" % (_span / 24.0))
+    else:
+        A("- 首发时差：最小号比第一个大V（≥1 万粉）**早 %.1f 小时**" % _gap
+          if _gap >= 0 else
+          "- 首发时差：第一个大V 比最小号早 %.1f 小时（自然扩散形态）" % -_gap)
     A("- 已知自动化账号（主页核验过）在这个词条里出现 **%d** 次" % c["n_bot"])
+    A("- 样本口径：近 7 天 %d 条（搜索返回的更早帖已剔除 %d 条），时间跨度 %.1f 小时"
+      % (c["n"], c.get("dropped_old") or 0, (c.get("span_h") or 0.0)))
     if gram:
         A("- **性质判定**：这 %d 个号的昵称里都有「%s」，配合同一套控评文案 → 更像"
           "**粉丝团/打投组**，不是商业投放。它证明「有人在组织发帖」，不证明「有人付钱买榜」。"
@@ -309,6 +342,51 @@ def render(c: dict, contrast: str = "") -> str:
       "大V 少量跟进；营销的形态是「小号先铺满、大V 稍后补位」。" % (
           c["small_share"] * 100, c["bigv_share"] * 100))
     A("")
+
+    # ── 0.7 与同词条案卷互引：这是「词条卡」和「案卷卡」唯一能对上的地方
+    _lc = c.get("link_case") or {}
+    if _lc.get("path"):
+        A("## 0.7 同一件事的案卷（这张卡讲「词条」，那张讲「一分钟」）")
+        A("")
+        A("- 案卷：`%s`" % _lc["path"])
+        if _lc.get("mid"):
+            A("- 案卷锚点：https://m.weibo.cn/detail/%s" % _lc["mid"])
+        if _lc.get("why"):
+            A("- 两张卡怎么合用：%s" % _lc["why"])
+        A("")
+        _rc = _lc.get("recon") or {}
+        if _rc.get("n_edges") is not None:
+            A("### 对账（两边看的是同一条原帖）")
+            A("")
+            A("| 口径 | 数值 |")
+            A("|---|---|")
+            A("| 案卷记的这批号 | %d 个（`bucket_at` 那一分钟） |" % (_rc.get("case_n") or 0))
+            A("| 本卡在锚点上抓到的转发 | %d 边 / %d 个号（接口共 %s 条，翻了 %s 页%s） |" % (
+                _rc.get("n_edges") or 0, _rc.get("n_uids") or 0, _n(_rc.get("total")),
+                _n(_rc.get("pages")), "" if _rc.get("complete") else "，未取全"))
+            A("| 两边重合的号 | **%d 个** |" % (_rc.get("overlap") or 0))
+            A("| 链上最挤的一分钟 | **%d 个号** |" % (_rc.get("minute_peak") or 0))
+            A("| 最早 12 条转发的跨度 | %s 分钟 |" % _n(_rc.get("first_span_min")))
+            A("| 链上转发者粉丝中位 / <500 粉占 | %s / %.0f%% |" % (
+                _n(_rc.get("fans_median")), 100 * (_rc.get("small_share") or 0)))
+            A("")
+            if not (_rc.get("n_edges") or 0):
+                A("> 案卷锚点这条帖**没有转发**（0 条）—— 那批号不是「转同一条」，"
+                  "而是**各自发帖**（同分钟、同段文案）。所以「转发链对账」在这类案子上不适用："
+                  "要看它们的相似性，去案卷的 §1 同文簇，不看这一栏。")
+                A("")
+            elif (_rc.get("overlap") or 0) == 0:
+                A("> **重合 0 个** —— 说明本卡这次抓到的转发链和案卷记的那批号不是同一拨人。"
+                  "常见原因：案卷是 7 天窗口里某一分钟，本卡抓的是**当前**的转发（越晚越多），"
+                  "而接口只给最近的 N 条。这一栏要当成「同一件事的两端」，不是「同一批人」。")
+            else:
+                A("> 两边有 %d 个号重合 → 这是同一批人，可以拿本卡的粉丝结构去解释案卷那批号。"
+                  % (_rc.get("overlap") or 0))
+            A("")
+        A("> 本卡样本是**这次现抓的 %d 条**（搜索返回），案卷样本是**库里该议题 7 天内的帖**——"
+          "两份样本不一样，别指望数字对得上。案卷回答「这一分钟是谁在齐发」，"
+          "本卡回答「这个词条整体是谁在发」；唯一共用的东西是那个锚点原帖。" % c["n"])
+        A("")
 
     # ── 1.5 在推什么（主体与利益方）
     A("## 1.5 在推什么（主体与利益方）")
@@ -357,23 +435,63 @@ def render(c: dict, contrast: str = "") -> str:
         A("- 这个数是**账号行为**，与词条长什么样无关；它说明「量怎么来的」，"
           "不说明「谁付的钱」（代运营模板、编辑器默认尾巴都能造成同样形态）。")
         A("")
-    A("## 2. 首发时序（前 20 条，按发布时间）")
-    A("")
-    A("| 发布 | 账号 | 粉丝 | 赞 | 通道 | 正文/标签 |")
-    A("|---|---|---|---|---|---|")
-    for p in c["first"]:
-        tags = " ".join("#%s#" % t for t in (p.get("tags") or [])[:3])
-        body = (p["text"] or "").replace("|", "/").replace("\n", " ")[:34]
-        A("| %s | [%s](%s) | %s | %s | %s | %s %s |" % (
-            _t(p["when"]), p["name"] or p["uid"], _link(p["mid"]),
-            _n(p["followers"]), _n(p["likes"]), p["sort"], body, tags))
-    A("")
+    # ── 2. 首发时序：只对**同一件事**谈
+    ev = c.get("events") or []
+    es = c.get("ev_sum") or {}
+    if ev:
+        top = ev[0]
+        A("## 2. 首发时序（同一件事的时间线）")
+        A("")
+        A("这个词条下 **%d 条**帖聚成 **%d 簇说法**；下表只放最大那一簇"
+          "（**%d 条 / %d 个号 · 类型：%s**）——只有同一件事才谈得上「谁先发」。" % (
+              es.get("n_posts") or c.get("n") or 0, es.get("n_clusters") or len(ev),
+              top["n"], top["n_uids"], top["kind"]))
+        A("")
+        A("| 发布 | 账号 | 粉丝 | 赞 | 正文 |")
+        A("|---|---|---|---|---|")
+        for p in sorted(top["rows"], key=lambda x: float(x.get("when") or 0))[:20]:
+            body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:46]
+            A("| %s | [%s](%s) | %s | %s | %s |" % (
+                _t(p.get("when")), p.get("name") or p.get("uid"), _link(p.get("mid")),
+                _n(p.get("followers")), _n(p.get("likes")), body))
+        A("")
+        rest = ev[1:]
+        if rest:
+            A("### 同词条下的其他说法（**不参与**上面那条时间线）")
+            A("")
+            A("| 类型 | 条数 | 号 | 代表正文 |")
+            A("|---|---|---|---|")
+            for g in rest[:8]:
+                A("| %s | %d | %d | %s |" % (
+                    g["kind"], g["n"], g["n_uids"],
+                    (g["rep"] or "").replace("|", "/").replace("\n", " ")[:52]))
+            A("")
+            A("> 这一层是这次新加的：热搜词条是个**话题桶**，桶里同时有带货券帖、新闻通稿、"
+              "某人的牢骚、炫富段子。把整桶按时间排一遍叫「首发时序」是错的——"
+              "「卢诗翰提一句卫生巾」和「五个号同发同一段京东促销」不是一件事，"
+              "放进同一条时间线只会让人以为它们有关。现在只对最大簇排时间线，"
+              "其余簇单列并按类型分档（广告 / 新闻 / 抽象 / 个人）。")
+            A("")
+    else:
+        A("## 2. 首发时序（前 20 条，按发布时间）")
+        A("")
+        A("| 发布 | 账号 | 粉丝 | 赞 | 通道 | 正文/标签 |")
+        A("|---|---|---|---|---|---|")
+        for p in c["first"]:
+            tags = " ".join("#%s#" % t for t in (p.get("tags") or [])[:3])
+            body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:34]
+            A("| %s | [%s](%s) | %s | %s | %s | %s %s |" % (
+                _t(p["when"]), p["name"] or p["uid"], _link(p["mid"]),
+                _n(p["followers"]), _n(p["likes"]), p["sort"], body, tags))
+        A("")
 
     # ── 2.5 扩散分层 + 2.6 转发者画像（谁先来、谁真的被触达）
     sp = c.get("spread") or {}
     if sp.get("layers"):
         A("## 2.5 扩散分层（谁先来、谁后到）")
         A("")
+        if sp.get("_origin_kind"):
+            A("- 分层参照点：**%s**" % sp["_origin_kind"])
         A("抽样帖：%s" % "、".join(
             "%s（原帖转发 %s，抓到 %s）" % (u.get("name"), u.get("reposts"), u.get("picked"))
             for u in sp.get("used") or []))
@@ -401,6 +519,22 @@ def render(c: dict, contrast: str = "") -> str:
                 100 * g.get("m", 0) / a["n_gender_known"], a["n_gender_known"]))
         A("- 粉丝：中位 **%s** · <500 粉占 %.0f%% · ≥5 万粉占 %.0f%%" % (
             _n(a.get("fans_median")), a["small"] * 100, a["bigv"] * 100))
+        A("")
+        # 领域画像（他平时发什么）：只读缓存，出卡时不发请求。
+        # 点赞列表接口不公开（`attitudes/attitudesList` → ok=0），所以只能给「发博领域」。
+        try:
+            from src.evidence import domains as DMS
+            _c = DMS.load()
+            _uids = [str(x.get("uid")) for x in (sp.get("items") or []) if x.get("uid")]
+            _dl = DMS.lines(DMS.combine(_c, _uids, cap=60), label="转发者")
+            if _dl:
+                A("")
+                A("| 维度 | 分布 |")
+                A("|---|---|")
+                for _line_body in _dl:
+                    A(_line_body)
+        except Exception:                                    # noqa: BLE001
+            pass
         A("")
         A("这才是「受众」而不是「卖方」：§2 那些是发帖的人（营销方/媒体），这里是转发的人。"
           "年龄拿不到（他人主页不显示）、地域要逐号查主页、设备字段在搜索接口里混着认证头衔，"

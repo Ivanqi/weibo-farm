@@ -68,8 +68,11 @@ LOCK_STALE_S = 5.0
 # 一轮 8 个请求 / 2 分钟，等于 0.067 qps 的需求），monitor / hot / act / other 不动。
 # 采集侧配比 hot 0.26 : monitor 0.17 仍是 60 : 40。
 WEIGHTS = {
-    "monitor": float(os.environ.get("WF_W_MONITOR", "0.17")),
-    "cascade": float(os.environ.get("WF_W_CASCADE", "0.11")),
+    "monitor": float(os.environ.get("WF_W_MONITOR", "0.23")),
+    # cascade 只做「采样」不做「预测」（Hawkes 三次实证都输给线性外推：
+    # MAE 1.542 vs 0.720、Spearman 0.608 vs 0.709、n 在 0.69~1.00 漂），
+    # 权重 0.11 → 0.05，省下的 0.06 给 monitor —— 缺的是采集覆盖，不是模型。
+    "cascade": float(os.environ.get("WF_W_CASCADE", "0.05")),
     "hot": float(os.environ.get("WF_W_HOT", "0.26")),
     # card 是「证据卡补料」专用车道：转发链 + 评论 + 主页属性 + 注册日，
     # 一次出卡 40~80 个请求。放在 other 车道（0.035/s）时每个请求等 28 秒，

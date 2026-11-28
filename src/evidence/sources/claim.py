@@ -172,10 +172,11 @@ def _sample_section(A, c):
              % (_t(smp.get("at")), ((smp.get("at") or 0) - origin) / 3600.0 if origin else 0))
     fspan = smp.get("first_span_s")
     if fspan:
+        _mins = fspan / 60.0
         A.append("- **首发区间**：最早那条边来自第 %s 页，该页时间跨度 **%.0f 分钟** → "
-                 "真实首发只可能落在「%s 前后 %s 分钟」内，精确到页不精确到条。"
-                 % (_n(smp.get("first_page")), "%.0f" % (fspan / 60.0),
-                    _t((c.get("diff") or {}).get("t_first"))))
+                 "真实首发只可能落在「%s 前后 %.0f 分钟」内，精确到页不精确到条。"
+                 % (_n(smp.get("first_page")), _mins,
+                    _t((c.get("diff") or {}).get("t_first")), _mins))
     A.append("")
 
 
@@ -197,7 +198,8 @@ def _joint_section(A, c):
             ("默认/无头像", "noavatar", "noavatar_vs")]
     ba = jt.get("base") or {}
     for label, k1, k2 in rows:
-        b = ("%s（n=%d）" % (SX.fmt_ci(ba.get(k1) or {}), ba.get("n")))
+        # 基线里的 n 可能是 None（没采到基线），%d 会直接抛 TypeError。
+        b = ("%s（n=%s）" % (SX.fmt_ci(ba.get(k1) or {}), _n(ba.get("n"))))
         vs = ba.get(k2)
         diff = ("z=%.1f，p=%s" % (vs["z"], ("%.3f" % vs["p"]) if vs["p"] >= 0.001 else "<0.001")
                 if vs else "—")
@@ -366,6 +368,15 @@ def render(c: dict, contrast: str = "") -> str:
 
     add("## 2. 首发时序（最早 10 条转发）")
     add("")
+    _anc = c.get("anchor") or {}
+    _su = [str(x) for x in (c.get("seeds_used") or [])]
+    if _anc.get("mid"):
+        if _su and str(_anc["mid"]) in _su:
+            add("- 时间线基于**案卷同一条原帖** %s（两边看的是同一件事）。" % _anc["mid"])
+        elif _su:
+            add("- ⚠ 时间线基于原帖 **%s**，不是案卷锚点 %s —— 锚点那条没有可抓的转发"
+                "（常见于带货券帖：各自发帖、不转同一条）。" % (_su[0], _anc["mid"]))
+        add("")
     add("| # | 时间 | 账号 | 粉丝 | 距原帖 |")
     add("|---|---|---|---|---|")
     origin = c.get("origin") or 0
@@ -427,6 +438,16 @@ def render(c: dict, contrast: str = "") -> str:
         if dm.get("comment_lines"):
             for ln in dm["comment_lines"]:
                 add("- %s" % ln.lstrip("- "))
+        # 领域画像（评论区这些人平时发什么）：只读缓存，不发请求。
+        # 点赞列表拿不到（接口不公开），所以是「发博领域」不是「关注领域」。
+        try:
+            from src.evidence import domains as DMS
+            _dl = DMS.lines(DMS.combine(DMS.load(), [c.get("uid") for c in _cm], cap=60),
+                            label="评论者")
+            for _b in _dl:
+                add(_b)
+        except Exception:                                    # noqa: BLE001
+            pass
     else:
         add("- 没抓到评论（样本 0）—— 这一节空着，不要当成「没人评论」。")
     add("")

@@ -52,9 +52,9 @@ def check_one(cfg, st) -> dict:
     s = Session(cfg, {"uid": st.uid, "cookies": st.cookies,
                       "fingerprint": st.fingerprint})
     try:
-        d = s.get_json("https://m.weibo.cn/api/config") or {}
-        ok = bool((d.get("data") or {}).get("login"))
-        err = ""
+        from src.client import WeiboClient
+        ok = WeiboClient(s).logged_in()      # True / False / None（问不出来）
+        err = "" if ok is not None else "login 字段缺失且取不到自己的资料"
     except Exception as e:                                # noqa: BLE001
         ok, err = False, f"{type(e).__name__}: {e}"[:80]
     return {"uid": st.uid, "nickname": st.nickname, "ok": ok, "err": err,

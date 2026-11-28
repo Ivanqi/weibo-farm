@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time as _time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +16,7 @@ os.environ.setdefault("WF_LANE", "card")   # 证据卡补料：单独车道（�
 
 from src.evidence import Card                       # noqa: E402
 from src.evidence.sources import buzz                # noqa: E402
-from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
+from src.mongo_store import MongoStore, as_db, default_db, default_uri  # noqa: E402
 from scripts import hot_probe as HP                  # noqa: E402
 from src.evidence import audience as AU              # noqa: E402
 from src.evidence import demand as DM                # noqa: E402
@@ -28,6 +29,257 @@ def _cfg():
     return load()
 
 
+def _anchor_of(db, word: str, day: str) -> dict:
+    """今天这个议题的案卷锚点（spam 判定里存的那条 seed）。
+
+    为什么要它：buzz 卡原来是自己现抓搜索的一份样本，和案卷那份（库里议题帖）
+    没有共同主键，两张卡摆在一起读者找不到任何能对齐的号/时间（2026-11-28 用户提问）。
+    这里只取一个 mid + 那批号，让两张卡能对账，不复制案卷的结论。
+    """
+    # 先问统一锚点（与案卷、说法卡同一个 mid），它自己在三个候选里投票；
+    # 这一步之前是先看当天判定行、再回答案卷 —— 结果是三张卡各拿一条原帖。
+    try:
+        from src import anchor as AN
+        _a = AN.find(db, word, day)
+        if _a and _a.get("mid"):
+            _p = _a.get("post") or {}
+            return {"mid": str(_a["mid"]), "kind": _a.get("kind") or "seed",
+                    "uids": [str(u) for u in (_a.get("uids") or [])],
+                    "why": _a.get("why") or "", "bucket_at": _p.get("when") or 0,
+                    "text": _p.get("text") or "", "name": _p.get("name") or ""}
+    except Exception as e:                                   # noqa: BLE001
+        print("   统一锚点失败（回退旧的判定行锚点）：%s" % str(e)[:60])
+    try:
+        row = db["spam.%s" % day].find_one({"topic": word, "module": "spam"},
+                                           {"detail.anchor": 1, "detail.batch": 1})
+    except Exception:                                        # noqa: BLE001
+        return {}
+    det = (row or {}).get("detail") or {}
+    anc = det.get("anchor") or {}
+    mid = str(anc.get("seed") or "")
+    if not mid:
+        # 当天没有 spam 判定行（这个词条没进 spam 线）时，直接问案卷：
+        # 案卷的锚点就是「同一件事」的定义，buzz 跟着它走才不会各说各的。
+        try:
+            from src.evidence.sources import case as CS
+            ev = CS.pick(as_db(db), word, days=7, min_uids=3)
+            mid = str(ev.get("anchor_mid") or "")
+            if mid:
+                # case.pick 返回的是 burst（那一分钟的 rows）+ clusters（骨架簇），
+                # 没有现成的 anchor_uids 字段，号要从 burst.rows 里取。
+                _b = ev.get("burst") or {}
+                _rows = _b.get("rows") or []
+                _uids = [str(r.get("uid")) for r in _rows if r.get("uid")]
+                # 案卷锚点那一条可能没有转发（带货帖就是各自发帖），
+                # 所以把那一分钟所有帖的 mid 都当候选，逐个试直到抓到边。
+                _mids = []
+                for _r in _rows:
+                    _ln2 = str(_r.get("link") or "")
+                    if "/detail/" in _ln2:
+                        _mids.append(_ln2.rsplit("/detail/", 1)[-1].split("?")[0])
+                # 外加「转发型」的 seed：posts 里同一议题带 seed 的行，
+                # seed 就是那批号共同转的原帖，一定有转发可抓（案卷 §1 同文簇也是靠它）。
+                _seed_mids = []
+                try:
+                    for _r3 in db["posts"].find(
+                            {"topic": word, "topic_rel": {"$ne": False},
+                             "seed": {"$ne": ""}}, {"seed": 1}).limit(40):
+                        _sd = str(_r3.get("seed") or "")
+                        if _sd:
+                            _seed_mids.append(_sd)
+                except Exception:                            # noqa: BLE001
+                    pass
+                return {"mid": mid, "kind": "case", "bucket_at": _b.get("t"),
+                        "n_uids": len(_uids), "uids": _uids, "batch_uids": [],
+                        "mids": list(dict.fromkeys([mid] + _mids + _seed_mids))}
+        except Exception:                                    # noqa: BLE001
+            pass
+    if not mid:
+        # 再说一遍「这批号是转发型」的情况：posts 里带 seed 的行，seed 就是它们共同转的原帖。
+        # 这一条最可靠（案卷的 §1 就是靠它），而且这类 seed 一定是有转发的。
+        try:
+            _r2 = db["posts"].find_one(
+                {"topic": word, "topic_rel": {"$ne": False}, "seed": {"$ne": ""}},
+                {"seed": 1}, sort=[("when_ts", -1)])
+            _sd = str((_r2 or {}).get("seed") or "")
+            if _sd:
+                return {"mid": _sd, "kind": "seed", "bucket_at": None, "n_uids": 0,
+                        "uids": [], "batch_uids": [], "mids": [_sd]}
+        except Exception:                                    # noqa: BLE001
+            pass
+    if not mid:
+        return {}
+    return {"mid": mid, "kind": anc.get("kind"), "bucket_at": anc.get("bucket_at"),
+            "n_uids": anc.get("n_uids"), "uids": [str(x) for x in (anc.get("uids") or [])],
+            "batch_uids": [str(x) for x in ((det.get("batch") or {}).get("batch_uids") or [])]}
+
+
+SMALL_TOTAL = 200          # 转发总数 ≤ 这个数就把整条链翻完（对账要能看到最早那批号）
+MAX_PAGES_DEEP = 25
+
+
+
+def _anchor_posts(db, word: str, mid: str, days: int = 14, limit: int = 300) -> list[dict]:
+    """锚点周边样本：锚点帖本身 + 本议题里转发它的行（库里已有，零请求）。
+
+    为什么需要：buzz 原来的样本是**现抓搜索**的 30 来条，和案卷（库里该议题的帖）
+    没有交集 —— 于是「五个带货号同发同一段」这种最该出现的簇永远不在 buzz 的样本里
+    （2026-11-28 用户实测：卫生巾 31 条聚成 31 簇，全是个人号）。这里把锚点那一簇补进去，
+    §2 才可能聚出「同一件事」。不替换原样本，只追加并去重（各段口径仍写着样本量）。
+    """
+    cut = _time.time() - days * 86400
+    out, seen = [], set()
+    for coll, key in (("posts", "topic"), ("hot_posts", "word")):
+        q = {key: word, "$or": [{"mid": str(mid)}, {"seed": str(mid)}]}
+        try:
+            rows = list(db[coll].find(q).limit(limit))
+        except Exception:                                    # noqa: BLE001
+            rows = []
+        for r in rows:
+            if r.get("topic_rel") is False:
+                continue
+            t = float(r.get("when_ts") or r.get("ts") or 0)
+            if t and t < cut:
+                continue
+            _m = str(r.get("mid") or r.get("id") or "")
+            if not _m or _m in seen:
+                continue
+            seen.add(_m)
+            out.append({"mid": _m, "sort": "anchor",
+                        "uid": str(r.get("uid") or ""), "name": r.get("name") or "",
+                        "followers": int(r.get("followers") or 0),
+                        "likes": int(r.get("likes") or 0),
+                        "reposts": int(r.get("reposts") or 0),
+                        "comments": int(r.get("comments") or 0),
+                        "when": t, "text": (r.get("text") or "").strip(),
+                        "tags": r.get("tags") or [], "pic_num": int(r.get("pic_num") or 0)})
+    return out
+
+
+def _reconcile(cli, anchor: dict, db=None, max_pages: int = 6) -> dict:
+    """在案卷锚点上抓一次转发链，两边用同一份边做对账。"""
+    from src import diffusion as DF
+    get_json = getattr(getattr(cli, "s", None), "get_json", None) or cli.get_json
+    ch, edges = {}, []
+    for _m in (anchor.get("mids") or [anchor["mid"]]):
+        try:
+            ch = DF.fetch_chain(get_json, _m, max_pages=max_pages)
+        except Exception:                                    # noqa: BLE001
+            continue
+        edges = ch.get("edges") or []
+        if edges:
+            anchor = dict(anchor, mid=_m)
+            # repostTimeline 第 1 页是**最新**的转发。案卷那批号往往是一两天前齐发的，
+            # 只看第 1 页永远对不上（实测 48 条转发只取到最新 10 条 → 重合 0）。
+            # 总量小（≤SMALL_TOTAL）时把整条链翻完，对账才有意义。
+            _tot = int(ch.get("total") or 0)
+            _ps = max(1, int(ch.get("psize") or 10))
+            if 0 < _tot <= SMALL_TOTAL:
+                _need = min(MAX_PAGES_DEEP, -(-_tot // _ps))
+                if _need > 1:
+                    try:
+                        ch = DF.fetch_chain(get_json, _m, max_pages=_need)
+                        edges = ch.get("edges") or edges
+                    except Exception:                        # noqa: BLE001
+                        pass
+            break
+    who = set(str(e.get("uid")) for e in edges if e.get("uid"))
+    case_uids = set(anchor.get("uids") or []) | set(anchor.get("batch_uids") or [])
+    # 锚点是「那批号共同转的原帖」时，案卷那批号应该从库里取「seed = 这条」的号，
+    # 而不是拿案卷卡里另一簇的 4 个号来比 —— 否则「重合 0」是定义不同，不是事实。
+    if db is not None:
+        try:
+            _u = [str(x.get("uid")) for x in db["posts"].find(
+                {"seed": anchor["mid"]}, {"uid": 1}).limit(400) if x.get("uid")]
+            if _u:
+                case_uids = set(_u)
+        except Exception:                                    # noqa: BLE001
+            pass
+    fans = sorted([int(e.get("fans") or 0) for e in edges]) or [0]
+    small = sum(1 for f in fans if f < 500)
+    # 齐发那一分钟：用案卷记的 bucket_at（秒级），取该分钟内的边
+    def _num(v):
+        """锚点的时间可能是秒级 float，也可能是微博的 `when` 字符串
+        （`Fri Nov 20 03:12:36 +0800 2026`）—— 直接 float() 会 ValueError，
+        整个对账段就静默失败了（表现成「用户看不到对账」）。"""
+        if isinstance(v, (int, float)):
+            return float(v)
+        if not v:
+            return 0.0
+        try:
+            import time as _t
+            return _t.mktime(_t.strptime(str(v), "%a %b %d %H:%M:%S %z %Y"))
+        except Exception:                                # noqa: BLE001
+            try:
+                return float(v)
+            except Exception:                            # noqa: BLE001
+                return 0.0
+
+    at = _num(anchor.get("bucket_at"))
+    # 「同一分钟最多几个号」不能用案卷的 bucket_at 去比：
+    # 锚点常是 seed（转发型），案卷那一分钟记的是**发帖**时间，和转发时间不在一条轴上
+    # （实测恒 0）。改成直接在链上找最挤的一分钟 + 最早 12 条的跨度。
+    by_min: dict[int, set] = {}
+    for e in edges:
+        _t = float(e.get("at") or 0)
+        if _t:
+            by_min.setdefault(int(_t // 60), set()).add(str(e.get("uid")))
+    peak = max([len(v) for v in by_min.values()] or [0])
+    _ts_sorted = sorted([float(e.get("at") or 0) for e in edges if e.get("at")])
+    first_span = ((_ts_sorted[min(11, len(_ts_sorted) - 1)] - _ts_sorted[0]) / 60.0) if len(_ts_sorted) > 1 else 0.0
+    return {
+        "mid": anchor["mid"], "n_edges": len(edges), "n_uids": len(who),
+        "total": ch.get("total"), "pages": ch.get("pages"), "complete": ch.get("complete"),
+        "fans_median": fans[len(fans) // 2], "small_share": round(small / len(fans), 3),
+        "overlap": len(who & case_uids), "case_n": len(case_uids),
+        "minute_peak": peak, "first_span_min": round(first_span, 1), "edges": edges,
+    }
+
+
+def _spread_from_edges(db, anchor: dict, edges: list[dict]) -> dict:
+    """用**锚点链的边**直接算 §2.5 扩散分层与 §2.6 转发者画像。
+
+    为什么不另抓：`audience.collect()` 是「从这批帖里挑转发最多的 N 条各抓一页」，
+    抓到的转发者跟案卷那批号没关系（2026-11-28 用户要求三张卡共用同一份样本）。
+    锚点链已经是同一条原帖的转发，分层和画像直接在这上面算，两张卡的号能对上。
+    """
+    from src.evidence import audience as AU
+    if not edges:
+        return {}
+    items = [{"uid": str(e.get("uid") or ""), "fans": e.get("fans"),
+              "t": e.get("at"), "gender": e.get("gender") or "?"} for e in edges]
+    # 原帖发布时刻：优先库里的 when_ts，其次链上最早那条转发（退化成「相对最早」）
+    origin = 0.0
+    try:
+        for coll in ("posts", "hot_posts"):
+            r = db[coll].find_one({"mid": anchor["mid"]}, {"when_ts": 1, "ts": 1})
+            if r:
+                origin = float(r.get("when_ts") or r.get("ts") or 0.0)
+                if origin:
+                    break
+    except Exception:                                        # noqa: BLE001
+        pass
+    ts = [x["t"] for x in items if x.get("t")]
+    anchor_kind = "原帖发布时刻"
+    # 拿到的 when_ts 可能是「抓取时间」或那条转发本身的时间，比转发还晚 → 延迟变负数，
+    # 45 条边只有 6 条落进分层（实测）。所以只要它比最早一条转发还晚，就退回用最早转发当参照。
+    if ts and (not origin or origin > min(ts) - 1):
+        origin = min(ts)
+        anchor_kind = "链上最早一条转发（库里的时间比转发还晚，只能相对比）"
+    elif not origin and ts:
+        origin = min(ts)
+        anchor_kind = "链上最早一条转发"
+    lay = AU.layers(items, origin) if origin else []
+    return {
+        "used": [{"mid": anchor["mid"], "name": anchor.get("name") or "案卷锚点",
+                  "reposts": len(edges), "picked": len(edges)}],
+        "layers": lay,
+        "audience": AU.audience(items),
+        "items": items,
+        "_origin_kind": anchor_kind, "_origin": origin,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="明星/词条营销证据卡")
     ap.add_argument("--word", required=True)
@@ -38,6 +290,8 @@ def main() -> int:
     ap.add_argument("--layer-mids", type=int, default=3, help="抓几条帖的转发链")
     # 代码用 getattr(args, "layer_pages", 1) 兜底却没声明 → 传 --layer-pages 报 unrecognized（2026-11-25）
     ap.add_argument("--layer-pages", type=int, default=1, help="每条帖翻几页转发")
+    ap.add_argument("--no-comments", dest="no_comments", action="store_true",
+                    help="不抓评论区（默认抓首页 1 页 × 2 帖，补 §2.7 的评论层）")
     ap.add_argument("--demand", action="store_true",
                     help="抓评论区，量「谁在为它花钱」（交易词/意愿词/说话者画像）")
     ap.add_argument("--demand-mids", type=int, default=5, help="抓几条帖的评论区")
@@ -61,11 +315,48 @@ def main() -> int:
         print("深度模式：转发链 3 页 × %d 帖、评论 %d 页 × %d 帖"
               % (args.layer_mids, args.demand_pages, args.demand_mids))
 
+    _anc: dict = {}
+    _rec: dict = {}
+    _day = _time.strftime("%Y%m%d")      # 案卷互引/对账都要用它，必须比两段都早
     print("抓取「%s」…" % args.word)
     d = HP.probe(args.word, pages=args.pages)
     print("  样本 %d 条" % d["n"])
     db = MongoStore(default_uri(), default_db()).db
+    # 与案卷用同一份证据：锚点一致 → 两边对账（而不是各说各的，2026-11-28 用户要求）
+    try:
+        _anc = _anchor_of(db, args.word, _day)
+        if _anc:
+            _cli2 = locals().get("cli") or HP._client(_cfg())
+            _rec = _reconcile(_cli2, _anc, db=db)
+            d.setdefault("link_case", {})["recon"] = _rec
+            # 把锚点那一簇补进样本：否则「五个带货号同发同一段」永远不在 buzz 样本里
+            _ap = _anchor_posts(db, args.word, _anc.get("mid") or "")
+            if _ap:
+                d["anchor_posts"] = _ap
+                print("  锚点周边样本 %d 条（库里同一议题 + 同一条原帖）" % len(_ap))
+            print("  锚点对账：链上 %d 边 / %d 号 · 与案卷 %d 号重合 %d · 最挤一分钟 %d 号" % (
+                _rec["n_edges"], _rec["n_uids"], _rec["case_n"], _rec["overlap"],
+                _rec.get("minute_peak") or 0))
+    except Exception as _e:                                       # noqa: BLE001
+        print("  锚点对账失败：%s: %s" % (type(_e).__name__, _e))
     spread = {}
+    # §2.5/§2.6 默认用**锚点链的边**（和案卷同一份样本），拿不到锚点才退回另抓 3 帖转发链。
+    if _anc and _rec and _rec.get("n_edges"):
+        try:
+            spread = _spread_from_edges(db, _anc, _rec.get("edges") or [])
+            if spread:
+                print("  转发链：锚点链 %d 条边（%s）" % (
+                    _rec.get("n_edges"), spread.get("_origin_kind")))
+        except Exception as e:                               # noqa: BLE001
+            print("  锚点链转 spread 失败：%s: %s" % (type(e).__name__, e))
+            spread = {}
+    if not spread and not getattr(args, "no_layers", False):
+        args.layers = True
+        # 默认 2 帖、1 页：足够填 §2.5 扩散分层与 §2.6 转发者画像，成本 2~6 个请求
+        if not getattr(args, "layer_mids", None):
+            args.layer_mids = 2
+        if not getattr(args, "layer_pages", None):
+            args.layer_pages = 1
     if args.layers:
         try:
             from src.config import load as _load
@@ -76,10 +367,15 @@ def main() -> int:
         except Exception as e:                      # noqa: BLE001
             print("  转发链抓取失败：%s: %s" % (type(e).__name__, e))
     dem = {}
-    if args.demand:
+    # 评论区默认抓「首页 1 页 × 2 帖」：§2.7「谁在为它花钱」原来拿发帖层正文里的交易词
+    # 当代理，那个不是评论区行为；真钱味是评论区里有没有人接「哪里买 / 私我」。
+    # 成本 2~4 个请求，走 card 车道。
+    _pages = args.demand_pages if args.demand else 1
+    _top = args.demand_mids if args.demand else 2
+    if args.demand or not args.no_comments:
         try:
             cli = locals().get("cli") or HP._client(_cfg())
-            dem = DM.demand(cli, d["posts"], pages=args.demand_pages, top=args.demand_mids,
+            dem = DM.demand(cli, d["posts"], pages=_pages, top=_top,
                             is_commerce=lambda p: any(w in (p.get("text") or "")
                                                      for w in AC.COMMERCE))
             cm, ct = dem.get("commerce") or {}, dem.get("content") or {}
@@ -89,6 +385,8 @@ def main() -> int:
         except Exception as e:                          # noqa: BLE001
             print("  评论区抓取失败：%s: %s" % (type(e).__name__, e))
     dg = {}
+    if not getattr(args, "no_demog", False):
+        args.demog = True
     if args.demog:
         cli = locals().get("cli") or HP._client(HP._cfg())
         from src.evidence import demog as DG
@@ -144,6 +442,30 @@ def main() -> int:
     print("  触达层输入：发帖 %d · 转发 %d · 评论 %d · 属性号 %d" % (
         len(d.get("posts") or []), len((spread or {}).get("items") or []),
         len((dem or {}).get("commenters") or []), (dg or {}).get("n") or 0))
+    # 与同词条的案卷互引：buzz 讲「词条」，案卷讲「一分钟」，两张卡原来互不相认。
+    # 这里只做一个指针 + 一句「为什么两份样本对不上」，不复制案卷内容。
+    try:
+        _root = Path(__file__).resolve().parents[1]
+        _day = _time.strftime("%Y%m%d")
+        _cp = _root / "article" / "evidence" / _day / ("case-%s.md" % args.word)
+        if True:
+            _mid = ""
+            try:
+                _row = db["spam.%s" % _day].find_one({"topic": args.word, "module": "spam"})
+                _mid = str((((_row or {}).get("detail") or {}).get("anchor") or {}).get("seed") or "")
+            except Exception:                                     # noqa: BLE001
+                pass
+            # **合并**而不是覆盖：`recon`（对账结果）是前面算好放进去的，
+            # 这里直接赋值会把它整段抹掉 —— 卡上就只剩互引段落、没有对账表（2026-11-28 实测）。
+            _lc0 = d.setdefault("link_case", {})
+            _lc0.update({
+                "path": str(_cp.relative_to(_root)),
+                "mid": _mid,
+                "why": "先在案卷里确认「这一分钟是不是同一批人齐发」；确认了再回本卡看"
+                       "「这个词条整体的小号占比与钱味」，否则本卡的数字会被当成同一件事的统计。",
+            })
+    except Exception as _e:                                       # noqa: BLE001
+        print("  案卷互引失败：%s: %s" % (type(_e).__name__, _e))
     c = buzz.build(d, db=db, spread=spread, dem=dem, demog=dg, reg=rg, stuffed=stuffed)
     # 意愿指数：先算，再记台账，再把百分位写回卡片
     from src.evidence import iscale as IS

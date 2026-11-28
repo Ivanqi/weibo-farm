@@ -67,9 +67,11 @@ def _client(cfg) -> WeiboClient:
         s = Session(cfg, {"uid": st.uid, "cookies": st.cookies,
                           "fingerprint": st.fingerprint})
         s.ensure_m_weibo()
-        d = s.get_json("https://m.weibo.cn/api/config") or {}
-        if (d.get("data") or {}).get("login"):
-            return WeiboClient(s)
+        # 只排除**明确未登录**；`login` 字段缺失（限流时整个字段消失）不等于失效——
+        # 2026-11-28 就是因为这里把 None 当 False，cascade 一直起不来。
+        if WeiboClient(s).logged_in() is False:
+            continue
+        return WeiboClient(s)
     raise RuntimeError("没有可用的采集账号（login=false 或未配置）")
 
 

@@ -42,6 +42,8 @@ from src.mongo_store import parse_when                             # noqa: E402
 COMMENTS = "comments"
 PROBE = "comment_probe"
 MIN_COMMENTS = int(os.environ.get("CP_MIN_COMMENTS", "50"))
+# 水军锚点帖的评论门槛：案卷挑的是「齐发」，不是「热帖」，评论数常常只有个位数。
+ANCHOR_MIN_COMMENTS = int(os.environ.get("CP_ANCHOR_MIN_COMMENTS", "3"))
 COOLDOWN_H = float(os.environ.get("CP_COOLDOWN_H", "6"))
 PER_ROUND = int(os.environ.get("CP_PER_ROUND", "3"))
 PAGES = int(os.environ.get("CP_PAGES", "1"))
@@ -49,6 +51,11 @@ HOT_WINDOW_H = float(os.environ.get("CP_HOT_WINDOW_H", "12"))
 TOPIC_WINDOW_H = float(os.environ.get("CP_TOPIC_WINDOW_H", "24"))
 PROF_BUDGET = int(os.environ.get("CP_PROF_BUDGET", "6"))   # 每帖核几个评论者的主页
 TIER_MIN = tuple(int(x) for x in os.environ.get("CP_TIER_MIN", "50,20,8").split(","))
+# 带货/控评/游戏这三层的帖子评论数天然低（券码就在评论区，但总共只有几条），
+# 用热搜那套 50 条门槛等于永远看不见它们。所以按 dom 字段单独放宽。
+DOM_MIN_COMMENTS = int(os.environ.get("CP_DOM_MIN_COMMENTS", "3"))
+DOM_WINDOW_H = float(os.environ.get("CP_DOM_WINDOW_H", "48"))
+DOMS = ("电商带货", "影视控评", "游戏营销")
 NAME = "cprobe"
 
 
@@ -124,6 +131,44 @@ def _cands(db, limit: int) -> list:
             if len(out) >= limit:
                 return True
         return False
+
+    # 0) 水军判据点过名的锚点帖优先：那张帖底下才是「有组织评论」最可能出现的地方。
+    #    它们的评论数常常不高（案卷挑的是齐发，不是热帖），所以门槛单独放宽到 ANCHOR_MIN_COMMENTS。
+    try:
+        _day = time.strftime("%Y%m%d")
+        _anch = []
+        for r in db["spam." + _day].find(
+                {"module": "spam", "detail.anchor.seed": {"$exists": True}},
+                {"detail.anchor": 1, "_id": 0}).limit(40):
+            _a = (r.get("detail") or {}).get("anchor") or {}
+            if _a.get("seed"):
+                _anch.append(str(_a["seed"]))
+        if _anch:
+            arows = list(db["posts"].find(
+                {"mid": {"$in": _anch}, "comments": {"$gte": ANCHOR_MIN_COMMENTS}},
+                {"_id": 0, "mid": 1, "topic": 1, "name": 1, "text": 1,
+                 "comments": 1, "likes": 1, "when": 1, "when_ts": 1}).limit(limit * 4))
+            if _take(arows, lambda r: dict(r, words=[r.get("topic") or ""], src="anchor")):
+                return out
+    except Exception:                                        # noqa: BLE001
+        pass
+
+    # 1) 三个「投放不为曝光」的域：券帖/短评/福利帖。它们的评论区就是券码与口径的落点，
+    #    但评论数很低，所以用独立的低门槛（DOM_MIN_COMMENTS）与长窗口（DOM_WINDOW_H）。
+    try:
+        drows = list(db["hot_posts"].find(
+            {"dom": {"$in": list(DOMS)}, "comments": {"$gte": DOM_MIN_COMMENTS},
+             "ts": {"$gte": now - DOM_WINDOW_H * 3600}},
+            {"_id": 0, "mid": 1, "words": 1, "word": 1, "dom": 1, "name": 1,
+             "text": 1, "comments": 1, "likes": 1})
+            .sort("comments", -1).limit(limit * 6))
+        if drows:
+            for r in drows:
+                r.setdefault("words", [r.get("word") or r.get("dom") or ""])
+            if _take(drows, lambda r: dict(r, src="domain")):
+                return out
+    except Exception:                                        # noqa: BLE001
+        pass
 
     q = {"comments": {"$gte": MIN_COMMENTS},
          "ts": {"$gte": now - HOT_WINDOW_H * 3600}}

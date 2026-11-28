@@ -160,9 +160,82 @@ def harvest_profiles(cap: int = 6) -> int:
         return 0
 
 
+def harvest_domains(cap: int = 6) -> int:
+    """给证据号补「平时发什么领域」——每天最多 6 个号。
+
+    为什么单独一个函数：领域画像要翻这个号最近 10 条博文（1 个请求/号），
+    和「粉丝/性别/属地」那次核验不是同一件事，混在一起会把 cap 吃光。
+    缓存键 `p:<uid>`，和 `src/evidence/domains.py` 读的是同一份 `data/vet/demog.json`。
+    """
+    try:
+        from src.config import load as _load
+        from src.mongo_store import MongoStore, as_db, default_db, default_uri
+        from src.evidence import domain_profile as DP
+        from scripts import hot_probe as HP
+        import datetime as _dt
+    except Exception as e:                             # noqa: BLE001
+        _log(f"领域补料：import 失败 {type(e).__name__}: {e}")
+        return 0
+    day = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).strftime("%Y%m%d")
+    db = as_db(MongoStore(default_uri(), default_db()))
+    try:
+        rows = list(db.client["spam"][day].find({}) if hasattr(db, "client")
+                    else db[day].find({}))
+    except Exception as e:                             # noqa: BLE001
+        _log(f"领域补料：读 {day} 失败 {type(e).__name__}: {e}")
+        return 0
+    uids: list[str] = []
+    for r in rows:
+        d = r.get("detail") or {}
+        if isinstance(d, str):
+            continue
+        b = d.get("batch") or {}
+        uids += [str(x) for x in (b.get("batch_uids") or [])]
+        for c0 in ((d.get("coordination") or {}).get("cross") or []):
+            if c0.get("uid"):
+                uids.append(str(c0["uid"]))
+    uids = list(dict.fromkeys(uids))
+    cache = DP.load_cache()
+    todo = [u for u in uids if ("p:" + u) not in cache][:cap]
+    if not todo:
+        return 0
+    try:
+        cli = HP._client(_load())
+        n = DP.verify(cli.s.get_json, todo, cap=cap, cache=cache, throttle=1.0)
+        _log(f"领域补料 · {n} 个号（缓存 {sum(1 for k in cache if k.startswith('p:'))}）")
+        return n
+    except Exception as e:                             # noqa: BLE001
+        _log(f"领域补料失败 {type(e).__name__}: {e}")
+        return 0
+
+
+def prune_cache() -> int:
+    """每天裁一次 demog 缓存（零请求）：缓存只增不减会长到 20MB，每次出卡都全量读。
+
+    判据是条目自己的 `at`（核验时间），超过 `DEMOG_KEEP_DAYS`（默认 120 天）就丢。
+    """
+    try:
+        from src.evidence import demog as DG
+    except Exception as e:                             # noqa: BLE001
+        _log(f"缓存裁剪：import 失败 {type(e).__name__}: {e}")
+        return 0
+    try:
+        c = DG.load_cache()
+        before = len(c)
+        n = DG.prune(c)
+        if n:
+            DG.save_cache(c)
+        _log(f"缓存裁剪 · {before} → {len(c)} 条（丢 {n}）")
+        return n
+    except Exception as e:                             # noqa: BLE001
+        _log(f"缓存裁剪失败 {type(e).__name__}: {e}")
+        return 0
+
+
 def round_once(vet: bool, words: bool = False, claims: bool = False,
                young: bool = False, outcome: bool = False,
-               uids: bool = False, mature: bool = False) -> None:
+               uids: bool = False, mature: bool = False,
+               domains: bool = False, scav: bool = False) -> None:
     # 0. 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
     # 1. 议题卡：纯读库，几乎不耗时
@@ -174,6 +247,10 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
         _run(["scripts.vet_dups", "--hours", "24", "--write"], timeout=1200.0)
         # 3.5 证据号画像补料：每小时最多 6 个号，攒起来给 subject 卡的「批次号画像」用
         harvest_profiles(6)
+        # 3.6 领域画像：每天最多 6 个号（翻最近 10 条博文分域），回答「这批号平时在哪个领域活动」
+        if domains:
+            harvest_domains(6)
+            prune_cache()
     # 4. 词条卡（热搜词级别的外部证据）——2026-11-26 接进来。
     #    此前 `evidence_words` 没有任何常驻在调（只有 docs 和测试引用它），
     #    所以「时政/经济/金融/文化/历史」的卡从来没被生产过：候选池修好了也没人跑。
@@ -224,6 +301,12 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
               "--write"], timeout=2400.0)
 
 
+    if scav:
+        # 按「券词/福利词/评分词」搜一轮：这三个域的投放不为曝光，热搜层采不到，
+        # 只能按动作词搜（一次 6 个词 × 2 页 ≈ 20 秒，走 card 车道）。
+        _run(["scripts.scavenge_domains", "--pages", "2", "--per-domain", "4"],
+             timeout=900.0)
+
     if mature:
         # 热搜抽象帖的「成熟度」回填：判形态时它们 p90 只有 4 个赞，0 赞不能说明没价值
         # （发布龄中位 0.7 小时），要等 12~24 小时再看真实互动。
@@ -249,6 +332,10 @@ def main() -> int:
                     help="跨词条同文号卡的间隔秒（0=不做）；纯读库，很便宜")
     ap.add_argument("--mature-every", type=float, default=21600,
                     help="热搜抽象帖成熟度回填间隔秒（0=不做）；默认 6 小时 40 条")
+    ap.add_argument("--scavenge-every", type=float, default=21600,
+                    help="按券词/福利词搜一轮的间隔秒（0=不做）；6 个词约 20 秒")
+    ap.add_argument("--domains-every", type=float, default=86400,
+                    help="领域画像补料间隔秒（0=不做）；每天 6 个号，1 请求/号")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
 
@@ -259,6 +346,8 @@ def main() -> int:
     last_outcome = 0.0
     last_uids = 0.0
     last_mature = 0.0
+    last_domains = 0.0
+    last_scav = 0.0
     while True:
         if os.path.exists(STOP_FILE):
             _log("看到 data/.cards_stop → 退出")
@@ -282,12 +371,16 @@ def main() -> int:
             "oc": a.outcome_every > 0 and (now - last_outcome) >= a.outcome_every,
             "ud": a.uids_every > 0 and (now - last_uids) >= a.uids_every,
             "mt": a.mature_every > 0 and (now - last_mature) >= a.mature_every,
+            "sc": a.scavenge_every > 0 and (now - last_scav) >= a.scavenge_every,
+            "dm": a.domains_every > 0 and (now - last_domains) >= a.domains_every,
         }
         todorun = [k for k in PRIORITY if due.get(k)]
         for k in todorun[1:]:
             due[k] = False
         vet, words, cl, yg, oc, ud, mt = (due["vet"], due["words"], due["cl"],
                                           due["yg"], due["oc"], due["ud"], due["mt"])
+        dm = bool(due.get("dm"))
+        sc = bool(due.get("sc"))
         if vet:
             last_vet = now
         if cl:
@@ -300,8 +393,12 @@ def main() -> int:
             last_uids = now
         if mt:
             last_mature = now
+        if dm:
+            last_domains = now
+        if sc:
+            last_scav = now
         t0 = time.time()
-        round_once(vet, words, cl, yg, oc, ud, mt)
+        round_once(vet, words, cl, yg, oc, ud, mt, dm, sc)
         try:
             from src import heartbeat as HB
             HB.beat("cards", items_out=int(CARDS_MADE.get("n", 0)),
@@ -315,7 +412,7 @@ def main() -> int:
              + ("（含核验）" if vet else "") + ("（含词条卡）" if words else "")
              + ("（含说法卡）" if cl else "") + ("（含年轻链）" if yg else "")
              + ("（含回填）" if oc else "") + ("（含同文号）" if ud else "")
-             + ("（含成熟度）" if mt else ""))
+             + ("（含成熟度）" if mt else "") + ("（含券词搜）" if sc else ""))
         if not a.loop:
             return 0
         time.sleep(max(60.0, a.every - (time.time() - t0)))

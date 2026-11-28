@@ -31,6 +31,27 @@ class WeiboClient:
     def api_config(self) -> dict:
         return self.s.get_json(f"{M_WEIBO}/api/config", referer=f"{M_WEIBO}/")
 
+    def logged_in(self) -> bool | None:
+        """登录态三态：True / False / **None = 问不出来**。
+
+        2026-11-28 事故：`/api/config` 的 `data.login` 字段**会整个消失**（网络被限流时
+        只回 `{"ok": 1}`），而所有调用方都写 `if not (d.get("data") or {}).get("login")`
+        —— 于是「问不出来」被当成「已失效」：cascade 拒绝启动、login_check 报「需要重扫」，
+        而实际上搜索接口是通的。缺字段 ≠ 未登录（R7：缺失 ≠ 0）。
+        """
+        d = self.api_config() or {}
+        v = (d.get("data") or {}).get("login")
+        if v is None:
+            # 退一步：能拿到自己的 uid 说明 cookie 至少被服务端认了
+            try:
+                info = self.me()
+                if info.get("id"):
+                    return True
+            except Exception:                             # noqa: BLE001
+                pass
+            return None
+        return bool(v)
+
     def me(self) -> dict:
         """当前登录账号信息。"""
         j = self.s.get_json(

@@ -38,6 +38,9 @@ case "$cmd" in
   log)   exec "$PY" -u -m scripts.post_slot --log "$@" ;;
   outcome) exec "$PY" -u -m scripts.backfill_publish "$@" ;;
   xhs)   exec "$PY" -u -m scripts.xhs_pack --latest 1 "$@" ;;
+  mdimg|长图)
+      exec "$PY" -m scripts.md_image "$@"
+      ;;
   xhs-login) exec "$PY" -u -m scripts.xhs_login "$@" ;;
   xhs-post | xhspost) exec "$PY" -u -m scripts.xhs_post "$@" ;;
   *)

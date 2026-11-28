@@ -97,19 +97,20 @@ def test_kind_treats_unmeasured_zero_as_unknown() -> None:
 def test_scan() -> None:
     print("\n[scan 端到端]")
     # 造 5 条：同组商业话题、3 个账号连号、2 小时内
+    # 8 个连号：`cluster_coverage` 有 `MIN_UIDS_FOR_COV=8` 闸门
+    # （唯一号 <8 直接判 0 —— 分母太小时一对号就能刷到 1.00）。
+    # 这个测试原来只造 3 个号，闸门上线后一直算不出覆盖率，是陈旧 fixture。
     rows = [
-        {"uid": "3082733262", "name": "A", "created_at": "Fri Nov 06 20:10:19 +0800 2026",
-         "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# 文案甲"},
-        {"uid": "3082733290", "name": "B", "created_at": "Fri Nov 06 21:16:24 +0800 2026",
-         "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# 文案乙"},
-        {"uid": "3082733294", "name": "C", "created_at": "Fri Nov 06 21:20:52 +0800 2026",
-         "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# 文案丙"},
+        {"uid": str(3082733262 + i * 4), "name": chr(65 + i),
+         "created_at": "Fri Nov 06 20:%02d:19 +0800 2026" % (10 + i),
+         "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# 文案%s" % chr(65 + i)}
+        for i in range(8)
     ]
     cs = cohort.scan(rows)
     check("命中 1 组", len(cs) == 1, str(len(cs)))
     if cs:
         c = cs[0]
-        check("3 个账号", c.n_accounts == 3, str(c.n_accounts))
+        check("8 个账号", c.n_accounts == 8, str(c.n_accounts))
         check("连号覆盖 100%", c.coverage == 1.0, f"{c.coverage}")
         check("判定为成阵", c.clustered)
         check("detail 里有连号段", "3082733" in c.detail())
@@ -153,14 +154,12 @@ def test_scan() -> None:
 def test_report() -> None:
     print("\n[report]")
     check("空报告", cohort.report([]) == "没有发现成阵的投放")
-    rows = [
-        {"uid": "3082733262", "name": "A", "created_at": "Fri Nov 06 20:10:19 +0800 2026",
-         "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# 甲"},
-        {"uid": "3082733290", "name": "B", "created_at": "Fri Nov 06 21:16:24 +0800 2026",
-         "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# 乙"},
-        {"uid": "3082733294", "name": "C", "created_at": "Fri Nov 06 21:20:52 +0800 2026",
-         "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# 丙"},
-    ]
+    # 连号段覆盖率有 MIN_UIDS_FOR_COV=8 的闸门（号太少时覆盖率不可估），
+    # 所以报告用例必须够 8 个连号 —— 3 个号永远算不出覆盖，★ 也就不会出现。
+    rows = [{"uid": str(3082733262 + i * 4), "name": "abcd"[i % 4],
+             "created_at": "Fri Nov 06 %02d:%02d:19 +0800 2026" % (20 + i // 6, 10 + i * 5 % 50),
+             "text": "#谁懂谷爱凌这松弛的高级感##波司登AREAL首店开进德基了# %d" % i}
+            for i in range(8)]
     txt = cohort.report(cohort.scan(rows))
     check("有 ★ 标记", "★" in txt, txt[:60])
     check("含连号段覆盖", "连号段覆盖" in txt)

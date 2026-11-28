@@ -96,14 +96,17 @@ start_monitor() {
 
 start_cascade() {
   # 2026-11-27「窄而深」：不再每轮撒 25 条（实测每帖每小时只有 1 个点），
-  # 改成盯住最热的 8 条（发布 ≤2 小时），2 分钟一轮 ≈ 每条帖 5~7 分钟一个点。
-  # 请求量与旧版相当（8 条 / 120 秒 ≈ 0.067 qps，车道给 0.044 qps，会略排队），
-  # 换来的是 Hawkes 真正需要的「同一批帖的密采样」。
-  nohup "$PY" -u -m scripts.cascade_watch --loop --every 120 --n 8 --gap 60 \
+  # 改成盯住最热的 8 条（发布 ≤2 小时）。
+  #
+  # 2026-11-28「砍掉预测定位」：Hawkes 三次实证都输给线性外推
+  # （MAE 1.542 vs 0.720、Spearman 0.608 vs 0.709、n 在 0.69~1.00 之间漂），
+  # 预测这条支线停用。但 `post_stats` 还有别的用处（点赞斜率、成熟度回填、
+  # cprobe 的 minute_peak），所以**保留采样、频率减半**（120s → 300s）。
+  nohup "$PY" -u -m scripts.cascade_watch --loop --every 300 --n 8 --gap 120 \
     --window 6 --young 3 --max-age-h 6 --focus 8 --focus-age-h 2 \
     >> "$CAS_LOG" 2>&1 < /dev/null &
   echo $! > "$(pidfile cascade)"
-  echo "  → cascade_watch 已启动（pid $!，log $CAS_LOG，focus=8 / 120s）"
+  echo "  → cascade_watch 已启动（pid $!，log $CAS_LOG，focus=8 / 300s，仅采样不预测）"
 }
 
 start_hot() {

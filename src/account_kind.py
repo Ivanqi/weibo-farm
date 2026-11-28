@@ -27,7 +27,12 @@ GOV = ("政法", "发布", "政务", "委员会", "委宣传部", "宣传部", "
 MEDIA = ("新闻", "日报", "晚报", "晨报", "时报", "商报", "都市报", "融媒", "融媒体",
          "电视台", "广播", "传媒", "传媒网", "新闻网", "网信", "资讯", "快讯",
          "视频", "直播", "观察", "头条", "视讯", "报道", "报业", "广电", "新媒体",
-         "客户端", "网", "频道", "君", "社")
+         "客户端", "网", "频道", "君", "社",
+         # 2026-11-28 补：梨视频系那批号叫「朝九晚五Video」「一手Video」「全球拍视频」，
+         # 中文词表认不出英文后缀，整簇被算成「个人号 62%」→ 判成疑似投放。
+         # 英文后缀只认媒体类词。`live` 试过一次就删了：「一见读书BooksAlive」里的
+         # "Alive" 命中 live，一个读书号被判成媒体（2026-11-28 实测）。
+         "video", "news", "tv")
 
 ORG = ("大学", "学院", "中学", "小学", "医院", "公司", "集团", "协会", "研究院",
        "研究所", "基金会", "俱乐部", "工作室", "中心")
@@ -42,10 +47,11 @@ def kind_of(name: str) -> str:
     n = (name or "").strip()
     if not n:
         return "person"
+    low = n.lower()          # 英文后缀（video/news/tv…）大小写混写很常见
     if any(k in n for k in GOV):
         return "gov"
     # 「XX网」类：先看是不是个人化昵称
-    if any(k in n for k in MEDIA):
+    if any((k in n) or (k.isascii() and k in low) for k in MEDIA):
         if any(h in n for h in PERSON_HINT) and len(n) <= 8 and "新闻" not in n:
             return "person"
         return "media"

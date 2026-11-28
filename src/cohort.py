@@ -451,6 +451,20 @@ def batch_signal(posts: list[dict], gap: int = UID_GAP, min_seg: int = MIN_SEG,
         k = _kind(p)
         b_kinds[k] = b_kinds.get(k, 0) + 1
 
+    # ---- 锚点：这批号共同转发的那个原帖 ----
+    # 为什么必须有它：`batch` 只证明「这些号是同一批买的」，证明不了「它们在推同一件事」。
+    # 卡片上要指得出「转的是哪一条」，否则三处证据各说一件事（2026-11-27 留学生卡事故）：
+    # 战役写董明珠、骨架簇写南京英烈、批次证据点开是中剧。
+    # 取「被这批号转得最多的那个 seed」——8 个号转同一条，是这一批的共同对象。
+    seed_uids: dict[str, set[str]] = {}
+    for _p in batch_rows:
+        _s0 = str(_p.get("seed") or "")
+        if _s0:
+            seed_uids.setdefault(_s0, set()).add(str(_p.get("uid") or ""))
+    top_seed, top_seed_uids = "", set()
+    if seed_uids:
+        top_seed, top_seed_uids = max(seed_uids.items(), key=lambda kv: (len(kv[1]), kv[0]))
+
     # ---- 跨号同源文案：抗改写的 5-gram 交集 ≥2 ----
     # 为什么不用「逐字相同」：任务稿几乎都会改一两个字（「少一些彩礼内卷」
     # ↔「少一点彩礼内卷」），逐字比对会漏掉一大半；4-gram 又会被
@@ -498,6 +512,10 @@ def batch_signal(posts: list[dict], gap: int = UID_GAP, min_seg: int = MIN_SEG,
         "dup_groups": dup_low[:3],
         "dup_accounts": n_dup_accounts,
         "dup_share": round(dup_share, 3),
+        # 锚点：这批号共同转发的那条原帖（没有 seed 字段的老数据为空）
+        "top_seed": top_seed,
+        "top_seed_n": len(top_seed_uids),
+        "top_seed_uids": sorted(top_seed_uids)[:20],
         "span_h": span_h,
         "span_unknown": span_unknown,
         "long_span": long_span,

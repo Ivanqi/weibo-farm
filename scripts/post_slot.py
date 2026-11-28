@@ -85,7 +85,9 @@ def expire_drafts(db, days: int = DRAFT_TTL_DAYS) -> int:
     而且旧草稿会在 `--list` 里越堆越乱，掩盖当天那三条。
     """
     cut = time.time() - days * 86400
-    r = db[COLL].update_many({"status": "draft", "created_at": {"$lt": cut}},
+    # 连 ready 一起过期：11-26 有一条 ready 一直躺着，12:30 会被当成今天过审的稿子发出去
+    r = db[COLL].update_many({"status": {"$in": ["draft", "ready"]},
+                              "created_at": {"$lt": cut}},
                              {"$set": {"status": "expired", "drop_at": time.time()}})
     return int(getattr(r, "modified_count", 0))
 
@@ -102,9 +104,19 @@ def pick(db, mid: str = "") -> dict:
         if rec:
             return rec
     expire_drafts(db)
-    got = list(db[COLL].find({"status": "ready"}).sort("created_at", 1).limit(1))
+    # 只认**今天**过审的：昨天的 ready 混进来，等于一条过气的段子被当成今天的稿子发出去
+    midnight = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
+    # 还必须有 review_at：那是 `bash article.sh ok <mid>` 写下的过审时间。
+    # 没有 review_at 的 ready 都是旧兜底逻辑「现场生成直接发」留下的，不算过审。
+    got = list(db[COLL].find({"status": "ready", "review_at": {"$exists": True},
+                              "created_at": {"$gte": midnight}})
+               .sort("created_at", 1).limit(1))
     if got:
         return got[0]
+    n_stale = db[COLL].count_documents({"status": "ready",
+                                        "created_at": {"$lt": midnight}})
+    if n_stale:
+        print("有 %d 条 ready 是昨天以前过审的，不算今天的（bash article.sh queue 可看）" % n_stale)
     n_draft = db[COLL].count_documents({"status": "draft"})
     if n_draft:
         print("队列里有 %d 条草稿但都还没过审：bash article.sh queue 看一下，"

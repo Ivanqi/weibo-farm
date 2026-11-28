@@ -48,6 +48,9 @@ CFG_PATH = ROOT / "config.yaml"
 OUT = ROOT / "data" / "probe"
 TAG_RE = re.compile(r"#([^#\s]{2,30})#")
 
+# 样本只看最近 N 天：搜索会混进几年前的老爆款，跨年比较「谁先发」没有意义
+MAX_AGE_DAYS = float(__import__("os").environ.get("PROBE_MAX_AGE_DAYS", "7"))
+
 
 def _cfg():
     import yaml
@@ -174,6 +177,14 @@ def probe(kw: str, pages: int = 4) -> dict:
             if new == 0:
                 break
 
+    # 样本窗口：微博搜索会混进几年前的爆款贴（实测「大V 比最小号早 19860 小时」= 825 天，
+    # 那个数字不是错的，是样本跨了两年——对「这条热搜谁先发」毫无意义）。
+    # 统一按发布时间留最近 MAX_AGE_DAYS 天，并把丢掉多少条记下来，卡上要写。
+    _cut = time.time() - MAX_AGE_DAYS * 86400
+    _n0 = len(posts)
+    posts = [r for r in posts if (r.get("when") or 0) >= _cut]
+    dropped_old = _n0 - len(posts)
+
     bots = V.known_bots()
     for r in posts:
         r["_sh"] = _shingles(r["text"])
@@ -195,6 +206,8 @@ def probe(kw: str, pages: int = 4) -> dict:
         "t_small": small[0]["when"] if small else 0,
         "n_bigv": len(bigv), "n_small": len(small),
         "n_bot": sum(1 for r in posts if r["known_bot"]),
+        "dropped_old": dropped_old,
+        "span_h": round((posts[-1]["when"] - posts[0]["when"]) / 3600, 1) if len(posts) >= 2 else 0.0,
         "n_zero": sum(1 for r in posts if r["zero_like"]),
     }
 

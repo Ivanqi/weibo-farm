@@ -1250,7 +1250,8 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
     for topic, rows, errs in got:
         per_topic[topic] = rows
         errors.extend(errs)
-        added = db.add_posts(rows, topic=topic)
+        # keywords 传进去才会打 `topic_rel`（见 src/relevance.py 的注释）
+        added = db.add_posts(rows, topic=topic, keywords=keywords_of(topic))
         total_fetched += len(rows)
         log(f"  {topic:<10} 抓 {len(rows):>4} · 新 {added:>4}")
         db.set_cursor(topic, last_at=time.time(), rounds=db.cursor(topic)["rounds"] + 1)
@@ -1282,6 +1283,20 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
         # 按模块分目录落盘
         by_mod: dict[str, list[dict]] = {}
         for d in dets:
+            # 锚点与本议题无关时降级（留学生卡 2026-11-28 的教训）
+            if d.module == "spam" and d.detail:
+                try:
+                    from src import det_spam as _SP
+                    _kw = keywords_of(topic)
+                    _anc = (d.detail or {}).get("anchor") or {}
+                    _hay = (str(_anc.get("text") or "") + " " + str(_anc.get("name") or ""))
+                    if _anc and _hay.strip() and _kw and not any(
+                            k.lower() in _hay.lower() for k in _kw):
+                        d.verdict = "同批号转发与本议题无关"
+                        d.hit = False
+                        d.detail["anchor_offtopic"] = True
+                except Exception:                   # noqa: BLE001
+                    pass
             row = {"mid": d.mid, "topic": topic, "module": d.module,
                    "score": d.score, "verdict": d.verdict,
                    "hit": bool(d.hit), "at": time.time()}

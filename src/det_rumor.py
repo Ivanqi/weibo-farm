@@ -255,6 +255,7 @@ class Cluster:
     n_hedge: int = 0                      # 自己打了折扣的帖数
     n_stance: int = 0                     # 表态帖（反问/假设/祈使）：不算独立来源
     cohesion: float = 0.0                 # 簇内平均 Jaccard
+    n_anchor: int = 0                     # 带可核查锚点（时间/金额/机构/转述）的断言数
 
     @property
     def spread(self) -> int:
@@ -351,7 +352,11 @@ def clusters(posts: list[dict], thr: float = CLUSTER_THR,
             # 挑不出来 = 这帖没有在陈述可核查的事，不该进谣言线。
             claim = claim_sentence(body)
             if not claim or _is_story(claim):
-                continue
+                # 退一档：只要像陈述就收，能不能定罪交给 tier（要求断言句≥2 且带锚点）
+                weak = claim_sentence_weak(body)
+                if not weak or _is_story(weak):
+                    continue
+                claim = weak
             # 第二道（可选）：句级分类器只放行「可核查的事实主张」。
             # 默认关闭 —— 2026-11-24 首版模型在真实候选上还不过关：
             # 「#话题词#该」这种纯标签碎片被判 fact 0.95，卫生巾那 40 条全灭，
@@ -366,14 +371,14 @@ def clusters(posts: list[dict], thr: float = CLUSTER_THR,
             if _is_story(body):
                 continue
             text = body
-        items.append((p, text, _grams(text), keys_of(text)))
+        items.append((p, text, _grams(text), keys_of(text), has_anchor(text)))
 
     # 过闸下限：一句不剩 = 这个议题在谣言线上「不存在」，会被误读成没有说法在传。
     refilled = 0
     if RUMOR_SENT_CLF and len(items) < CLAIM_FLOOR and dropped:
         dropped.sort(key=lambda x: (-x[2], len(x[1])))
         for p, claim, _sc in dropped[: max(0, CLAIM_FLOOR - len(items))]:
-            items.append((p, claim, _grams(claim), keys_of(claim)))
+            items.append((p, claim, _grams(claim), keys_of(claim), has_anchor(claim)))
             refilled += 1
     if gate_out is not None:
         gate_out.update({
@@ -403,7 +408,7 @@ def clusters(posts: list[dict], thr: float = CLUSTER_THR,
         # 按「名词最多的那个词」分桶 —— 同一件事的帖几乎必然共享一个高频名词，
         # 而按开头 10 个字分桶对换说法的帖完全无效。
         buckets: dict[str, list[int]] = {}
-        for i, (_, body, _, ks) in enumerate(items):
+        for i, (_, body, _, ks, _a) in enumerate(items):
             for k in (sorted(ks, key=len)[-2:] or [body[:10]]):
                 buckets.setdefault(k, []).append(i)
         pairs = sorted({pr for idxs in buckets.values() if len(idxs) > 1
@@ -465,6 +470,7 @@ def clusters(posts: list[dict], thr: float = CLUSTER_THR,
             n_hedge=sum(1 for p in rows if is_hedged(p.get("text") or "")),
             n_stance=n_stance,
             cohesion=round(sum(sims) / len(sims), 3) if sims else 1.0,
+            n_anchor=sum(1 for i in idxs if items[i][4]),
         )
         out.append(c)
 
@@ -545,7 +551,13 @@ def tier(c: "Cluster", n_posts: int = 0) -> tuple[str, bool]:
     """
     need_s = _need_spread(n_posts or c.n_posts or c.spread, SUSPECT_SPREAD, 5, 0.25)
     need_c = _need_spread(n_posts or c.n_posts or c.spread, CHECK_SPREAD, 4, 0.15)
-    if c.spread >= need_s and c.cohesion >= SUSPECT_COH:
+    # 断言门槛（2026-11-27 用户定）：升到「未核实说法」要**断言句 ≥2 且其中 ≥1 条带锚点**。
+    # 理由：sentence 模式下只用锚点做硬门槛，把未核实率压到 3.9%（设计区间 5~12%），
+    # 而「某乳业公司用皮革掺奶粉」这类改写式断言语料里到处都是，却没有数字可锚。
+    # 折中：弱断言可以进候选（claim_sentence_weak），但**单条弱断言永不单独成案** ——
+    # 至少要两个人各自陈述，且其中一个人给了时间/金额/机构/转述来源之一。
+    ok_claim = c.n_anchor >= 1 and c.n_posts >= 2
+    if c.spread >= need_s and c.cohesion >= SUSPECT_COH and ok_claim:
         return VERDICT_HIT, True
     if c.spread >= need_c and c.cohesion >= CHECK_COH:
         return "需核查", False
@@ -627,6 +639,45 @@ _OPINION = re.compile(
 _ANCHOR = re.compile(
     r"\d{4}\s*年|\d{1,2}\s*月\s*\d{1,2}\s*日|\d+\s*(万|亿|元|块|人|岁|天|小时|%|％)"
     r"|据.{0,8}(报道|通报|消息|调查|称)|官方|警方|法院|通报|公司|医院|学校|政府")
+
+
+def has_anchor(text: str) -> bool:
+    """这句话有没有「可核查的锚点」。
+
+    和 `claim_sentence` 的判定保持一致：时间/金额/机构/转述来源算锚点；
+    **一句里出现两个数字也算**（「标290实际只有250」本身就是可核查的对比）。
+    2026-11-27 抽这一层，是因为 tier 里要按锚点数分档，两处判定必须同源（R4）。
+    """
+    t = text or ""
+    if _ANCHOR.search(t):
+        return True
+    return len(re.findall(r"\d+(?:\.\d+)?", t)) >= 2
+
+
+def claim_sentence_weak(body: str) -> str:
+    """宽松版断言抽取：不要求锚点，只要**像一句陈述**。
+
+    为什么需要它（2026-11-27）：`sentence` 模式下，锚点够不上阈值 3 的帖一律不进
+    候选，实测把未核实率压到 3.9%（设计区间 5~12%），11-27 有 30 个议题停在
+    「需核查」。可核查的说法并不都带数字——「某乳业公司用皮革水解蛋白冒充奶粉」
+    这类改写式断言正是谣言最常见的形态。
+
+    所以这里退一档：长度 10~60、不是问句、不是纯情绪、不是网文/自述，
+    就当成「弱断言」收进来，**是否升到 `未核实` 交给簇级判**（tier 里要求
+    断言句 ≥2 且其中至少 1 条带锚点）。单条弱断言永远不会单独成案。
+    """
+    best = ""
+    for s in _SENT_SPLIT.split(body or ""):
+        s = (s or "").strip(" 　	，,、")
+        if not (10 <= len(s) <= 60):
+            continue
+        if s.endswith(("?", "？")) or _NARRATIVE.match(s) or _OPINION.search(s):
+            continue
+        if re.sub(r"#[^#]{1,40}#", "", s).strip() and len(re.sub(r"#[^#]{1,40}#", "", s).strip()) < 8:
+            continue
+        if len(s) > len(best):
+            best = s
+    return best
 
 
 def claim_sentence(body: str) -> str:
