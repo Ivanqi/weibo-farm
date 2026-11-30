@@ -25,6 +25,8 @@
 """
 from __future__ import annotations
 
+from src import nums as NU
+
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -44,6 +46,7 @@ CRIT_LABEL = {
 from src.mongo_store import parse_when
 
 from src.evidence.card import dbref  # 统一 MongoStore / Database
+from src import safe
 
 def _s(v, nd: int = 3) -> str:
     if isinstance(v, float):
@@ -103,7 +106,7 @@ def _posts_of(db, mids: list[str], uids: list[str], topic: str = "",
                                   "fetched_at": 1, "when": 1, "topic": 1}).limit(200))
     want = set(mids)
     rows.sort(key=lambda r: (0 if r.get("mid") in want else 1,
-                             -int(r.get("followers") or 0)))
+                             -NU.to_int(r.get("followers"))))
     return rows
 
 
@@ -150,13 +153,15 @@ def _batch_posts(db, uids: list[str], limit: int = 12) -> list[dict]:
                 v = cache.get(str(r.get("uid")) or "")
                 if v and isinstance(v.get("fans"), (int, float)):
                     r["followers"] = v["fans"]
-    except Exception:                                  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     rows.sort(key=lambda r: str(r.get("when") or ""))
     return rows
 
 
-def _campaign_of(db, topic: str, mids: list[str]) -> dict:
+def _campaign_of(db, topic: str, mids: list[str], anchor_text: str = "",
+                 seed_mid: str = "") -> dict:
     """这条判定所属的战役（靶子 + 叙事 + 时间窗）。
 
     为什么卡片里要带战役：同一批证据在「单窗口」和「跨 8 天的一场战役」里
@@ -174,14 +179,69 @@ def _campaign_of(db, topic: str, mids: list[str]) -> dict:
                                    "topic_rel": {"$ne": False}},
                                   {"_id": 0, "mid": 1, "uid": 1, "name": 1, "text": 1,
                                    "topic": 1, "followers": 1, "followers_src": 1,
-                                   "fetched_at": 1}))
+                                   "fetched_at": 1, "seed": 1,
+                                   "when": 1, "when_ts": 1}))
         camps = CP.build(rows, terms=targets_for(topic), min_posts=CP.MIN_POSTS)
+        # ── 锚点叙事口径（2026-11-29 修）：战役必须挂在「锚点那条说法」上。
+        # 旧口径把话题桶里的每个文本簇都叫一场战役，于是「13 场」其实是 13 件
+        # 不同的事（美国华人公园 / 巴黎留学 / 董明珠 / 神舟…），而「相邻两场
+        # 账号重合」对不相干的两件事恒为 0 —— 那数字不是发现，是必然。
+        _anc = {"anchor_days": 0, "anchor_rounds": [], "anchor_overlap": None,
+                "anchor_posts": 0, "anchor_uids": 0, "anchor_skel": ""}
+        try:
+            from src import generator as G
+            # ① 首选：锚点是「原帖」时，重复 = 同一原帖在不同日子被不同批次转发。
+            #    这比文本骨架可靠：转发体的正文往往只有「转发微博」四个字，
+            #    真正重复的东西是那条原帖本身。
+            _same = []
+            if seed_mid:
+                _same = [pp for pp in rows if str(pp.get("seed") or "") == seed_mid]
+                if not any(str(pp.get("mid") or "") == seed_mid for pp in _same):
+                    _seed_row = _one_post(db, seed_mid)
+                    if _seed_row:
+                        _same = _same + [dict(_seed_row, seed=seed_mid)]
+            _sk0 = G.skeleton(anchor_text or "")
+            if not _same and _sk0:
+                _g0 = G.grams(_sk0)
+                for _p in rows:
+                    _sk = G.skeleton(_p.get("text") or "")
+                    if not _sk:
+                        continue
+                    if G.jac(G.grams(_sk), _g0) >= 0.55:
+                        _same.append(_p)
+            if _same:
+                    _byday: dict[str, list[dict]] = {}
+                    for _p in _same:
+                        # 用**发布时间**分轮次：抓取日会把几天前发的帖都算成今天。
+                        _t = float(_p.get("when_ts") or _p.get("fetched_at") or 0)
+                        _d = time.strftime("%m-%d", time.localtime(_t))
+                        _byday.setdefault(_d, []).append(_p)
+                    _days = sorted(_byday)
+                    _rounds, _prev = [], set()
+                    for _d in _days:
+                        _u = {str(x.get("uid") or "") for x in _byday[_d] if x.get("uid")}
+                        _ov = None if not _prev else len(_u & _prev) / max(1, len(_u | _prev))
+                        _txts = [(x.get("text") or "") for x in _byday[_d]]
+                        _rounds.append({"day": _d, "n_posts": len(_byday[_d]),
+                                        "n_uids": len(_u), "overlap_prev": _ov,
+                                        "sample": (max(_txts, key=len) if _txts else "")})
+                        _prev = _u
+                    _anc.update({
+                        "anchor_days": len(_days), "anchor_rounds": _rounds,
+                        "anchor_posts": len(_same),
+                        "anchor_uids": len({str(x.get("uid") or "") for x in _same if x.get("uid")}),
+                        "anchor_skel": _sk0,
+                        "anchor_overlap": (_rounds[-1].get("overlap_prev") if len(_rounds) >= 2 else None),
+                    })
+        except Exception as _e:                            # noqa: BLE001
+            print("  ! 锚点叙事统计失败 %s: %s" % (type(_e).__name__, _e))
+
         if not camps:
             # 没有战役时也要说清「为什么没有」：是候选太少，还是这议题根本没聚出团。
             kept = [p for p in rows if len(CP._body(p.get("text") or "")) >= CP.MIN_CHARS]
             mx = max((len(g) for g in CP._cluster(kept)), default=0)
-            return {"n_camps": 0, "max_group": mx,
-                    "n_kept": len(kept), "n_rows": len(rows)}
+            return {"n_camps": 0, "max_group": mx, "list": [],
+                    "n_kept": len(kept), "n_rows": len(rows), **_anc}
         want = set(mids)
 
         def overlap(c) -> int:
@@ -207,7 +267,8 @@ def _campaign_of(db, topic: str, mids: list[str]) -> dict:
                 first_seen = best.get("first_seen") or ""
                 last_seen = best.get("last_seen") or ""
                 seen_uids = len(best.get("uids") or [])
-        except Exception:                                  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
         # 每一场都留下来：读者要核对「这 12 场是不是同一门生意」，就必须能逐场看。
         # 排序按时间（days 升序），并算「与上一场的账号重合」—— 换号速度就是从这里读的。
@@ -243,6 +304,8 @@ def _campaign_of(db, topic: str, mids: list[str]) -> dict:
             "kid": kid, "first_seen": first_seen, "last_seen": last_seen,
             "seen_uids": seen_uids, "overlap": overlap(c),
             "list": _lst,
+            # 锚点叙事口径（2026-11-29）：anchor_days/anchor_rounds/anchor_overlap
+            **_anc,
         }
     except Exception:                                      # noqa: BLE001
         return {}
@@ -303,7 +366,7 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
     for g in (b.get("dup_groups") or []):
         b_uids += list(g.get("uids") or [])
     batch_posts = _batch_posts(db, b_uids)
-    camp = _campaign_of(db, topic, [p.get("mid") for p in posts if p.get("mid")] + mids)
+    camp = {}          # 锚点算出来之后再算战役（战役只认锚点那条说法）
 
     # --- 锚点：这条判定指的是**哪一件事**（2026-11-27 留学生卡事故后加的）
     # 事故：战役写「董明珠谈留学生招聘」、同骨架簇写「南京韩国英烈」、
@@ -349,6 +412,10 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
         anchor_posts = _hit
     anchor_posts = [p for p in batch_posts
                     if (not a_kind or a_kind == "seed") and anchor and str(p.get("seed") or "") == seed_mid]
+    # 战役层要用「锚点正文」当叙事键：只有同一条说法重复出现，才谈得上换号速度。
+    camp = _campaign_of(db, topic, [p.get("mid") for p in posts if p.get("mid")] + mids,
+                        anchor_text=(anchor.get("text") or ""),
+                        seed_mid=str(anchor.get("seed") or ""))
     # 锚点跟本议题是不是一回事？
     # 2026-11-27 的教训：留学生那个词条下，12 个连号号转的是环球时报「中剧出海」的帖，
     # 与留学生毫无关系。判据抓到的「阵型」是真的，但它发生**在另一件事上**。
@@ -489,7 +556,8 @@ def _pub_ts(p: dict) -> float:
     if w:
         try:
             return time.mktime(time.strptime(w, "%a %b %d %H:%M:%S %z %Y")) - 8 * 3600.0
-        except Exception:                          # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
     v = p.get("at")
     return float(v) if isinstance(v, (int, float)) else 0.0
@@ -734,439 +802,6 @@ def _gen_block(w, c: dict) -> None:
     w("")
 
 
-def _render_legacy(c: dict) -> str:
-    if not c.get("ok"):
-        return "（没有这条判定：%s）" % c.get("why")
-    L: list[str] = []
-    w = L.append
-    w("# 证据卡 · %s · %s · %s" % (c["topic"], c["module"], c["day"]))
-    w("")
-    w("生成时间：%s" % datetime.now(CST).strftime("%Y-%m-%d %H:%M"))
-    w("")
-    cp = c.get("campaign") or {}
-    w("## 0. 战役（这条判定属于哪一场）")
-    w("")
-    anc = c.get("anchor") or {}
-    # 文本锚点没有 seed，所以不能再拿 `seed` 当开关（第一版就是这么吞掉整段的）
-    if anc.get("seed") or anc.get("kind") == "text":
-        if anc.get("kind") == "text":
-            # 没有共同原帖：真凭据是「同一个号把同一段话反复发」。
-            # 大女主卡 2026-11-27 就被这里坑过：结论写「阵型」，点开只有盐言剧场一个号。
-            w("**本案锚点（先看这个）**：没有共同转发的原帖；证据是**同一个号在反复发同一段** —— %s（uid %s）"
-              % (anc.get("name") or "？", anc.get("uid") or "？"))
-            w("")
-            w("这个号在本窗口里发了 **%d** 条，相邻两条的相似度 %.2f · 主页：%s" % (
-                anc.get("n_posts") or 0, anc.get("overlap") or 0.0, anc.get("url") or "？"))
-            w("")
-            w("**注意：这是单账号复读（推广号/内容农场），不是一批号被同时唤起 —— "
-              "判据把它叫「同号复读（单账号）」，不叫阵型。**")
-        else:
-            w("**本案锚点（先看这个）**：这批号共同转发的是同一条 —— %s" % (
-                anc.get("name") or "（作者没取到）"))
-        w("")
-        if anc.get("text"):
-            w("> %s" % anc["text"].replace("\n", " ")[:160])
-        else:
-            w("> （原帖正文没落到库里，只有 mid —— 这一条必须点开核对）")
-        w("")
-        # 「原帖：… 被 N 个号转发」只对 seed 锚点成立；文本锚点没有原帖，
-        # 印出来就是「发布 ？· 被 1 个号转发」这种读者一眼看出是模板的东西。
-        if anc.get("kind") != "text":
-            w("原帖：%s · 发布 %s · 被这一批 **%d** 个号转发" % (
-                anc.get("url"), _when(anc.get("when_ts")) if anc.get("when_ts") else "？",
-                anc.get("n_uids") or 0))
-        w("")
-        w("")
-        if c.get("anchor_offtopic"):
-            # 锚点是「另一件事」：判据抓到的阵型/复读是真的，但它发生在这个词条之外。
-            # 留学生词条 2026-11-27 就是这样：12 个连号号转的是环球时报「中剧出海」。
-            w("")
-            w("> ⚠ **锚点内容里没有「%s」—— 这批号在转的是另一件事。**"
-              "本卡能证明的是「这批号存在、且在同一分钟里转发同一条」，"
-              "**不能**证明「%s 这个议题正在被有组织地推」。"
-              "要判后者，得先找到转发内容本身与本议题相关的批次。" % (c["topic"], c["topic"]))
-            w("")
-        w("**下面这段「战役」是这个搜索话题的整体背景，不是本案的对象。"
-          "判本案时以锚点为准 —— 话题里混进来的通稿、时事、名人帖都与它无关。**")
-        w("")
-    if not cp:
-        w("（战役聚类没跑出来：该议题 7 天内没有可用的帖子）")
-    elif not cp.get("n_camps"):
-        w("这个议题没有聚出战役：7 天内 %s 条帖、去转发链后可用 %s 条，"
-          "最大的同稿组只有 %s 条（门槛 %d 条）。" % (
-              _s(cp.get("n_rows")), _s(cp.get("n_kept")),
-              _s(cp.get("max_group")), 4))
-        w("")
-        w("**这本身是信息**：说明该议题的讨论是分散的，没有「同一套说法反复出现」。"
-          "下面的证据只能算单点，不能当成一场战役的一部分。")
-    else:
-        w("| 项 | 值 |")
-        w("|---|---|")
-        w("| 靶子 | %s |" % (cp.get("target") or "（帖里没有明确靶子）"))
-        _narr = cp.get("sample") or ""
-        w("| 叙事 | %s |" % ("“%s…”" % _narr[:46]))
-        if anc.get("text") and _narr and anc["text"][:16] not in _narr:
-            w("| ⚠ 叙事≠锚点 | 上面是话题里最热的帖；本案锚点是「%s」 |"
-              % anc["text"].replace("\n", " ")[:32])
-        if anc.get("seed"):
-            w("| 锚点规模 | **%d 个号**转发同一条（话题级规模 %s 帖 / %s 号，仅作背景） |" % (
-                anc.get("n_uids") or 0, _s(cp.get("n_posts")), _s(cp.get("n_uids"))))
-        else:
-            w("| 规模 | %s 帖 / %s 个账号 |" % (_s(cp.get("n_posts")), _s(cp.get("n_uids"))))
-        w("| 时间窗 | %s 天（跨度 %s 天）· 首次 %s · 最近 %s |" % (
-            _s(cp.get("days")), _s(cp.get("span_days")),
-            _when(cp.get("first_seen")) or "本次首见", _when(cp.get("last_seen")) or "—"))
-        j = cp.get("uid_jaccard")
-        w("| 换号速度 | %s |" % (
-            "只有一次出现，无法比较" if j is None or float(j) < 0
-            else "相邻两次账号重合 %.2f（越低越像换号）" % float(j)))
-        w("| 账号结构 | 低粉 %s%% · 搬运号 %s%% · 官媒 %s%% |" % (
-            _s(100 * float(cp.get("low_fan_share") or 0), 0),
-            _s(100 * float(cp.get("bot_share") or 0), 0),
-            _s(100 * float(cp.get("media_share") or 0), 0)))
-        ks = c.get("kinds") or {}
-        if ks.get("n"):
-            w("| 号的分档 | 政务 %d · 媒体 %d · 机构 %d · 个人 %d（已核验 %d 个号，按名字判） |" % (
-                ks.get("c_gov", 0), ks.get("c_media", 0), ks.get("c_org", 0),
-                ks.get("c_person", 0), ks.get("n", 0)))
-            if ks.get("c_gov", 0) or ks.get("c_media", 0):
-                w("| 怎么读 | 上面这 %d 个号里政务/媒体占 %.0f%% —— 这类号发同一段是"
-                  "**运营模板与通稿分发**，与「人肉投放」要分开看 |" % (
-                      ks.get("n", 0), 100 * (ks.get("gov", 0.0) + ks.get("media", 0.0))))
-        w("| 复制程度 | 逐字同稿占 %s%% |" % _s(100 * float(cp.get("verbatim_share") or 0), 0))
-        if cp.get("kid"):
-            w("| 台账 | 已登记 `%s`（累计见过 %s 个号） |" % (cp["kid"][:12], _s(cp.get("seen_uids"))))
-        else:
-            w("| 台账 | **本次新登记的战役** |")
-        w("| 本卡证据与之重合 | %s 帖 |" % _s(cp.get("overlap")))
-    w("")
-    w("怎么读这一段：**同一窗口的 20 条同稿，如果只出现在一天，可能是一次转载；"
-      "出现在 8 天、每次换一批号，才叫战役。** 换号速度那一栏就是分界线。")
-    w("")
-    w("## 1. 结论")
-    w("")
-    w("| 项 | 值 |")
-    w("|---|---|")
-    w("| 结论 | **%s** |" % (c["verdict"] or "（无）"))
-    w("| 分值 | %s |" % _s(c["score"]))
-    w("| 是否报警 | %s |" % ("是" if c["alarm"] else "否（命中证据但未达报警线）"))
-    _win = "%s 帖" % _s(c["n_posts"])
-    if c.get("n_uids"):
-        _win += " / %s 个账号" % _s(c["n_uids"])
-    w("| 窗口 | %s |" % _win)
-    w("| 触发信号 | %s |" % ("、".join(CRIT_LABEL.get(s, (s, ""))[0] for s in c["signals"])
-                            or "（无）"))
-    w("")
-    # 结论旁边写一句「这句话到底说多大」：读者最容易被「矩阵」这种词带跑，
-    # 所以把规模、时间跨度、账号数当场摆出来，让他自己判断这话配不配。
-    _b = c.get("batch") or {}
-    if "矩阵" in (c["verdict"] or "") or "批次" in (c["verdict"] or ""):
-        _n = len(_b.get("batch_uids") or [])
-        _sp = _b.get("span_h")
-        _txt = "本次证据是 **%d 个号**" % _n if _n else "本次证据是名单内的账号"
-        if isinstance(_sp, (int, float)):
-            _txt += "，发布时间跨度 **%.0f 分钟**" % (_sp * 60)
-        _txt += "。规模决定用词：3~4 个号 + 几分钟内齐发，是「一小批号被同时唤起」；"
-        _txt += "几十个号跨多天反复出现，才配叫矩阵。"
-        w(_txt)
-        w("")
-    w("## 2. 依据（含未命中的反证）")
-    w("")
-    w("| 判据 | 含义 | 本次 | 命中 |")
-    w("|---|---|---|---|")
-    if c["module"] == "rumor":
-        ds = c.get("discourse") or {}
-        _cls = ds.get("clusters") or []
-        w("| 断言簇 | 同一段可核查说法的聚团数（全窗断言 %s 条） | %s 个 | %s |" % (
-            _s(ds.get("n_claims")), _s(len(_cls)), "✓" if _cls else "—"))
-        if _cls:
-            c0 = _cls[0]
-            w("| 扩散面 | 最大簇里有多少个不同账号在传 | %s 个号 / %s 帖 | %s |" % (
-                _s(c0.get("spread")), _s(c0.get("posts")),
-                "✓" if int(c0.get("spread") or 0) >= 10 else "—"))
-            w("| 同稿度 | 簇内文字一致程度（cohesion） | %.2f | %s |" % (
-                float(c0.get("cohesion") or 0),
-                "✓" if float(c0.get("cohesion") or 0) >= 0.55 else "—"))
-            w("| 来源 | 说法里带出处（「据…报道」）的帖数 | %s | — |" % _s(c0.get("material", 0)))
-            w("| 对冲 | 带「疑似/网传/未经证实」的帖数 | %s | — |" % _s(c0.get("hedge", 0)))
-        _g = ds.get("gate") or {}
-        if _g.get("n_considered"):
-            # 句级分类器会挡掉大量「不是事实主张」的句子（卫生巾那议题 88% 是电商文案）。
-            # 挡住多少必须写在卡上：否则读者无法判断「断言 3 个」是全量还是残余。
-            w("| 过闸 | 句级分类器放行 / 候选句数 | %s / %s 句 | — |" % (
-                _s(_g.get("n_kept")), _s(_g.get("n_considered"))))
-            if int(_g.get("n_refill") or 0) > 0:
-                w("")
-                w("⚠ 本议题过闸后不足下限（%s 句），已按「最像事实主张」补回 **%s 句**——"
-                  "补回来的句子没过闸，结论权重应当打折。" % (
-                      _s(_g.get("floor")), _s(_g.get("n_refill"))))
-        w("")
-        w("**这张表判的是「有一条可核查的说法正在被传」，不是「这话是假的」**——"
-          "真伪要拿权威源对照，我们只做形态。也**不含账号协同判据**：传的人多不等于有人在组织。")
-        w("")
-        if _cls:
-            w("最大簇的说法：")
-            w("")
-            w("> %s" % " ".join(str(_cls[0].get("claim") or "")[:160].split()))
-            w("")
-        b, bo = c["batch"] or {}, c["bots"] or {}
-        rows = []
-    elif c["module"] != "spam":
-        # 议题级判据判的是「这段话怎么说」，不是「谁在推」。
-        # 原来这里照抄 spam 的六条账号判据，于是狗哨卡上出现
-        # 「批次 — / 共转簇 0 / 阵型 0」——读者会以为我们查过协同并且没查到，
-        # 实际上那条线根本没跑。这是硬错，2026-11-24 用户指出「狗哨是不是水军依据」时发现的。
-        ds = c.get("discourse") or {}
-        _rows = []
-        if "target_share" in ds:
-            _rows.append(("靶子", "帖子指向的靶子占比（议题词表命中）",
-                          "%.1f%%" % (100 * float(ds["target_share"])),
-                          float(ds["target_share"]) >= 0.30))
-        if "neg_ratio" in ds:
-            _rows.append(("褒贬", "有靶子时负面占比",
-                          "%.1f%%" % (100 * float(ds["neg_ratio"])),
-                          float(ds["neg_ratio"]) >= 0.80))
-        if "presup_share" in ds:
-            _rows.append(("预设", "含预设框架词的比例（只展示，不计分）",
-                          "%.1f%%" % (100 * float(ds["presup_share"])), None))
-        if "abstract_ratio" in ds:
-            _rows.append(("抽象", "整活/抽象帖占比（-1 = 还没跑模型）",
-                          ("%.1f%%" % (100 * float(ds["abstract_ratio"])))
-                          if float(ds["abstract_ratio"]) >= 0 else "未运行", None))
-        if "shot_share" in ds:
-            _rows.append(("截图", "带图帖里截图转述的占比（分母是带图帖）",
-                          "%.1f%%（%s/%s 张）" % (100 * float(ds["shot_share"]),
-                                                 _s(ds.get("shot_n")), _s(ds.get("shot_pic_n"))), None))
-        for name, desc, val, hit in _rows:
-            w("| %s | %s | %s | %s |" % (name, desc, val,
-                                         "—" if hit is None else ("✓" if hit else "—")))
-        w("")
-        w("**本卡不含账号协同判据**（批次 / 跨帖号 / 共转簇 / 阵型）。那些判的是「谁在推」，"
-          "属于水军线；议题级判定只判「这段话怎么说」，两者不是一个问题 —— 要协同证据看 spam 线的卡。")
-        w("")
-        b, bo = c["batch"] or {}, c["bots"] or {}
-        rows = []
-    else:
-        b = c["batch"] or {}
-        bo = c["bots"] or {}
-        rows = [
-        ("batch", "连号段 %s%% · 跨号同稿 %s 号 / %s" % (
-            _s(100 * float(b.get("coverage") or 0), 0), _s(b.get("dup_accounts", 0)),
-            _s(b.get("dup_share", 0), 2)), bool(b.get("hit"))),
-        ("bots", "名单内 %s 帖 / %s 号（名单共 %s 个）" % (
-            _s(bo.get("n", 0)), _s(bo.get("n_uids", 0)), _s(bo.get("roster", 0))),
-         bool(bo.get("hit"))),
-        ("cross", "低粉跨帖号 %d 个（占原帖 %.2f）" % (
-            sum(1 for x in c["cross"] if (x.get("fans") or 0) < 100 and (x.get("seeds") or 0) >= 3),
-            (sum(1 for x in c["cross"] if (x.get("fans") or 0) < 100 and (x.get("seeds") or 0) >= 3)
-             / max(1, len(c["cross"]))) if c["cross"] else 0.0),
-         "cross" in c["signals"]),
-        ("cluster", "共转簇 %d 个" % len(c["clusters"]), "cluster" in c["signals"]),
-        ("formation", "阵型 %d 个" % len(b.get("formations") or []), "formation" in c["signals"]),
-    ]
-    for key, val, hit in rows:
-        name, desc = CRIT_LABEL.get(key, (key, ""))
-        w("| %s | %s | %s | %s |" % (name, desc, val, "✓" if hit else "—"))
-    w("")
-    w("## 3. 原始材料")
-    w("")
-    if c["dup_groups"]:
-        w("### 跨账号同稿")
-        w("")
-        for g in c["dup_groups"]:
-            w("- %s：%d 个号发同一段（占窗口 %.0f%%）" % (
-                "、".join(g["names"][:4]) or "（无名）", g.get("n") or len(g["uids"]),
-                100 * float(g.get("share") or 0)))
-    if c["segments"]:
-        w("")
-        w("### 连号段（uid 相邻 = 同批注册）")
-        w("")
-        for seg in c["segments"]:
-            # cohort 给的是 [首个 uid, 末个 uid, 个数]，不是 uid 列表
-            _u = seg.get("uids") or []
-            if len(_u) == 3 and isinstance(_u[2], int):
-                w("- `%s` ~ `%s`（%d 个号连号）" % (_u[0], _u[1], _u[2]))
-            else:
-                w("- %s（%d 个号）" % ("、".join(str(x) for x in _u[:6]), len(_u)))
-    if c["bots"].get("hit"):
-        w("")
-        w("### 已知搬运号（主页核验过：几十秒一帖、数万帖）")
-        w("")
-        w("- 窗口内 %s 帖来自 %s 个名单内账号" % (_s(c["bots"].get("n")),
-                                                  _s(c["bots"].get("n_uids"))))
-    if c["cross"]:
-        w("")
-        w("### 跨帖号（同一低粉号在 ≥3 条原帖下出现）")
-        w("")
-        w("| 账号 | 粉丝 | 跨原帖数 |")
-        w("|---|---|---|")
-        for x in c["cross"]:
-            w("| %s | %s | %s |" % (x.get("name") or x.get("uid"), _s(x.get("fans")),
-                                    _s(x.get("seeds"))))
-    w("")
-    # 同骨架簇：先给锚点内的（这才算本案证据），话题级那一段降级为背景。
-    _anchor_gen_block(w, c)
-    _gen_block(w, c)
-    bp = c.get("anchor_posts") or c.get("batch_posts") or []
-    bt = c.get("batch") or {}
-    if bp:
-        span = bt.get("span_h")
-        if span is None:
-            # 库里旧行没有 span_h：直接用这批帖的发布时间现算，别让卡片说「无法计算」。
-            ts = [parse_when(x.get("when") or "") for x in bp]
-            ts = [t.timestamp() for t in ts if t]
-            if len(ts) >= 2:
-                span = round((max(ts) - min(ts)) / 3600.0, 2)
-                bt["span_h"] = span
-                bt["long_span"] = span > 6.0
-        w("### 批次证据：同批号**实际发的帖**（这才是证据）")
-        w("")
-        if span is None:
-            w("发布时间跨度：**无法计算**（缺 `when`）—— 不能据此说是「一次齐发」。")
-        else:
-            w("发布时间跨度：**%.2f 小时**" % span)
-            if not bt.get("long_span"):
-                w("（在 %.0f 小时以内，属于一次齐发）" % 6)
-            if bt.get("long_span"):
-                w("")
-                w("⚠ 跨度超过 %.0f 小时：这批号是**长期反复搬运**同一份稿，"
-                  "不是某次战役里被同时唤起。" % 6)
-        w("")
-        for p in bp[:8]:
-            txt = (p.get("text") or "").replace("\n", " ")[:56]
-            w("- **%s**（uid %s · 粉 %s · 赞 %s） 发布 **%s** · 抓取 %s" % (
-                p.get("name") or p.get("uid"), p.get("uid"), _s(p.get("followers")),
-                _s(p.get("likes")), _when(p.get("when")), _when(p.get("fetched_at"))))
-            w("  - %s" % txt)
-            w("  - https://m.weibo.cn/detail/%s" % p.get("mid"))
-        w("")
-    # 批次号的账号画像（只读缓存）：这批号「是谁」——性别/粉丝/注册日/属地/无头像。
-    ppl = c.get("people") or {}
-    pf = c.get("profiles") or {}
-    _evn = len(c.get("ev_uids") or [])
-    _ln2 = len(c.get("link_uids") or [])
-    w("### 批次号的账号画像（这批号是些什么号 · 证据涉及 %d 个号）" % _evn)
-    w("")
-    if _ln2 > _evn:
-        w("> 口径：本节只核**证据表里出现过的那 %d 个号**。另有关联号 %d 个"
-          "（跨帖号 / 同段文本 / 核验名单内），它们不是本卡证据，只作背景，没逐个核。"
-          % (_evn, _ln2 - _evn))
-        w("")
-    if ppl.get("n"):
-        # 全量核验（people.verify）：性别/年龄/属地/注册日逐个问过，不是「缓存里恰好有谁」
-        try:
-            from src.evidence import people as PP2
-            for _ln in PP2.lines(ppl):
-                w(_ln)
-            w("")
-            w("| 账号 | uid | 性别 | 年龄 | 属地 | 注册日 | 粉丝 |")
-            w("|---|---|---|---|---|---|---|")
-            for _r in (ppl.get("rows") or []):
-                w("| %s | %s | %s | %s | %s | %s | %s |" % (
-                    _cut2(_r.get("name") or "?", 14), _r.get("uid"),
-                    {"m": "男", "f": "女"}.get(_r.get("gender"), "?"),
-                    _r.get("age") if _r.get("age") is not None else "未填",
-                    _r.get("ip") or "—", _r.get("reg_day") or "—",
-                    _r.get("fans") if _r.get("fans") is not None else "—"))
-            w("")
-            _domain_rows(w, ppl, c.get("ev_uids"), label="这批号", box=c)
-        except Exception as _e:                            # noqa: BLE001
-            print("  ! 画像渲染失败 %s: %s" % (type(_e).__name__, _e))
-    if not ppl.get("n") and _evn:
-        # 缓存路径必须按「证据涉及的号」重算，否则读者看到 3 行证据、27 个号画像，对不上。
-        # 2026-11-28 彩礼卡：证据表 3 行，画像却写「已核验 8 / 27」。
-        # 注意：核到 0 个也要照实说 0/3，不能退回那个 27 的池子（那是关联号，不是证据）。
-        pf = _profiles_from_cache(c.get("ev_uids") or [])
-        pf["total"] = _evn
-    if not ppl.get("n") and not pf.get("n"):
-        w("已核验 **0 / %d** 个号（属性靠其他链路顺带核，没核到的不编）。"
-          % max(1, pf.get("total") or 0))
-        w("需要现核就单独跑：`bash mongo.sh vet <uid>`（每次一个号一条请求，"
-          "带 `Referer: https://weibo.com/`）。")
-    else:
-        w("已核验 **%d / %d** 个号（属性来自缓存，不再发请求）。" % (pf["n"], pf["total"]))
-        w("")
-        w("| 维度 | 分布 |")
-        w("|---|---|")
-        if pf.get("gender"):
-            w("| 性别 | %s |" % " · ".join("%s %d" % (k, v) for k, v in
-                                        sorted(pf["gender"].items(), key=lambda x: -x[1])))
-        if pf.get("fans"):
-            w("| 粉丝档 | %s |" % " · ".join("%s %d" % (k, v) for k, v in
-                                         sorted(pf["fans"].items(), key=lambda x: -x[1])))
-        if pf.get("ip"):
-            w("| 属地（当前自报 IP） | %s |" % " · ".join("%s %d" % (k, v) for k, v in
-                                                  sorted(pf["ip"].items(), key=lambda x: -x[1])[:5]))
-        if pf.get("reg_day"):
-            w("| 注册日 | %s |" % " · ".join("%s %d" % (k, v) for k, v in
-                                         sorted(pf["reg_day"].items(), key=lambda x: -x[1])[:5]))
-        w("| 无头像/默认头像 | %d 个 |" % pf.get("no_avatar", 0))
-        w("")
-        w("| 账号 | 性别 | 粉丝 | 注册日 | 属地 |")
-        w("|---|---|---|---|---|")
-        for r in pf["rows"][:8]:
-            w("| %s | %s | %s | %s | %s |" % (
-                r.get("name") or r.get("uid"), r.get("gender") or "?",
-                _s(r.get("fans")), r.get("reg_day") or "?", r.get("ip") or "?"))
-        w("")
-        w("> 口径：同一批号指的是「连号段 + 跨号同稿」里被我们抓到的那几个，"
-          "不是全量；性别来自 `container/getIndex`，生日/属地/注册日来自 "
-          "`weibo.com/ajax/profile/detail`（**属地是当前自报 IP，不是注册地**）。"
-          "转发者与互动者画像不在这张卡里——那两层要单独抓转发链与评论区。")
-        w("")
-    w("### 背景样帖（按粉丝排序，**不是证据**）")
-    w("")
-    w("这 12 条用来让你看「这个话题里谁在说话」，它们和上面的结论没有逐条对应关系，")
-    w("所以下面每条都标了**发布时间** —— 时间跨度大的，说明它们分属不同的日子。")
-    w("")
-    if not c["posts"]:
-        w("（detail 里没有带出 mid/uid，只能按议题回查）")
-    for p in c["posts"][:12]:
-        txt = (p.get("text") or "").replace("\n", " ")[:70]
-        w("- `%s` **%s**（粉 %s · 赞 %s · 发布 %s）%s" % (
-            p.get("mid"), p.get("name") or p.get("uid"), _s(p.get("followers")),
-            _s(p.get("likes")), _when(p.get("when")), txt))
-        w("  - https://m.weibo.cn/detail/%s" % p.get("mid"))
-    w("")
-    w("## 4. 读者自己怎么复核")
-    w("")
-    w("```bash")
-    w("bash mongo.sh report %s          # 这条帖的完整档案" % (c["posts"][0]["mid"] if c["posts"] else "<mid>"))
-    w("bash mongo.sh judge %s %s   # 该议题逐帖判定" % (c["topic"], c["day"]))
-    w("```")
-    w("")
-    w("浏览器打开上面任意 `m.weibo.cn/detail/<mid>`，核对三件事：")
-    w("")
-    w("1. 这些账号的**粉丝数**是否与卡片一致（我们自己采的，可能有缺失）")
-    w("2. 同一段文字是否真的**逐字相同**（卡片按 4-gram 包含率 ≥0.85 判同稿）")
-    w("3. 发帖时间是否**集中在同一小时内**（轮换制通常同一时段齐发）")
-    w("")
-    w("## 5. 局限（写清楚，别让读者高估）")
-    w("")
-    w("- 样本量：这一格 %s 帖；低于 8 帖时任何比例都不构成结论。" % _s(c["n_posts"]))
-    w("- 阈值来源：`MIN_CROSS_SEEDS=3`、`MIN_CROSS_COUNT=2`、`BOT_SHARE_MIN=0.15`、")
-    w("  `CONTAIN=0.34` 等是在 2026-11-16~23 的 1802 行真实判定上定的，")
-    w("  设计区间为跨帖号 1~4%、批次 0.5~3%；**这不是准确率**。")
-    w("- 已知误判：正常用户也会在多个原帖下转发（同好）；")
-    w("  新闻通稿会被大量账号逐字搬运（那不是投放，看官媒占比）。")
-    w("- 采集覆盖：全库 88.7% 的账号只出现过一次，窗口外的协同看不到。")
-    w("")
-    return "\n".join(L)
-
-
-# ---------------------------------------------------------------- 一卡一案
-# 2026-11-28：用户第三次说「这张卡读不懂」。
-# 根因不是证据不够，是**一张卡里装了三个不同的事件**：
-#   战役叙事       = 话题里点赞最高的帖（董明珠谈留学生）
-#   话题级同骨架簇 = 话题全窗口聚类（南京保卫战韩国英烈）
-#   批次证据       = 锚点内那些号实际转的帖（环球时报「中剧出海」）
-# 三段各指一件事，读者当然读不出结论。
-#
-# 现在按「一卡一案」重排：有锚点（seed / 同号复读）时只讲那一件事，
-# 五段：这一分钟发生了什么 / 这些号是谁 / 为什么可能不是 / 怎么复核 / 能证明什么。
-# 没有锚点时不编故事，降级成**台账**（只有数字与判定档），个体证据留给 case 卡。
-
-
 def _url_of(mid: str) -> str:
     return ("https://m.weibo.cn/detail/%s" % mid) if mid else ""
 
@@ -1291,6 +926,16 @@ def render_case(c: dict) -> str:
         datetime.now(CST).strftime("%m-%d %H:%M"), c["verdict"], _s(c["score"]),
         "、".join(CRIT_LABEL.get(s, (s, ""))[0] for s in c["signals"]) or "—"))
     w("")
+    # 用户 2026-11-29：「两个文件看起来一样，我读不出改了什么」。
+    # 根因是卡片主键是锚点 —— 锚点不变、证据不变，卡就该长得一样。
+    # 把「主键是什么、哪几段会随时间变」写在卡头，读者才知道该看哪里。
+    _kdesc = (("锚点文本（%s 反复发的那段）" % (anc.get("name") or "?"))
+              if kind == "text"
+              else ("锚点原帖 `%s`（%s）" % (anc.get("seed") or "", anc.get("name") or "?")))
+    w("> **本卡主键**：%s —— 证据表、判断依据、账号画像都由它决定，"
+      "**锚点不变这些段就不该变**；会随时间变的只有「战役」（这条说法又被转了几批）"
+      "和窗口计数。" % _kdesc)
+    w("")
 
     w("## 1. 这一分钟发生了什么")
     w("")
@@ -1351,7 +996,7 @@ def render_case(c: dict) -> str:
             w("> 其中政务/媒体占 %.0f%% —— 这类号发同一段是**运营模板与通稿分发**，"
               "不是人肉投放。" % (100 * (ks.get("gov", 0.0) + ks.get("media", 0.0))))
             w("")
-    _fans = sorted(int(r.get("followers") or 0) for r in rows if r.get("followers"))
+    _fans = sorted(NU.to_int(r.get("followers")) for r in rows if r.get("followers"))
     if _fans:
         _med = _fans[len(_fans) // 2]
         _low = sum(1 for f in _fans if f < 500)
@@ -1379,77 +1024,57 @@ def render_case(c: dict) -> str:
           "它单靠自己不能证明有人在指挥。")
     w("")
 
-    # 战役层（方法论第 5 点）：这是本议题的第几批，换号快不快。
+    # 战役层（方法论第 5 点）：同一条说法重复出现了几次、每次换不换号。
+    # 2026-11-29 改口径：只认「锚点那条说法」的多次出现，不再把话题桶里的
+    # 一堆互不相干的文本簇当「战役」。
     _cp2 = c.get("campaign") or {}
-    w("### 战役（这是这个议题的第几批）")
+    w("### 战役（这条说法出现过几次）")
     w("")
     w("> **这一段回答什么**：上面证明的是「这一分钟有 N 个号同步」，它回答不了"
-      "「这是不是一门长期生意」。战役把 7 天内**同稿 + 同批号**归成一场，再横向比"
-      "相邻两场的账号重合 —— 重合高＝同一批人反复干；重合接近 0＝每次都换一批新号"
-      "（养号池轮换，这才是投放的常态）。所以「逐场明细」不是给你看流水账，"
-      "它唯一的用途是把「换号速度」算出来。")
+      "「这是不是一门长期生意」。要回答那个问题，需要**同一条说法**在不同日子"
+      "重复出现，并且每次换一批号（养号池轮换）—— 所以这里只统计「与锚点同一条"
+      "说法」的批次，不统计本议题下其他说法。")
     w("")
-    if not _cp2 or not _cp2.get("n_camps"):
-        w("这个议题在 7 天窗口里**只见过这一批号**（或战役聚类没跑出来）—— 没有跨批次可讲。")
+    _days = int(_cp2.get("anchor_days") or 0)
+    _rounds = _cp2.get("anchor_rounds") or []
+    if not _days:
+        w("这条说法没法做骨架比对（正文太短或全是「转发微博」空壳）—— 没有可比的批次。")
+        w("")
+    elif _days == 1:
+        w("这条说法在本议题 7 天里**只出现过 1 次**（%s 帖 / %s 个号，全在 %s）——"
+          "没有第二次，**所以「换号速度」这一次不可计算**。"
+          % (_s(_cp2.get("anchor_posts")), _s(_cp2.get("anchor_uids")),
+             (_rounds[0].get("day") if _rounds else "?")))
+        w("")
+        w("> 别把「重合 0%%」读成「换了一批新号」：那是上一版的口径错误 —— 它把本议题下"
+          "%s 个**互不相干**的文本簇当成「同一门生意的多次」，不同的事当然用不同的人，"
+          "重合必然接近 0。" % _s(_cp2.get("n_camps")))
+        w("")
     else:
-        w("7 天内这个议题聚出 **%s 场**战役（每场 = 一套同稿文案 + 一批号）。"
-          % _s(_cp2.get("n_camps")))
-        _j = _cp2.get("uid_jaccard")
-        if _j is not None and float(_j) >= 0:
-            w("")
-            w("**换号速度**：相邻两批的账号重合 **%.0f%%** —— %s" % (
-                100 * float(_j),
-                "换了一批新号（更像投放/养号池）" if float(_j) < 0.3
+        w("这条说法在本议题 7 天里出现 **%s 次**（跨 %s 天，累计 %s 帖 / %s 个号）。"
+          % (_s(_days), _s(_days), _s(_cp2.get("anchor_posts")), _s(_cp2.get("anchor_uids"))))
+        w("")
+        _ov0 = _cp2.get("anchor_overlap")
+        if _ov0 is not None:
+            w("**换号速度**：最近两次的账号重合 **%.0f%%** —— %s" % (
+                100 * float(_ov0),
+                "换了一批新号（更像投放/养号池轮换）" if float(_ov0) < 0.3
                 else "还是那批号在干（更像固定小圈子/营销号）"))
-        w("")
-        w("> 单批只能证明「这一分钟有人同步」；**跨批次的换号速度**才回答「这是不是一门长期生意」。")
-    w("")
-
-    # 12 场逐场明细：只给总数不给名单，等于让人信我；给了名单才能自己数。
-    _lst = _cp2.get("list") or []
-    if _lst:
-        w("**逐场明细**（按时间；「与上一场重合」= 两场账号集合的 Jaccard）：")
-        w("")
-        w("| # | 首次 | 末次 | 号 | 帖 | 天数 | 与上一场重合 | 代表句 |")
-        w("|---|---|---|---|---|---|---|---|")
-        for _i, _it in enumerate(_lst[:20], 1):
-            _ov = _it.get("overlap_prev")
-            _ovs = "—" if _ov is None else "%.0f%%" % (100 * float(_ov))
-            w("| %d | %s | %s | %s | %s | %s | %s | %s |" % (
-                _i, _it.get("first_day") or "?", _it.get("last_day") or "?",
-                _s(_it.get("n_uids")), _s(_it.get("n_posts")), _s(_it.get("n_days")),
-                _ovs, _cut2(_it.get("sample") or "", 26)))
-        w("")
-        if len(_lst) > 20:
-            w("（只列前 20 场，共 %d 场）" % len(_lst))
             w("")
-
-        # 同一份稿跨场复用：这才是「文案工厂」的直接证据，单场只能证明「同一份稿被多个号发」。
-        try:
-            from src import generator as G
-            _by = {}
-            for _it in _lst:
-                _sk = G.skeleton(_it.get("sample") or "")
-                if not _sk:
-                    continue
-                _by.setdefault(_sk, []).append(_it)
-            _multi = sorted([(_k, _v) for _k, _v in _by.items() if len(_v) >= 2],
-                            key=lambda kv: -len(kv[1]))
-            if _multi:
-                w("**同一份稿出现在多场里**（跨批次复用骨架 = 文案工厂的直接证据）：")
-                w("")
-                for _k, _v in _multi[:3]:
-                    w("- %d 场：%s ~ %s · 共 %s 个号 · 骨架 `%s`" % (
-                        len(_v), _v[0].get("first_day") or "?",
-                        _v[-1].get("first_day") or "?",
-                        _s(sum(int(x.get("n_uids") or 0) for x in _v)),
-                        _k[:60]))
-                w("")
-            else:
-                w("**没有**同一份稿跨场复用：每场的文案各写各的，重复只发生在同一场内部。")
-                w("")
-        except Exception as _e:                            # noqa: BLE001
-            print("  ! 骨架复用统计失败 %s: %s" % (type(_e).__name__, _e))
+        w("| # | 日期 | 帖 | 号 | 与上一次重合 | 代表句 |")
+        w("|---|---|---|---|---|---|")
+        for _i, _it in enumerate(_rounds[:12], 1):
+            _ov = _it.get("overlap_prev")
+            w("| %d | %s | %s | %s | %s | %s |" % (
+                _i, _it.get("day") or "?", _s(_it.get("n_posts")), _s(_it.get("n_uids")),
+                "—" if _ov is None else "%.0f%%" % (100 * float(_ov)),
+                _cut2(_it.get("sample") or "", 26)))
+        w("")
+    if int(_cp2.get("n_camps") or 0):
+        w("> 口径提示：本议题 7 天内共有 **%s 个不同说法**（话题桶里的文本簇），"
+          "它们不是「同一门生意的 N 次」，只是同一批采集关键词下凑到一起的不同事件 ——"
+          "所以既不算战役，也不进上面的表。" % _s(_cp2.get("n_camps")))
+        w("")
 
     ppl = c.get("people") or {}
     pf = c.get("profiles") or {}

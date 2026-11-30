@@ -110,6 +110,10 @@ def to_doc(mb: dict, keyword: str, domain: str) -> dict:
         "reposts": int(mb.get("reposts_count") or 0),
         "comments": int(mb.get("comments_count") or 0),
         "when": mb.get("created_at") or "",
+        # 三域行原来只有 when 字符串，没写 when_ts —— 下游一律读 when_ts/t，
+        # 于是「同一分钟齐发」恒为 0、域判定永远落在「自然讨论」。
+        # 卡看着正常，其实什么都没测（2026-11-29 发现）。
+        "when_ts": _when(mb),
         "text": raw,
         "by_uid": "",
         "dom_src": "kw:%s" % keyword,          # 从哪个词搜来的（可回溯）

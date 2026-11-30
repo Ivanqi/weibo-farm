@@ -32,6 +32,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from src import safe
 
 # 三个 gold 扫出来三个不同的最优阈值，最后以人工 gold 为准：
 #   留出集（LLM 标）      0.06
@@ -167,7 +168,8 @@ def judge(text: str) -> Verdict:
                 if s < JUXTA_BOOST:
                     s = JUXTA_BOOST
                 reasons.append("并置")
-        except Exception:  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass    # attitude 模型没装/加载失败 → 静默降级成纯 BERT，不报错
     if USE_LAUGH and RE_LAUGH.search(t) and RE_YOU.search(t):
         if s < LAUGH_BOOST:

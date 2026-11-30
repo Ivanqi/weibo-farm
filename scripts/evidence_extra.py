@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.evidence import Card                       # noqa: E402
+from src.evidence import pipeline as PL               # noqa: E402
 from src.evidence.sources import chart, pool         # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 
@@ -19,7 +20,7 @@ def _chart(db, args) -> int:
     real = len(d.get("long", []) or [])
     verdict = "榜单广告位形态" if ad >= 3 else ("榜单真事件" if real >= 10 else "未发现协同")
     scale = "空降 %d · 长尾 %d" % (ad, real)
-    card = Card("chart", "榜单进场", verdict, "窗口 %g 小时 · %s" % (args.hours, scale), chart.render_chart(d))
+    card = PL.build("chart", "榜单进场", d, verdict, "窗口 %g 小时 · %s" % (args.hours, scale))
     p = card.write(db)
     print("卡片 → %s · %s" % (p.relative_to(ROOT), scale))
     return 0
@@ -31,7 +32,7 @@ def _pool(db, args) -> int:
     bots = [g for g in groups if (g.get("n_bots") or 0) >= 2]
     verdict = "商业投放迹象" if bots else ("同模板齐发" if groups else "未发现协同")
     scale = "同稿 %d 组" % len(groups) + ("（含 ≥2 搬运号 %d 组）" % len(bots) if bots else "")
-    card = Card("pool", "内容池分发", verdict, "窗口 %g 天 · %s" % (args.days, scale), pool.render_pool(d))
+    card = PL.build("pool", "内容池分发", d, verdict, "窗口 %g 天 · %s" % (args.days, scale))
     p = card.write(db)
     print("卡片 → %s · %s" % (p.relative_to(ROOT), scale))
     return 0

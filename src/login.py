@@ -28,6 +28,7 @@ import requests
 from .antiban import AccountStore
 from .client import WeiboClient
 from .session import M_WEIBO, PASSPORT, Session
+from src import safe
 
 log = logging.getLogger("wf.login")
 
@@ -187,7 +188,8 @@ def _backup_cookies(cfg, cookies: dict, tag: str = "") -> Path:
                             ensure_ascii=False, indent=2), encoding="utf-8")
     try:
         p.chmod(0o600)
-    except Exception:  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     return p
 

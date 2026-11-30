@@ -29,6 +29,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from src import safe
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -55,7 +56,8 @@ def _load_cache() -> dict:
         if CACHE.exists():
             try:
                 _cache.update(json.loads(CACHE.read_text(encoding="utf-8")))
-            except Exception:                       # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
         _cache.setdefault("_v", 1)
     return _cache
@@ -65,7 +67,8 @@ def save_cache() -> None:
     try:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(json.dumps(_cache, ensure_ascii=False), encoding="utf-8")
-    except Exception:                               # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 
@@ -111,7 +114,8 @@ def _fetch(url: str, timeout: int = 15) -> bytes | None:
             })
             if r.status_code == 200 and r.content:
                 return r.content
-        except Exception:                           # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return None
 

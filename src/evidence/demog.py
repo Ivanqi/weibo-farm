@@ -27,6 +27,7 @@ import json
 import os
 import time
 from pathlib import Path
+from src import safe
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / "data" / "vet" / "demog.json"
@@ -60,7 +61,8 @@ def save_cache(c: dict) -> None:
     try:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
-    except Exception:                              # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 
@@ -237,7 +239,8 @@ def detail(get_json, uid: str, cache: dict | None = None) -> dict:
                         y = int(bd.split("-")[0])
                         age = _now_year() - y
                     break
-                except Exception:                  # noqa: BLE001
+                except Exception as e:
+                    safe.skip(__file__, e)
                     continue
             cr = (d.get("created_at") or "")[:19]
             days = None

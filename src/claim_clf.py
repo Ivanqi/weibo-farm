@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
+from src import safe
 
 ROOT = Path(__file__).resolve().parents[1]
 CKPT = ROOT / "models" / "rumor_sent"
@@ -55,7 +56,8 @@ def _load() -> bool:
                 if _t.cuda.is_available():
                     _state["model"].to("cuda")
                     _state["dev"] = "cuda"
-            except Exception:  # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
             return True
         except Exception:  # noqa: BLE001

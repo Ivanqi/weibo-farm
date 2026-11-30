@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from src import safe
 
 ROOT = Path(__file__).resolve().parents[2]
 LOG = ROOT / "article" / "evidence" / "index_history.jsonl"
@@ -35,7 +36,8 @@ def load(path: Path | None = None) -> list[dict]:
             continue
         try:
             row = json.loads(line)
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             continue
         if isinstance(row, dict) and isinstance(row.get("score"), (int, float)):
             out.append(row)

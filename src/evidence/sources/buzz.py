@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
 from scripts import hot_probe as HP                                # noqa: E402
+from src import signals as SG
 from src.cohort import shill_signal                                # noqa: E402
 
 from src.evidence import demog as DG
@@ -100,6 +101,34 @@ _FOCUS["其他"] = [
     "**再看 §2 首发时序**：谁先到场，小号是否早于大V。",
     "**最后看 §3 打榜与 §4 同稿**：成组齐发或逐字同稿才是「有人在组织」的证据。",
 ]
+
+
+import re as _re
+from src import safe
+
+RE_TAG_FULL = _re.compile(r"#[^#\s]{1,30}#")
+
+
+def _own_about(word: str, text: str) -> bool:
+    """这条帖是不是**真的在说这件事**（剥掉话题标签后，正文还提不提）。
+
+    为什么要这个：热搜词条常常被当成流量入口 —— 一条帖把热点话题挂进 `#…#`，
+    正文却写另一件事。按「文本里出现过这个词」收进来，时间线就混进了不相干的人。
+
+    判定：把 `#…#` 全删掉，剩下的正文里要出现词条的核心片段（长度 ≥2 的连续片段
+    任意一个命中即算）。词条本身太短（≤3 字）时放宽为「出现过任意 2 字片段」。
+    """
+    body = RE_TAG_FULL.sub(" ", text or "")
+    body = " ".join(body.split())
+    if not body:
+        return False
+    w = "".join((word or "").split())
+    if not w:
+        return True
+    if len(w) <= 8 and w in body:
+        return True
+    grams = {w[i:i + 3] for i in range(max(1, len(w) - 2))}
+    return any(g in body for g in grams if len(g) >= 2)
 
 
 def _t(ts) -> str:
@@ -282,6 +311,15 @@ def render(c: dict, contrast: str = "") -> str:
 
     # ── 0 结论
     A("## 0. 结论")
+    # 水军总闸（六信号 + 一个总闸，与 det_spam 同一套判据）——
+    # buzz 自己的判定是「这个词条是不是被组织化推送」，这里补一句「过没过水军闸」，
+    # 免得读者要自己去 spam 卡里找（2026-11-30 用户问「buzz 也遵循六信号吗」）。
+    try:
+        if c.get("sig"):
+            A("")
+            A("> %s" % SG.line(c["sig"]))
+    except Exception as e:                                   # noqa: BLE001
+        print("  [buzz] 水军总闸渲染失败：%r" % (e,))
     A("")
     A("- **%s**" % verdict)
     if group:
@@ -348,7 +386,16 @@ def render(c: dict, contrast: str = "") -> str:
     if _lc.get("path"):
         A("## 0.7 同一件事的案卷（这张卡讲「词条」，那张讲「一分钟」）")
         A("")
-        A("- 案卷：`%s`" % _lc["path"])
+        # 2026-11-29：案卷是「有锚点且锚点有链条」才出，热搜词条没有对应议题时
+        # 根本不会生成 —— 无脑印路径就是死链接（用户点开的文件不存在）。
+        from pathlib import Path as _P
+        _cp = str(_lc.get("path") or "")
+        if _cp and _P(_cp).exists():
+            A("- 案卷：`%s`" % _cp)
+        else:
+            A("- 案卷：**这次没有生成**（这个词条当天没有对应的议题报警，或还没跑到）。"
+              "同一件事的分钟级证据要看案卷；需要的话先跑 `bash article.sh case %s`。"
+              % (_lc.get("word") or ""))
         if _lc.get("mid"):
             A("- 案卷锚点：https://m.weibo.cn/detail/%s" % _lc["mid"])
         if _lc.get("why"):
@@ -447,9 +494,25 @@ def render(c: dict, contrast: str = "") -> str:
               es.get("n_posts") or c.get("n") or 0, es.get("n_clusters") or len(ev),
               top["n"], top["n_uids"], top["kind"]))
         A("")
+        # ── 主体闸门：带了这个话题标签、但正文在说别的事的帖，不算「同一件事」。
+        # 实测（2026-11-28 济南医保卡）：「深山里的妖狐」那条正文全是董明珠直播训人，
+        # 只在标签里挂了 #济南医保骂人主播被解除劳动关系# 当流量入口 —— 它进时间线
+        # 会让读者以为它在说济南医保。判据是「剥掉标签之后，正文里还提不提这件事」。
+        _w = (c.get("word") or "")
+        _about, _hitched = [], []
+        for _p in top["rows"]:
+            (_about if _own_about(_w, _p.get("text") or "") else _hitched).append(_p)
+        A("")
+        if _hitched:
+            A("> **借标签蹭流量 %d 条已剔除**：这些帖只把「%s」放在话题标签里，"
+              "剥掉标签后正文说的是别的事（例：%s）。它们对这条热搜是流量入口，"
+              "不是同一件事，不进时间线。" % (
+                  len(_hitched), _w[:14],
+                  " ".join((_hitched[0].get("text") or "").split())[:40]))
+            A("")
         A("| 发布 | 账号 | 粉丝 | 赞 | 正文 |")
         A("|---|---|---|---|---|")
-        for p in sorted(top["rows"], key=lambda x: float(x.get("when") or 0))[:20]:
+        for p in sorted(_about, key=lambda x: float(x.get("when") or 0))[:20]:
             body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:46]
             A("| %s | [%s](%s) | %s | %s | %s |" % (
                 _t(p.get("when")), p.get("name") or p.get("uid"), _link(p.get("mid")),
@@ -533,7 +596,8 @@ def render(c: dict, contrast: str = "") -> str:
                 A("|---|---|")
                 for _line_body in _dl:
                     A(_line_body)
-        except Exception:                                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
         A("")
         A("这才是「受众」而不是「卖方」：§2 那些是发帖的人（营销方/媒体），这里是转发的人。"
@@ -660,25 +724,6 @@ def render(c: dict, contrast: str = "") -> str:
         A("无。都在各写各的——这种情况下「同稿」这条判据帮不上忙，"
           "要靠第 3 段的标签栈齐发。")
     A("")
-
-    # ── 6 连续采样台账（同一个词不同轮次）
-    hist = c.get("hist") or []
-    if hist:
-        A("## 6. 连续采样台账（这个词最近 %d 轮）" % len(hist))
-        A("")
-        A("| 时刻 | 帖 | 低粉 | 零赞 | 打榜 | 号数 | 标签栈 |")
-        A("|---|---|---|---|---|---|---|")
-        for r in hist:
-            A("| %s | %s | %s | %s | %s | %s | %s |" % (
-                _t(r.get("at")), r.get("n_posts"), r.get("low_fan"),
-                r.get("zero_like"), "命中" if r.get("shill_hit") else "-",
-                r.get("shill_accounts") or 0,
-                "→".join((r.get("shill_tags") or [])[:2])))
-        n_hit = sum(1 for r in hist if r.get("shill_hit"))
-        A("")
-        A("这一时段 %d 轮里 **%d 轮命中**——打榜是流式的，单次抓取抓不到不代表不存在，"
-          "这也是为什么要有 `hot_stream` 连续采样。" % (len(hist), n_hit))
-        A("")
 
     # ── 5 复核与局限
     A("## 5. 怎么自己复核 + 这份卡的局限")

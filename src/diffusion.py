@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import time
+from src import safe
 
 COLL = "diffusion_edges"
 MAX_PAGES = 25
@@ -220,7 +221,8 @@ def save(db, mid: str, chain: dict, claim: str = "") -> int:
         db[COLL].create_index([("seed_mid", 1), ("at", 1)])
         db[COLL].create_index([("uid", 1)])
         db[COLL].create_index([("claim", 1)])
-    except Exception:                                        # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     return (r.upserted_count or 0)
 

@@ -35,6 +35,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 
 from . import relevance as _rel
+from src import safe
 
 # 连接串和库名**不写死在这里**。
 #
@@ -201,7 +202,8 @@ def parse_when(s: str) -> datetime | None:
     for fmt in _WHEN_FORMATS:
         try:
             return datetime.strptime(s, fmt)
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             continue
     return None
 
@@ -364,13 +366,15 @@ class MongoStore:
             self.seeds.create_index("mid", unique=True)
             self.seeds.create_index("pulled")
             self.runs.create_index("id", unique=True)
-        except Exception:                                   # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     def close(self) -> None:
         try:
             self.client.close()
-        except Exception:                                   # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     # ------------------------------------------------------------- 帖子
@@ -446,7 +450,8 @@ class MongoStore:
                     _ok, _why = _rel.score(doc["text"], keywords)
                     doc["topic_rel"] = bool(_ok)
                     doc["rel_why"] = _why
-                except Exception:                       # noqa: BLE001
+                except Exception as e:
+                    safe.skip(__file__, e)
                     pass
             _times(doc)
             # 互动数要**持续更新**，不能走 $setOnInsert。
@@ -476,7 +481,8 @@ class MongoStore:
                     self.add_post_stats(mid, doc)
                 if res.upserted_id is not None:
                     added += 1
-            except Exception:                           # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 continue
         return added
 
@@ -700,7 +706,8 @@ class MongoStore:
                  "$setOnInsert": {"mid": mid, "why": why,
                                   "added": time.time(), "last_at": 0.0}},
                 upsert=True)
-        except Exception:                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     def watched(self, limit: int = 10, gap_s: float = 600.0) -> list[dict]:
@@ -731,13 +738,15 @@ class MongoStore:
             self.db["watched"].update_one(
                 {"mid": str(mid)},
                 {"$set": {"last_at": time.time()}, "$inc": {"rounds": 1}})
-        except Exception:                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     def unwatch(self, mid: str) -> None:
         try:
             self.db["watched"].delete_one({"mid": str(mid)})
-        except Exception:                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     def watch_list(self, limit: int = 50) -> list[dict]:
@@ -770,7 +779,8 @@ class MongoStore:
                 self.db.create_collection(
                     name, timeseries=opt, expireAfterSeconds=OBS_KEEP_DAYS * 86400
                 )
-            except Exception:                    # noqa: BLE001  已存在
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
 
     def add_post_stats(self, mid: str, doc: dict) -> None:
@@ -807,11 +817,13 @@ class MongoStore:
                 {"meta.mid": str(mid)}, {"at": 1}, sort=[("at", -1)])
             if last and last.get("at") and last["at"] >= point["at"]:
                 point["at"] = last["at"] + timedelta(milliseconds=1)
-        except Exception:                            # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
         try:
             self.db["post_stats"].insert_one(point)
-        except Exception:                        # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     def _stats_changed(self, mid: str, doc: dict) -> bool:
@@ -1082,7 +1094,8 @@ class MongoStore:
             store = self.client[line_of(module) + self.line_suffix][day]
             try:
                 res = store.update_one({"_key": doc["_key"]}, {"$set": doc}, upsert=True)
-            except Exception:                     # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 continue
             if res.upserted_id is not None or res.modified_count:
                 n_all += 1

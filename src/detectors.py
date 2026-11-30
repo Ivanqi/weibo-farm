@@ -26,10 +26,16 @@ kind="batch"   check(posts) 返回一条聚合 Detection（mid="" ，绑定 topi
 """
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+
+from src import abstract_gate as AG            # noqa: E402
+
+# 抽象判据的第二道闸（模型召回 + 结构化否决）。默认关，改判定要人点头。
+_GATE_ON = os.environ.get("ABSTRACT_GATE", "0") == "1"
 
 @dataclass
 class Detection:
@@ -344,9 +350,25 @@ class AbstractDetector(BaseDetector):
             # 既不丢召回，也不让未成熟的帖冒充「可用素材」。
             likes = int(posts[i].get("likes") or 0)
             lex_hit = bool(m.hit)
-            hit = bool(ok or (lex_hit and likes >= ab.MIN_LIKES))
-            lex_only = bool(lex_hit and not hit)
+            # 形态判定（是否整活），与「能不能用」分开：
+            #   形态 = 旧口径（模型通道 or 词表命中）；
+            #   闸门开启时形态改由 abstract_gate 判（模型召回 + 结构化否决）。
+            raw = bool(ok or lex_hit)
+            if _GATE_ON:
+                gok, gwhy, _gf = AG.judge(texts[i], prob,
+                                          float(getattr(m, "score", 0.0) or 0.0))
+                raw = bool(gok)
+            # 「可用素材」= 形态命中 **且** 热度过门槛（D1 的口径，用户 2026-11-25 定的）。
+            # 闸门只负责放宽/收紧形态判定，不许把 0 赞碎片重新算成可用素材。
+            hit = bool(raw and likes >= ab.MIN_LIKES)
+            # 第二道闸（2026-11-30）：自然分布 100 条随机抽样实测，单靠模型
+            # P .42 / R .23；模型放到 0.10 + 否决（广告/纯标签/纯情绪/太短）
+            # 之后 P .41 / R .54（留出样本 120 条复测 F1 0.30 → 0.47）。
+            # 默认关：它改变的是「判定」，不是「展示」，要人点头才切。
             kinds = list(m.kinds)
+            if _GATE_ON and raw and not hit and not kinds:
+                kinds = ["闸门"]
+            lex_only = bool(raw and not hit)
             if hit and not lex_hit:
                 kinds = ["模型"]
             flags[i] = (hit, prob, kinds, lex_only)

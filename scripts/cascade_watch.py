@@ -53,6 +53,7 @@ from src.config import load                            # noqa: E402
 from src.mongo_store import (MongoStore, default_db, default_uri,  # noqa: E402
                              parse_when)
 from src.session import Session                        # noqa: E402
+from src import safe
 
 CST = timezone(timedelta(hours=8))
 UTC = timezone.utc
@@ -278,7 +279,8 @@ def main() -> int:
             from src import heartbeat as HB
             HB.beat("cascade", items_out=int(got), took_s=time.time() - t0,
                     ok=(failed == 0 or got > 0), extra={"failed": int(failed)})
-        except Exception:  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
         print(f"[{datetime.now(CST):%H:%M:%S}] 采样 {got} 条 · 失败 {failed} · "
               f"用时 {time.time()-t0:.0f}s", flush=True)

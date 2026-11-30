@@ -78,6 +78,7 @@ def _mongo_defaults() -> tuple[str, str]:
     return default_uri(), default_db()
 from src.mongo_store import MongoStore, fan_bucket, kind_of, parse_when
 from src.session import Session
+from src import safe
 
 ROOT = Path(__file__).resolve().parent.parent
 # 抓到的内容直接进 MongoDB，不再落 data/monitor。只有人看的轮次日志还留在磁盘上 ——
@@ -106,7 +107,8 @@ def _roll_logs() -> None:
             continue
         try:
             day = datetime.strptime(d.name, "%Y%m%d")
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             continue
         if day < cutoff:
             try:
@@ -114,7 +116,8 @@ def _roll_logs() -> None:
                     f.unlink()
                 d.rmdir()
                 log(f"  清理过期日志 {d.name}")
-            except OSError:
+            except OSError as e:
+                safe.skip(__file__, e)
                 pass
 
 
@@ -231,7 +234,8 @@ def log(msg: str) -> None:
         try:
             with _round_file.open("a", encoding="utf-8") as fh:
                 fh.write(line + chr(10))
-        except OSError:
+        except OSError as e:
+            safe.skip(__file__, e)
             pass
 
 
@@ -1173,7 +1177,8 @@ def mark_topics(db: MongoStore, topics: list[str], at: float | None = None) -> N
         try:
             db.db["topic_seen"].update_one({"_id": t}, {"$set": {"last_at": now}},
                                            upsert=True)
-        except Exception:                             # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
 
@@ -1295,7 +1300,8 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
                         d.verdict = "同批号转发与本议题无关"
                         d.hit = False
                         d.detail["anchor_offtopic"] = True
-                except Exception:                   # noqa: BLE001
+                except Exception as e:
+                    safe.skip(__file__, e)
                     pass
             row = {"mid": d.mid, "topic": topic, "module": d.module,
                    "score": d.score, "verdict": d.verdict,
@@ -1336,7 +1342,8 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
         if os.environ.get("EVIDENCE_AUTO", "0") not in ("0", "false", ""):
             try:
                 from src import evidence as EV
-                from src.evidence import Card as _Card
+                from src.evidence import Card as _Card        # noqa: F401（旧路径，仅写日志）
+                from src.evidence import pipeline as _PL
                 day = time.strftime("%Y%m%d", time.localtime())
                 from src.evidence import schedule as ES
                 now_ts = time.time()
@@ -1374,8 +1381,8 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
                     scale = ("%d 号 · %s" % (_nbt, ("%g 小时" % _bt["span_h"]) if _bt.get("span_h") else "跨度未知")
                              if _nbt else "%d 帖 / %d 号" % (card.get("n_posts") or 0, card.get("n_uids") or 0))
                     mids = [str(x) for x in (card.get("batch") or {}).get("batch_uids", [])][:50]
-                    _c = _Card("subject", f"{topic}（{d.module}）",
-                               card.get("verdict") or "", scale, EV.render(card))
+                    _c = _PL.raw("subject", f"{topic}（{d.module}）", EV.render(card),
+                                card.get("verdict") or "", scale)
                     _c.evidence_key = "|".join(sorted(mids))     # 跨天去重靠它
                     p = _c.write(db, mids, extra=f"{day}|{topic}")
                     if _c.unchanged:
@@ -1428,10 +1435,10 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
                                      if _nbt else "%d 帖 / %d 号" % (card.get("n_posts") or 0,
                                                                     card.get("n_uids") or 0))
                             mids = [str(x) for x in _bt.get("batch_uids", [])][:50]
-                            p = _Card("subject", f"{item['topic']}（{item['module']}）",
-                                      card.get("verdict") or "", scale,
-                                      EV.render(card)).write(db, mids,
-                                                             extra=f"{item['day']}|{item['topic']}")
+                            p = _PL.raw("subject", f"{item['topic']}（{item['module']}）",
+                                       EV.render(card), card.get("verdict") or "", scale
+                                       ).write(db, mids,
+                                               extra=f"{item['day']}|{item['topic']}")
                             q2.delete_one({"_id": item["_id"]})
                             log(f"  {item['topic']:<10} 证据卡（补出） → {p.relative_to(ROOT)}")
                             total_evidence += 1
@@ -1674,7 +1681,8 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
                 took_s=time.perf_counter() - t0,
                 quota_wait_s=float(_rl.get("wait") or 0.0),
                 extra={"checked": int(total_checked), "hit": int(total_flagged)})
-    except Exception:  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     log(f"本轮完成 · 抓 {total_fetched} · 检测 {total_checked} · 命中 {total_flagged} "
         f"· 证据卡 {total_evidence} · {dur:.0f} s · 请求累计 {gate.stats()['reqs']}"
@@ -1747,14 +1755,16 @@ def _lock_write() -> None:
     try:
         CRAWL_LOCK.parent.mkdir(parents=True, exist_ok=True)
         CRAWL_LOCK.write_text("%d %.0f" % (os.getpid(), time.time()), encoding="utf-8")
-    except Exception:                                   # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 
 def _lock_clear() -> None:
     try:
         CRAWL_LOCK.unlink(missing_ok=True)
-    except Exception:                                   # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 
@@ -1798,7 +1808,8 @@ async def _serve_inner(args) -> int:
     for s in (signal.SIGINT, signal.SIGTERM):
         try:
             signal.signal(s, _sig)
-        except Exception:
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     _roll_logs()
@@ -1825,7 +1836,8 @@ async def _serve_inner(args) -> int:
         # 用 event 等，信号能立刻打断 sleep
         try:
             await asyncio.wait_for(stop.wait(), timeout=args.interval)
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as e:
+            safe.skip(__file__, e)
             pass
     db.close()
     log("退出")

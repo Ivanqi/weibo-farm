@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, asdict
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
+from src import safe
 
 log = logging.getLogger("wf.antiban")
 
@@ -236,7 +237,8 @@ class ContentGuard:
         for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
             try:
                 rec = json.loads(line)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as e:
+                safe.skip(__file__, e)
                 continue
             c = rec.get("content")
             if c:

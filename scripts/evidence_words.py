@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("WF_LANE", "card")   # 证据卡补料：单独车道
 
+from src.evidence import pipeline as PL
 from src.evidence import Card                        # noqa: E402
 from src.evidence.sources import buzz as BZ          # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
@@ -108,6 +109,48 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
                 "at": r.get("at"),
             }
     pool = sorted(best.values(), key=lambda x: -x["score"])
+
+    # 三域（电商带货 / 影视控评 / 游戏营销）的帖是「按动作词搜索」灌进来的，不走热搜榜，
+    # 所以永远进不了 hot_signal。但三个域的「可分析单元」不是同一个东西（2026-11-29 实测）：
+    #   影视控评 / 游戏营销 → 话题本身是**事件**（曝柳岩取关厉娜 12 帖、蓝色星原旅谣公测 20 帖）
+    #   电商带货           → 话题是**渠道号**（好价情报站 17 帖），没有标的，只能按关键词当台账
+    # 所以这里：影视/游戏按话题词单元，电商按关键词单元。
+    try:
+        from src import scamdomains as _SD
+        # 事件型单元（影视/游戏的话题）在 12~24 小时里只剩 2~3 帖，
+        # 拿不到「一批」；所以三域统一用至少 72 小时窗口衡量，
+        # 与「热搜词条按小时看」是两种节奏，不能共用一个窗口。
+        _cut = time.time() - max(hours, 72.0) * 3600
+        _TOPIC = __import__("re").compile(r"#([^#]{2,24})#")
+        _dom_rows = list(db["hot_posts"].find(
+            {"dom": {"$in": list(_SD.PLAYBOOK)}, "ts": {"$gte": _cut}},
+            {"word": 1, "text": 1, "uid": 1, "when_ts": 1, "dom": 1}).limit(4000))
+        _acc: dict[tuple, list] = {}
+        for _r in _dom_rows:
+            _d = _r.get("dom") or ""
+            _unit = (_r.get("word") or "") if _d == "电商带货" else ""
+            if not _unit:
+                _m = _TOPIC.search(_r.get("text") or "")
+                _unit = _m.group(1) if _m else ""
+            if not _unit or len(_unit) < 4:
+                continue
+            _acc.setdefault((_d, _unit), []).append(_r)
+        for (_d, _unit), _rows in _acc.items():
+            if len(_rows) < 8 or _unit in best:
+                continue
+            _b: dict[int, set] = {}
+            for _r in _rows:
+                _tt = _r.get("when_ts") or 0
+                if isinstance(_tt, (int, float)) and _tt:
+                    _b.setdefault(int(_tt // 60), set()).add(str(_r.get("uid")))
+            _peak = max([len(v) for v in _b.values()] or [0])
+            best[_unit] = {"word": _unit, "score": float(_peak) + len(_rows) / 100.0,
+                           "shill": False, "accounts": 0, "low_fan": 0,
+                           "zero_like": 0, "n_posts": len(_rows), "at": _cut,
+                           "src": "domain", "dom": _d}
+    except Exception as _e:                                  # noqa: BLE001
+        print("三域候选补充失败（不影响热搜候选）：%s" % _e, flush=True)
+    pool = sorted(best.values(), key=lambda x: -x["score"])
     # 领域轮转：同一领域内按分数排队，一轮取一个，直到满 limit。
     # 这样「时政/经济」不会因为小号率低而被娱乐词挤掉，也避免一个领域占满全部名额。
     by_dom: dict[str, list[dict]] = {}
@@ -128,6 +171,16 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
                     break
         if not progressed:
             break
+    # 三域的候选分数量级只有「同分钟号数」（2~6），永远拼不过热搜的 shill/zero 分，
+    # 轮转里排到最后一个域。保底给它一个名额，否则「影视/游戏/电商被覆盖了」
+    # 这件事在卡上永远看不见。优先给「事件单元」（影视/游戏的话题），
+    # 电商的关键词只是渠道，排最后。
+    _dms = [c for c in best.values() if c.get("src") == "domain"]
+    _evt = [c for c in _dms if c.get("dom") in ("影视控评", "游戏营销")]
+    _want = _evt or _dms
+    if out and _want and not any(c.get("dom") in ("影视控评", "游戏营销") for c in out):
+        _want.sort(key=lambda x: (-x["score"], -x["n_posts"]))
+        out[-1] = _want[0]
     return out
 
     out = sorted(best.values(), key=lambda x: -x["score"])
@@ -209,13 +262,10 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
         verdict, scale = "商业投放迹象", "%d 号 · %s 分钟同栈" % (len(c["group"]), c.get("span_min", "-"))
     else:
         verdict, scale = "未发现协同", "0 号"
-    _ct = ""
-    try:
-        from src.evidence.sources import contrast as _CT
-        _ct = _CT.section(word, d.get("posts") or [], vet=8)
-    except Exception as _e:                       # noqa: BLE001
-        print("  对照段跳过：%s: %s" % (type(_e).__name__, _e))
-    card = Card("buzz", word, verdict, scale, BZ.render(c, contrast=_ct))
+    # 唯一出口（R23）：与手跑 `evidence_buzz` 走同一份默认值。
+    c["sig"] = SG.signals(_rows) if "_rows" in dir() else SG.signals(d.get("posts") or [])
+    card = PL.build("buzz", word, c, verdict, scale,
+                    contrast=not getattr(args, "no_contrast", False))
     info = {"word": word, "n": c["n"], "shill": bool(c["shill"].get("hit")),
             "accounts": len(c["group"]), "verdict": verdict, "scale": scale,
             "small": c["small_share"], "bigv": c["bigv_share"],

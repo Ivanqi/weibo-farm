@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("WF_LANE", "hot")   # 跨进程请求配额的车道
 
 from src.evidence import Card                        # noqa: E402
+from src.evidence import pipeline as PL               # noqa: E402
 from src.evidence.sources import alias, comments, reuse, screenshot  # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 from src.config import load as load_cfg  # noqa: E402
@@ -26,7 +27,7 @@ def _reuse(db, args) -> int:
     # 结论要同时看图和文：只数「同文对」会让「图被复用 5 次、文字全不同」判成未发现
     verdict = "旧素材复用" if (hit or n_img) else "未发现协同"
     scale = "同文 %d 对 · 同图 %d 组" % (hit, n_img)
-    card = Card("reuse", "旧素材复用", verdict, "窗口 %g 天 · %s" % (args.days, scale), reuse.render_reuse(d))
+    card = PL.build("reuse", "旧素材复用", d, verdict, "窗口 %g 天 · %s" % (args.days, scale))
     p = card.write(db)
     print("卡片 → %s · %s" % (p.relative_to(ROOT), scale))
     return 0
@@ -37,8 +38,7 @@ def _comments(db, args) -> int:
     n = sum(len(p.get("groups") or []) for p in d.get("posts", []))
     verdict = "评论区控评" if n else "未发现协同"
     scale = "模板组 %d" % n
-    card = Card("comments", "评论区控评", verdict, "%d 帖 · %s" % (args.posts, scale),
-                comments.render_comments(d))
+    card = PL.build("comments", "评论区控评", d, verdict, "%d 帖 · %s" % (args.posts, scale))
     p = card.write(db)
     print("卡片 → %s · %s" % (p.relative_to(ROOT), scale))
     return 0
@@ -50,7 +50,7 @@ def _aliases(db, args) -> int:
     adj = [g for g in groups if g.get("adjacent")]
     verdict = "一人多号" if adj else "未发现协同"
     scale = "骨架 %d 组 · 号段相邻 %d 组" % (len(groups), len(adj))
-    card = Card("alias", "一人多号", verdict, "窗口 %g 天 · %s" % (args.days, scale), alias.render_aliases(d))
+    card = PL.build("alias", "一人多号", d, verdict, "窗口 %g 天 · %s" % (args.days, scale))
     p = card.write(db)
     print("卡片 → %s · %s" % (p.relative_to(ROOT), scale))
     return 0
@@ -60,8 +60,7 @@ def _screenshot(db, args) -> int:
     d = screenshot.screenshot(db, days=args.days)
     verdict = "截图搬运" if d["n_groups"] else "未发现协同"
     scale = "%d 组 · 带图帖 %d" % (d["n_groups"], d["n_pic"])
-    card = Card("screenshot", "截图转述", verdict, "窗口 %g 天 · %s" % (args.days, scale),
-                screenshot.render_screenshot(d))
+    card = PL.build("screenshot", "截图转述", d, verdict, "窗口 %g 天 · %s" % (args.days, scale))
     p = card.write(db)
     print("卡片 → %s · %s" % (p.relative_to(ROOT), scale))
     return 0

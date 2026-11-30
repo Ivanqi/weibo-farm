@@ -28,6 +28,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from src import safe
 
 # numpy 只用来把「159 万条 pHash 逐个算汉明距离」向量化。
 # 没有它也能跑，退回纯 Python 线性扫描（几千条时没差别，上百万条会卡死）。
@@ -418,7 +419,8 @@ class MediaStore:
                     continue
                 try:
                     rec = json.loads(line)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as e:
+                    safe.skip(__file__, e)
                     continue
                 ph = rec.get("phash")
                 if not ph:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+from src import safe
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -32,7 +33,8 @@ def read(day: str) -> list[dict]:
             continue
         try:
             out.append(json.loads(line))
-        except Exception:                            # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return out
 

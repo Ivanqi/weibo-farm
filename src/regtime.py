@@ -79,6 +79,7 @@ from __future__ import annotations
 import statistics as st
 from dataclasses import dataclass, field
 from datetime import datetime
+from src import safe
 
 SAME_SEC_GAP = 2.0      # 秒差 <= 2 算同一批（容忍跨秒抖动；3 秒会把相邻两批并掉）
 SAME_SEC_MIN = 3        # 一批至少几个号
@@ -221,7 +222,8 @@ def same_second(rows, gap: float = SAME_SEC_GAP) -> list[SecGroup]:
             fo = -1.0
         try:
             t = float(ts)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as e:
+            safe.skip(__file__, e)
             continue
         if t <= 0:
             continue
@@ -257,7 +259,8 @@ def shape(rows) -> RegShape:
     for r in rows or []:
         try:
             t = float(r[1])
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError) as e:
+            safe.skip(__file__, e)
             continue
         if t <= 0:
             continue

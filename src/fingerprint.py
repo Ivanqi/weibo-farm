@@ -34,6 +34,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Sequence
+from src import safe
 
 # uid 相邻间隔在这个范围内 → 同号段。
 # 微博 uid 是递增分配的，2009~2012 年段密度低（一个号段跨几天），
@@ -380,7 +381,8 @@ def _parse_reg(s: str) -> float:
     for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
             return dt.datetime.strptime(s, fmt).timestamp()
-        except Exception:
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return 0.0
 
@@ -402,11 +404,13 @@ class SigCache:
                         continue
                     try:
                         r = _json.loads(line)
-                    except Exception:
+                    except Exception as e:
+                        safe.skip(__file__, e)
                         continue
                     if r.get("uid"):
                         self.items[str(r["uid"])] = r
-        except FileNotFoundError:
+        except FileNotFoundError as e:
+            safe.skip(__file__, e)
             pass
 
     def get(self, uid: str) -> dict | None:

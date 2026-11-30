@@ -22,6 +22,7 @@ import hashlib
 import os
 import time
 from pathlib import Path
+from src import safe
 
 KEEP = 20          # 保留最近多少轮历史（够看趋势，不至于把集合撑大）
 COLL = "heartbeat"
@@ -40,7 +41,8 @@ def code_md5() -> str:
             try:
                 h.update(p.name.encode())
                 h.update(str(int(p.stat().st_mtime)).encode())
-            except OSError:
+            except OSError as e:
+                safe.skip(__file__, e)
                 continue
     return h.hexdigest()[:8]
 
@@ -86,7 +88,8 @@ def beat(name: str, items_out: int | None = None, *, ok: bool = True,
         hist.append({"at": now, "items_out": items_out, "ok": bool(ok)})
         doc["history"] = hist[-KEEP:]
         db[COLL].replace_one({"_id": name}, doc, upsert=True)
-    except Exception:  # noqa: BLE001  —— 观测设施不许影响业务
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 

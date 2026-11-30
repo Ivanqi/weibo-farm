@@ -88,6 +88,7 @@ start_monitor() {
   # 判定频次翻三倍；单议题覆盖周期不变（约两轮走一圈）。设 0 恢复全量。
   TOPICS_PER_ROUND="${TOPICS_PER_ROUND:-6}" \
   RUMOR_SENT_CLF="${RUMOR_SENT_CLF:-1}" \
+  ABSTRACT_GATE="${ABSTRACT_GATE:-1}" \
   nohup "$PY" -u scripts/monitor.py --interval 60 --pages 2 \
     >> "$MON_LOG" 2>&1 < /dev/null &
   echo $! > "$(pidfile monitor)"
@@ -438,7 +439,21 @@ _age_min() {   # 文件最后修改距今多少分钟
 
 case "${1:-status}" in
   status) cmd_status ;;
-  start) cmd_ensure; cmd_status ;;
+  # start 带名字时只启那一个（2026-11-30：原来 `start cards` 根本不看名字，
+  # 只跑一遍 ensure，pidfile 丢了但进程还活着的孤儿完全不会被处理，
+  # 结果 status 里四行一直是「-」，而它们其实在跑，还出现了两个 cards 并行）。
+  start)
+    _d="${2:-}"
+    if [ -z "$_d" ]; then
+      cmd_ensure
+    elif "alive_${_d}" >/dev/null 2>&1; then
+      echo "$_d 已在跑"
+    elif "start_${_d}" >/dev/null 2>&1; then
+      echo "$_d 已启动"
+    else
+      echo "没有 ${_d} 这个常驻（可选：monitor cascade hot event threads comments cards words cprobe）"
+    fi
+    cmd_status ;;
   ensure) cmd_ensure "${2:-}"; cmd_status ;;
   stop) cmd_stop "${2:-}" ;;   # 必须把名字传进去：漏了的话 `stop hot` 会把三个全停
   restart) cmd_stop "${2:-}"; sleep 2; cmd_ensure ;;

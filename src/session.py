@@ -20,6 +20,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from . import ratelimit as RL
+from src import safe
 
 log = logging.getLogger("wf.http")
 
@@ -194,7 +195,8 @@ class Session:
             try:
                 self.request("GET", f"{M_WEIBO}/profile/me", referer=M_WEIBO + "/",
                              allow_retry=False)
-            except WeiboError:
+            except WeiboError as e:
+                safe.skip(__file__, e)
                 pass
             for n in self.KEY_COOKIES:
                 v = self.raw_cookie(n)

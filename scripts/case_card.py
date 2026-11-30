@@ -18,9 +18,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.evidence.card import Card                       # noqa: E402
+from src.evidence.card import Card
+from src.evidence import pipeline as PL                       # noqa: E402
 from src.evidence.sources import case as CS              # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
+from src import safe
 
 
 def _db():
@@ -90,7 +92,8 @@ def build(db, word: str, days: int = 7, write: bool = False, comments: int = 0,
     try:
         for coll, key in (("hot_posts", "word"), ("posts", "topic")):
             rows += list(db[coll].find({key: word}).limit(400))
-    except Exception:                                  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     if prof > 0:
         _pp = _verify_people(ev, cap=prof)
@@ -106,7 +109,7 @@ def build(db, word: str, days: int = 7, write: bool = False, comments: int = 0,
     if not write:
         print("    （未落盘，加 --write 出卡）")
         return 0
-    card = Card("case", word, "链条", "近 %d 天" % days, body)
+    card = PL.raw("case", word, body, "链条", "近 %d 天" % days)
     p = card.write(db, [], extra="%s|case" % word)
     print("    → %s" % p)
     return 1

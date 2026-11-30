@@ -8,9 +8,9 @@
 - `sources.*`：各方向的计算（buzz/chart/pool/reuse/comments/alias），只返回数字与正文
 
 ```python
-from src.evidence import Card, sources
+from src.evidence import pipeline as PL, sources
 d = sources.chart.chart(db, hours=24)
-Card("chart", "榜单进场（24 小时）", d["verdict"], d["scale"], sources.chart.render_chart(d)).write(db)
+PL.build("chart", "榜单进场（24 小时）", d, d["verdict"], d["scale"]).write(db)
 ```
 """
 from __future__ import annotations

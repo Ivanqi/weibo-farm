@@ -56,6 +56,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from src.mongo_store import parse_when
+from src import safe
 
 RE_TAG = re.compile(r"#([^#\n]{2,40})#")
 
@@ -67,7 +68,8 @@ def ts_of(s: str) -> float:
     for f in PARSE:
         try:
             return datetime.strptime((s or "").strip(), f).timestamp()
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             continue
     return 0.0
 

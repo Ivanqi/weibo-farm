@@ -63,8 +63,14 @@ MIN_OK = 12             # 可判帖（非空转发、够长）少于 12 条也�
 # 用 verdict_of 对库内 detail 回放三天（靶子为必要条件 + 褒贬≥0.80）：
 #   0.30 → 5.2/9.6/10.4%   0.34 → 0/7.3/9.8%   0.35 → 0/4.0/4.3%
 #   0.40 → 0/3.1/0%        0.45 → 0/0.8/0%（判据等于关掉）
-# 台阶在 0.34~0.36（target_share 按可判帖算，天然离散）。取 0.35。
-TARGET_SHARE = 0.35     # 靶子门槛（0.35 ≈ p95，落到 4% 左右）
+# 2026-11-28 换口径：`target_share` 从「top3 实体 / 全部实体提及」改成
+# **「有靶子的帖 / 可判帖」**（B），与跨帖号那条同一把尺。
+# 原因：旧口径量的是实体集中度，分母里含大量「一条帖提五个实体」的情况，
+# 16 个议题里只有女权主义能越过 0.35，改前连吃两天 0.0%（体检区间 3~8%）。
+# 回放三天 28 格（scripts/replay_share.py）：B 中位 0.23，女权主义 0.44/0.63/0.65
+# 三天都过 0.30；其余议题最高 0.36（宠物动保，但褒贬 0.76 不够）。
+TARGET_SHARE = 0.30     # 有靶帖占比门槛（B）
+MIN_HIT_POSTS = 15      # 有靶帖绝对数下限：21 条帖里 12 条有靶子（0.57）不构成结论
 NEG_RATIO = 0.80        # 褒贬单向（p90=0.86；0.80 砍掉 70% 的格）
 # 严格线：两条都越过才叫「狗哨」而不是「疑似」。必须 > TARGET_SHARE，
 # 否则「靶子+褒贬」一进来就是 3/3（0.35/0.45 那次改动踩过：入门线抬到 0.45 后，
@@ -107,7 +113,8 @@ class Whistle:
     n: int = 0                              # 传入帖数
     n_ok: int = 0                           # 可判帖数
     targets: list = field(default_factory=list)        # [(靶子, 次数)]
-    target_share: float = -1.0              # -1 = 测不了，不是 0
+    target_share: float = -1.0              # 有靶帖/可判帖；-1 = 测不了，不是 0
+    target_n_hit: int = 0                   # 有靶子的帖数（绝对数下限用）
     target_hit: bool = False
     ents: dict = field(default_factory=dict)           # {实体: {"pos":n,"neg":m}}
     top_neg: list = field(default_factory=list)        # [(实体, neg, pos)]
@@ -141,6 +148,7 @@ class Whistle:
         return {
             "n": self.n, "n_ok": self.n_ok,
             "target_share": round(self.target_share, 3),
+            "target_n_hit": self.target_n_hit,
             "neg_ratio": round(self.neg_ratio, 3),
             "presup_share": round(self.presup_share, 3),
             "abstract_ratio": round(self.abstract_ratio, 3),
@@ -336,8 +344,14 @@ def analyze(posts, topic: str = "", exclude: tuple | list = (),
             f = tg.focus([{"mid": m, "text": t} for m, t in ok_items],
                          with_mids=True, topic=topic)
             w.targets = f.get("top") or []
-            w.target_share = f.get("share", -1.0)
-            w.target_hit = bool(f.get("focused"))
+            # B = 有靶子的帖 / 可判帖（不是 focus 返回的 share —— 那个是
+            # top3/全部实体提及，两个口径差一倍，见文件头说明）。
+            _n = int(f.get("n_posts") or 0)
+            _h = int(f.get("n_hit") or 0)
+            w.target_n_hit = _h
+            w.target_share = (_h / _n) if _n else -1.0
+            w.target_hit = bool(_n and w.target_share >= TARGET_SHARE
+                                and _h >= MIN_HIT_POSTS)
             # 元组带上正文：只有 mid 的话，在 Compass / mongo.sh 里看到一条证据
             # 还得回 posts 查 text 才知道是什么帖 —— 这层「能翻阅」的意义就没了。
             # 正文按 mid 回查而不是让 focus 一起返回：focus 的返回值被
@@ -401,7 +415,8 @@ def analyze(posts, topic: str = "", exclude: tuple | list = (),
     if abstract_ratio is not None and abstract_ratio >= 0:
         w.abstract_ratio = float(abstract_ratio)
     w.abstract_hit = bool(w.abstract_ratio >= ABST_THR) if w.abstract_ratio >= 0 else False
-    w.target_hit = bool(w.target_share >= TARGET_SHARE) if w.target_share >= 0 else False
+    w.target_hit = (bool(w.target_share >= TARGET_SHARE)
+                    and w.target_n_hit >= MIN_HIT_POSTS) if w.target_share >= 0 else False
     w.neg_hit = bool(w.neg_ratio >= NEG_RATIO) if w.neg_ratio >= 0 else False
     base, verdict = verdict_of(w.target_share, w.neg_ratio,
                                target_hit=w.target_hit, neg_hit=w.neg_hit)

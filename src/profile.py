@@ -64,6 +64,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from src import safe
 
 INFO_API = "https://weibo.com/ajax/profile/info"
 DETAIL_API = "https://weibo.com/ajax/profile/detail"
@@ -126,7 +127,8 @@ def _parse_created(s: str) -> float:
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
             return time.mktime(time.strptime(s, fmt))
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             continue
     m = RE_CREATED_EN.match(s)
     if m:
@@ -240,7 +242,8 @@ class ProfileCache:
                 continue
             try:
                 row = json.loads(line)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as e:
+                safe.skip(__file__, e)
                 continue
             p = Profile(**{k: v for k, v in row.items() if k in Profile.__dataclass_fields__})
             p.v_index = tuple(p.v_index) if isinstance(p.v_index, list) else p.v_index

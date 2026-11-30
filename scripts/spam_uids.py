@@ -263,11 +263,9 @@ def main() -> int:
                     r["repeat_text"], r["s"]["likes_per"], r["s"]["total"], r["verdict"]))
         print("\n→ %s" % p)
     if args.write:
-        from src.evidence import Card
         body = render(rows, args.days, dup_pairs(rows))
-        c = Card("uids", "跨词条同文号 · 近 %.0f 天" % args.days,
-                 verdict="账号行为异常", scale="%d 号 · ≥%d 词条" % (len(rows), MIN_WORDS),
-                 body=body)
+        c = PL.raw("uids", "跨词条同文号 · 近 %.0f 天" % args.days, body,
+                   "账号行为异常", "%d 号 · ≥%d 词条" % (len(rows), MIN_WORDS))
         mids = []
         p = c.write(db, mids)
         print("→ %s" % p)

@@ -40,6 +40,7 @@ os.environ.setdefault("WF_LANE", "act")   # 跨进程请求配额的车道
 from src.config import load                          # noqa: E402
 from src.runner import active_ranges, _in_active_hours  # noqa: E402
 from src.antiban import AccountStore                 # noqa: E402
+from src import safe
 
 LOCK = ROOT / "data" / ".fill_comments.lock"
 
@@ -114,7 +115,8 @@ def main(argv=None) -> int:
     finally:
         try:
             LOCK.unlink()
-        except OSError:
+        except OSError as e:
+            safe.skip(__file__, e)
             pass
     after, _ = today_done(cfg)
     print(f"跑完：今日评论 {after}/{target}")

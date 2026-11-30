@@ -11,7 +11,6 @@
 """
 import os as _os
 _os.environ.setdefault("WF_LANE", "card")   # 证据卡补料：单独车道，见 src/ratelimit.py
-from __future__ import annotations
 
 import argparse
 import os

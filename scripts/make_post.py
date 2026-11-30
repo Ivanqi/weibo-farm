@@ -88,6 +88,8 @@ def candidates(db, days: float, topic: str = "") -> list[dict]:
             continue
         if risky(txt):
             continue
+        if MT.ad_like(txt)[0] >= 2:      # 广告/带货：不进二创池（不是分低，是不该出现）
+            continue
         if _dup_text(db, txt):
             continue
         out.append(p)
@@ -282,8 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--days", type=float, default=7)
     ap.add_argument("--topic", default="")
     ap.add_argument("--mid", default="", help="指定帖子，跳过选帖")
-    ap.add_argument("--hot", default=",".join(HOT_DOMAINS),
-                    help="热搜素材域（逗号分隔；传空串 = 只要议题池）")
+    ap.add_argument("--hot", default="", help="热搜素材域（逗号分隔；传空串 = 只要议题池）")
     ap.add_argument("-n", type=int, default=5, help="候选条数（dry 时全列）")
     ap.add_argument("--dry", action="store_true", help="只选帖不调模型")
     ap.add_argument("--draft", action="store_true",
@@ -293,12 +294,12 @@ def main(argv: list[str] | None = None) -> int:
     db = _db()
     if args.mid:
         post = db["posts"].find_one({"mid": str(args.mid)})
-        if not post:
-            post = db["hot_posts"].find_one({"mid": str(args.mid)})
-            if post:
-                post = dict(post)
-                post["when_ts"] = _when_ts(post.get("when") or "") or float(post.get("ts") or 0)
-                post["topic"] = str(post.get("word") or "")
+        # if not post:
+        #     post = db["hot_posts"].find_one({"mid": str(args.mid)})
+        #     if post:
+        #         post = dict(post)
+        #         post["when_ts"] = _when_ts(post.get("when") or "") or float(post.get("ts") or 0)
+        #         post["topic"] = str(post.get("word") or "")
         if not post:
             print(f"库里没有 mid={args.mid}")
             return 1

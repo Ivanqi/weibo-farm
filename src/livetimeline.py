@@ -50,6 +50,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from src import safe
 
 CST = timezone(timedelta(hours=8))
 
@@ -105,7 +106,8 @@ def parse_time(s: str) -> float:
     for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
         try:
             return datetime.strptime(s, fmt).timestamp()
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             continue
     return 0.0
 

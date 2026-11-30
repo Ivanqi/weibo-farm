@@ -52,6 +52,7 @@ from typing import Any, Iterable
 from .client import WeiboClient
 from .rumor import parse_count, parse_time
 from .session import M_WEIBO
+from src import safe
 
 RE_AT = re.compile(r"@([\u4e00-\u9fa5A-Za-z0-9_\-]{2,20})")
 RE_URL = re.compile(r"https?://\S+")
@@ -156,7 +157,8 @@ class GraphStore:
                 continue
             try:
                 out.append(json.loads(line))
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as e:
+                safe.skip(__file__, e)
                 continue
         return out
 
@@ -164,17 +166,20 @@ class GraphStore:
         for d in self._read("accounts.jsonl"):
             try:
                 self.accounts[d["uid"]] = AccountNode(**d)
-            except TypeError:
+            except TypeError as e:
+                safe.skip(__file__, e)
                 continue
         for d in self._read("posts.jsonl"):
             try:
                 self.posts[d["mid"]] = PostNode(**d)
-            except TypeError:
+            except TypeError as e:
+                safe.skip(__file__, e)
                 continue
         for d in self._read("edges.jsonl"):
             try:
                 e = Edge(**d)
-            except TypeError:
+            except TypeError as e:
+                safe.skip(__file__, e)
                 continue
             k = (e.kind, e.src, e.dst, e.mid)
             if k in self._edge_keys:

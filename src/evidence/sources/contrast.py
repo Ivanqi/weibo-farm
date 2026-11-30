@@ -28,6 +28,7 @@ from pathlib import Path
 
 from src import account_kind as AK
 from src import generator as GN
+from src import safe
 
 ROOT = Path(__file__).resolve().parents[3]   # src/evidence/sources/x.py → 仓库根
 DEMOG = ROOT / "data" / "vet" / "demog.json"
@@ -64,7 +65,8 @@ def _t(r: dict):
         for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M"):
             try:
                 return _time.mktime(_time.strptime(w, fmt))
-            except Exception:                            # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 continue
     return None
 
@@ -169,7 +171,8 @@ def _vet(uids: list[str], budget: int) -> int:
             DG.detail(gj, u, cache)
             n += 1
             time.sleep(1.2)
-        except Exception:                                # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     DG.save_cache(cache)
     return n

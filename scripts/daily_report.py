@@ -26,6 +26,7 @@ from src.antiban import AccountStore                        # noqa: E402
 from src.config import load                                 # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 from src.session import Session                             # noqa: E402
+from src import safe
 
 CREDIT = ROOT / "data" / "credit.jsonl"
 AUDIT = ROOT / "logs" / "audit.jsonl"
@@ -39,7 +40,8 @@ def _last_comments(n: int = 3) -> list[dict]:
     for line in AUDIT.read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
             r = json.loads(line)
-        except Exception:                                  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
         if r.get("kind") == "comment_ok":
             out.append(r)
@@ -80,7 +82,8 @@ def _evidence_line() -> str:
             fails += int(st.get("evidence_fail") or 0)
             if st.get("evidence_err"):
                 err = st["evidence_err"]
-    except Exception:                                  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     msg = "证据卡 %d 张 · 最近 %s" % (n, last)
     # 复现要能被看见：证据没变就不新建卡，只记 repeats.jsonl，
@@ -90,7 +93,8 @@ def _evidence_line() -> str:
         _r = RP.line(day)
         if _r:
             msg += " · " + _r
-    except Exception:                                  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     if fails:
         msg += " · ⚠ 失败 %d 次（%s）" % (fails, err[:60])

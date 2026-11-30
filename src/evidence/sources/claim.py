@@ -17,6 +17,8 @@ claim 卡要能替代另外两张回答问题的部分：它按说法取帖（�
 from __future__ import annotations
 
 import time
+from src import safe
+from src import signals as SG
 
 
 def _t(ts) -> str:
@@ -283,6 +285,13 @@ def render(c: dict, contrast: str = "") -> str:
     add("")
 
     add("## 0. 结论：谁在推")
+    # 水军总闸（六信号 + 一个总闸，与 spam / buzz 同一份实现）
+    try:
+        if c.get("sig"):
+            add("")
+            add("> %s" % SG.line(c["sig"]))
+    except Exception as e:                                   # noqa: BLE001
+        print("  [claim] 水军总闸渲染失败：%r" % (e,))
     add("")
     add("- **结构**：%s（强度 **%s**）" % (vd, level))
     first3 = d.get("first3") or []
@@ -446,7 +455,8 @@ def render(c: dict, contrast: str = "") -> str:
                             label="评论者")
             for _b in _dl:
                 add(_b)
-        except Exception:                                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
     else:
         add("- 没抓到评论（样本 0）—— 这一节空着，不要当成「没人评论」。")

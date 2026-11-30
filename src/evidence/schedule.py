@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import time
+from src import safe
 
 # (起, 止) 分钟，止为开区间；1440 = 当天 24:00
 _DEFAULT = ((0, 538), (721, 838), (1081, 1440))
@@ -35,7 +36,8 @@ def _parse(spec: str) -> tuple[tuple[int, int], ...]:
         a, b = part.split("-", 1)
         try:
             out.append((_hm(a), _hm(b)))
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             continue
     return tuple(out) or _DEFAULT
 

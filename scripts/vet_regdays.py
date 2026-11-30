@@ -241,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
                  "/".join(h["ips"]) or "-"))
     if a.write:
         key, scale, body = render(hits, a.days)
-        c = Card("reg", "批次注册", key, scale, body)
+        c = PL.raw("reg", "批次注册", body, key, scale)
         p = c.write(db, [])
         print("  → %s" % p)
     return 0

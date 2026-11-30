@@ -25,6 +25,7 @@ import time
 from dataclasses import asdict, dataclass, field
 
 from .rumor import parse_time
+from src import safe
 
 # 附注正文的固定前缀
 RE_NOTE = re.compile(r"#\s*微博附注\s*#\s*(.+)", re.S)
@@ -250,6 +251,7 @@ def load(path) -> list[Note]:
             for line in f:
                 if line.strip():
                     out.append(Note(**json.loads(line)))
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        safe.skip(__file__, e)
         pass
     return out

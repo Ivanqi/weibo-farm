@@ -219,13 +219,76 @@ def show(rows: list) -> None:
             print(f"\n{d} 该看什么：{' / '.join(pb)}")
 
 
+def alarm_table(db, hours: float = 72.0, min_posts: int = 8) -> None:
+    """域内报警表：单元 = 影视/游戏的话题词、电商的关键词。
+
+    每条给出 齐发峰值号 / 最大骨架簇号 / 簇内媒体占比 / 判定 —— 用的是
+    `src.scamdomains.alarm()`（纯函数），所以阈值改了可以离线回放。
+    """
+    import re as _re
+    import time as _t
+    from collections import Counter, defaultdict
+
+    from src import generator as SK
+    from src import scamdomains as SD
+
+    cut = _t.time() - hours * 3600
+    RE_T = _re.compile(r"#([^#]{2,24})#")
+    rows = list(db["hot_posts"].find(
+        {"dom": {"$in": list(SD.PLAYBOOK)}, "ts": {"$gte": cut}},
+        {"word": 1, "text": 1, "uid": 1, "name": 1, "when_ts": 1, "dom": 1}).limit(6000))
+    acc: dict[tuple, list] = defaultdict(list)
+    for r in rows:
+        d = r.get("dom") or ""
+        unit = (r.get("word") or "") if d == "电商带货" else ""
+        if not unit:
+            m = RE_T.search(r.get("text") or "")
+            unit = m.group(1) if m else ""
+        if unit and len(unit) >= 4:
+            acc[(d, unit)].append(r)
+
+    print("%-8s%-24s%5s%6s%6s%8s  %s" % ("域", "单元", "帖", "峰值", "骨架", "媒体", "判定"))
+    hit = 0
+    for (d, unit), rs in sorted(acc.items(), key=lambda kv: -len(kv[1])):
+        if len(rs) < min_posts:
+            continue
+        b: dict[int, set] = {}
+        for r in rs:
+            tt = r.get("when_ts") or 0
+            if isinstance(tt, (int, float)) and tt:
+                b.setdefault(int(tt // 60), set()).add(str(r.get("uid")))
+        peak = max([len(v) for v in b.values()] or [0])
+        sk: dict[str, set] = {}
+        for r in rs:
+            sk.setdefault(SK.skeleton((r.get("text") or "")[:300]), set()).add(str(r.get("uid")))
+        skel = max([len(v) for v in sk.values()] or [0])
+        media = sum(1 for r in rs if _is_media_name(r.get("name") or "")) / len(rs)
+        ok, why = SD.alarm(peak, skel, media, len(rs))
+        hit += 1 if ok else 0
+        print("%-8s%-24s%5d%6d%6d%7.0f%%  %s%s" % (
+            d, unit[:22], len(rs), peak, skel, media * 100,
+            "⚠ " if ok else "", why))
+    print()
+    print("合计 %d 个单元，报警 %d 个" % (len(acc), hit))
+
+
+def _is_media_name(name: str) -> bool:
+    from src import account_kind as AK
+    return AK.kind_of(name) in ("media", "gov", "org")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=3.0)
     ap.add_argument("--domains", default=",".join(DOMAINS))
     ap.add_argument("--top-words", type=int, default=3)
     ap.add_argument("--show", type=int, default=0, help="只列该域前 N 个词条（0=默认 3）")
+    ap.add_argument("--alarm", action="store_true", help="域内报警表（齐发+同骨架+非媒体）")
+    ap.add_argument("--hours", type=float, default=72.0)
     a = ap.parse_args(argv)
+    if a.alarm:
+        alarm_table(_db(), hours=a.hours)
+        return 0
     ds = tuple(x.strip() for x in a.domains.split(",") if x.strip())
     res = scan(_db(), a.days, ds, a.top_words or 3)
     show(res)

@@ -166,9 +166,9 @@ def main() -> int:
         n = 0
         for c in cl[:args.write]:
             body = render([c], args.days)
-            card = Card("gen", "模板簇 · %s" % c["sk"][:24],
-                        verdict="同一骨架 · %d 号" % c["n_uids"],
-                        scale="%d 号 · %d 帖" % (c["n_uids"], c["n_posts"]), body=body)
+            card = PL.raw("gen", "模板簇 · %s" % c["sk"][:24], body,
+                          "同一骨架 · %d 号" % c["n_uids"],
+                          "%d 号 · %d 帖" % (c["n_uids"], c["n_posts"]))
             mids = [str(p.get("mid")) for p in c["posts"] if p.get("mid")][:6]
             print("→ %s" % card.write(db, mids))
             n += 1

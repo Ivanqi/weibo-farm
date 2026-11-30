@@ -41,6 +41,7 @@ import itertools
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from src import safe
 
 # ── 阈值（都有实测支撑，见模块 docstring）──────────────────────────
 PIC_MIN_SHARED = 20
@@ -135,7 +136,8 @@ def load_pools(path: Path | str) -> dict[str, set[str]]:
                 continue
             try:
                 rec = json.loads(line)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as e:
+                safe.skip(__file__, e)
                 continue
             ph = rec.get("phash")
             if not ph:

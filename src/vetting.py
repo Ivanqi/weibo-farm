@@ -42,6 +42,7 @@ import time
 from pathlib import Path
 
 from src.mongo_store import parse_when
+from src import safe
 
 BOT_GAP_S = 60.0
 BOT_POSTS = 20000
@@ -157,7 +158,8 @@ def profile_detail(get_json, uid: str) -> dict:
             try:
                 d = get_json(REG_DETAIL % uid, **kw) or {}
                 break
-            except TypeError:
+            except TypeError as e:
+                safe.skip(__file__, e)
                 continue
             except Exception:                   # noqa: BLE001
                 return {}

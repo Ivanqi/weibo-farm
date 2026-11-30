@@ -23,6 +23,7 @@ from src.config import load            # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 from src.session import Session        # noqa: E402
 from src.client import WeiboClient     # noqa: E402
+from src import safe
 
 
 def _client(cfg):
@@ -39,7 +40,8 @@ def _client(cfg):
             # Session 没有 api_config()，验登录用 is_logged_in()（内部查 /api/config）
             if sess.is_logged_in():
                 return WeiboClient(sess), a
-        except Exception:                  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     raise RuntimeError("没有可用的登录态（先跑 scripts.login_check 看看 Cookie）")
 
@@ -115,7 +117,8 @@ def main() -> int:
             print("看到 %s → 退出" % stop)
             try:
                 stop.unlink()
-            except OSError:
+            except OSError as e:
+                safe.skip(__file__, e)
                 pass
             return 0
         rounds += 1
@@ -125,7 +128,8 @@ def main() -> int:
                 from src import heartbeat as HB
                 HB.beat("comments", items_out=int(r["comments"]),
                         extra={"posts": int(r["posts"]), "groups": int(r["groups"])})
-            except Exception:  # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
             print("[%s] 第 %d 轮 · 帖 %d · 评论 %d · 组 %d" % (
                 dt.datetime.now(C.CST).strftime("%H:%M:%S"), rounds,

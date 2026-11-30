@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import verdicts as VD
+from src import safe
 
 ROOT = Path(__file__).resolve().parents[2]
 EVID = ROOT / "article" / "evidence"
@@ -55,7 +56,11 @@ def strip_head(md: str) -> str:
     j = i + 1
     while j < len(lines) and not lines[j].startswith("## "):
         j += 1
-    return "\n".join(lines[:i] + lines[j:]).lstrip("\n")
+    # 「本卡主键」是给读者的卡头声明，属于外壳不属于正文 ——
+    # 2026-11-29 用户说「两张卡读不出差别」，加了这行，但它正好落在被剥掉的
+    # H1~首个二级标题之间，落盘后消失（render 里有、文件里没有，查了半小时）。
+    keep = [ln for ln in lines[i + 1:j] if ln.startswith("> **本卡主键**")]
+    return "\n".join(lines[:i] + keep + ([""] if keep else []) + lines[j:]).lstrip("\n")
 
 
 def _slug(s: str) -> str:
@@ -249,7 +254,8 @@ class Card:
                     "kind": self.kind, "subject": self.subject, "verdict": self.verdict,
                     "path": str(out / name), "day": day, "mids": _mids,
                     "base": _base, "at": _now_ts()})
-            except Exception:                                # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
         self.path = out / name
         rev = 1
@@ -271,7 +277,19 @@ class Card:
             if m_r:
                 rev = int(m_r.group(1)) + 1
             self.rev = rev
-            self.path.write_text(self.render(), encoding="utf-8")
+            body = self.render()
+            try:
+                note = diff_note(old, body, self.at.strftime("%m-%d %H:%M"),
+                                 self.rev)
+                if note:
+                    # 插在 H1 标题之后：读者第一眼就知道这一版动了哪一段。
+                    _i = body.find("\n")
+                    body = (body[:_i + 1] + "\n" + note + body[_i + 1:]
+                            if _i > 0 else note + "\n" + body)
+            except Exception as e:
+                safe.skip(__file__, e)
+                pass
+            self.path.write_text(body, encoding="utf-8")
             self.index()
             return self.path
 
@@ -342,6 +360,93 @@ class Card:
 
 _HASHMARK = re.compile(r"<!-- hash:(\w+) rev:(\d+) -->")
 _REVMARK = re.compile(r"rev:(\d+)")
+
+# ── 「本版改了什么」────────────────────────────────────────────────────
+# 用户 2026-11-29：「批次证据都一样，只是战役不同，我并没有通过两个文本
+# 就能轻松看出来」。他的意思不是「告诉我 diff 命令」，而是**卡自己要说明
+# 这一版和上一版差在哪**。所以每次重写时，把差异算出来印在卡头。
+RE_SEC = re.compile(r"^(#{2,3})\s+(.+)$", re.M)
+
+
+def _sections(md: str) -> "list[tuple[str, str]]":
+    """按 `##` / `###` 切段，返回 [(标题行, 正文)]，保持原顺序。"""
+    out: list[tuple[str, str]] = []
+    idx = [(m.start(), m.group(2).strip()) for m in RE_SEC.finditer(md)]
+    for i, (pos, title) in enumerate(idx):
+        end = idx[i + 1][0] if i + 1 < len(idx) else len(md)
+        out.append((title, md[pos:end]))
+    return out
+
+
+def _first_line(block: str, n: int = 46) -> str:
+    """取一段里第一句有信息的话（跳过标题与空行）。"""
+    for ln in block.splitlines()[1:]:
+        t = ln.strip()
+        if not t or t.startswith("|") or t.startswith(">") or t.startswith("#"):
+            continue
+        t = " ".join(t.split())
+        if t:
+            return t[:n] + ("…" if len(t) > n else "")
+    return ""
+
+
+def _body_only(md: str) -> str:
+    """砍掉页脚（分隔线 + 快照哈希 + ev 注释 + rev）。
+
+    页脚每次写都在变（rev/时间戳），不砍掉的话 diff 每次都会把最后一段
+    报成「改了」，读者看到的信息全是噪声（2026-11-29 实测）。
+    """
+    _i = md.find("**快照哈希**")
+    if _i < 0:
+        return md
+    _cut = md.rfind("\n---\n", 0, _i)
+    return md[:_cut] if _cut > 0 else md[:_i]
+
+
+def _diff_line(old: str, new: str, n: int = 54) -> str:
+    """找出两段里第一处不同的行，格式化成「旧「…」→ 新「…」」。"""
+    _a = [ln.strip() for ln in (old or "").splitlines() if ln.strip()]
+    _b = [ln.strip() for ln in (new or "").splitlines() if ln.strip()]
+    for i in range(max(len(_a), len(_b))):
+        _x = _a[i] if i < len(_a) else ""
+        _y = _b[i] if i < len(_b) else ""
+        if _x != _y:
+            def _c(t: str) -> str:
+                return (t[:n] + "…") if len(t) > n else t
+            return "旧「%s」→ 新「%s」" % (_c(_x) or "（空）", _c(_y) or "（空）")
+    return ""
+
+
+def diff_note(old_md: str, new_md: str, when: str = "", rev: int = 0) -> str:
+    """生成「本版与上一版相比改了什么」的三行块；没有差异返回空串。"""
+    a = dict(_sections(old_md))
+    b = dict(_sections(new_md))
+    changed = [k for k in b if k in a and " ".join(a[k].split()) != " ".join(b[k].split())]
+    added = [k for k in b if k not in a]
+    gone = [k for k in a if k not in b]
+    if not (changed or added or gone):
+        return ""
+    lines = ["> **本版与上一版%s相比**：" % ((" （%s · rev %d）" % (when, rev - 1)) if when else ""), ">"]
+    for k in changed[:4]:
+        _oa, _ob = _first_line(a[k]), _first_line(b[k])
+        if _oa == _ob:
+            # 首句没变、段内别处变了：把**具体哪一行变了**印出来，
+            # 只写「段内细节变了」等于没说（用户 2026-11-29 第二次抱怨读不出差别）。
+            _ld = _diff_line(a[k], b[k])
+            lines.append("> - **%s**：%s" % (k, _ld or "段内细节变了（首句未变）"))
+        else:
+            lines.append("> - **%s**：旧「%s」→ 新「%s」" % (
+                k, _oa or "（空）", _ob or "（空）"))
+    if added:
+        lines.append("> - 新增段：%s" % " / ".join(added[:4]))
+    if gone:
+        lines.append("> - 删掉段：%s" % " / ".join(gone[:4]))
+    if len(changed) > 4:
+        lines.append("> - 另有 %d 段改动" % (len(changed) - 4))
+    lines.append(">")
+    lines.append("> 其余 %d 段未变（同一主键 → 证据本身没动）。" % max(0, len(b) - len(changed) - len(added)))
+    return "\n".join(lines) + "\n"
+
 _OBJ = re.compile(r"对象 \*\*(.+?)\*\* · 抓取时刻 \*\*(.+?)\*\*")
 _VD = re.compile(r"> 结论（词表口径）：\*\*(.+?)\*\*(?: · 规模 (.+))?$", re.M)
 
@@ -451,18 +556,24 @@ def rebuild_index(day: str | None = None) -> Path:
         "| %s | %s | %s | %s | [%s](%s) |\n" % (a, o, v, sc, n, n) for a, o, v, sc, n in rows
     )
     rep = []
+    _bad = 0
     rf = _repeats_file(out)
     if rf.exists():
         import json
         for line in rf.read_text(encoding="utf-8").splitlines():
             try:
                 r = json.loads(line)
-            except ValueError:
+            except ValueError:                    # noqa: BLE001 坏行跳过，但要计数
+                _bad += 1
                 continue
             rel = os.path.relpath(r.get("path") or "", out.resolve()).replace("\\", "/")
             rep.append("| %s | %s | %s | %s | [首见 %s](%s) |\n" % (
                 r.get("at", "-"), r.get("subject", "-"), r.get("verdict", "-"),
                 r.get("scale") or "-", r.get("first_day") or "-", rel))
+    if _bad:
+        # 安静的跳过会让「复现表缺行」看起来像「没有复现」（R21）
+        print("  ⚠ %s 有 %d 行无法解析，已跳过（索引里这几条复现记录缺失）"
+              % (rf.name, _bad))
     if rep:
         body += (
             "\n## 复现（今天又看到，证据没变 —— 不新建文件）\n\n"

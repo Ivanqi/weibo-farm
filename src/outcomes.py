@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import time
+from src import safe
 
 COLL = "card_outcomes"
 CARDS = "evidence_cards"
@@ -67,7 +68,8 @@ def register(db, card: dict) -> None:
              "$setOnInsert": {"first_at": time.time()}},
             upsert=True)
         db[CARDS].create_index([("at", -1)])
-    except Exception:                                       # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 

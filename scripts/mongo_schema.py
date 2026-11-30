@@ -859,6 +859,7 @@ DETAIL_DOC: dict[str, str] = {
     "detail.n": "进检测的帖数（议题结论行）。",
     "detail.n_ok": "**可判**帖数（剥掉转发空文、太短的之后）。分母要用它，别用 n。",
     "detail.target_share": "靶子集中度 top3 占比。**-1 = 测不了**（帖太少或靶子抽不出来），不是 0。",
+    "detail.target_n_hit": "有靶子的帖数（分母 target_n 是可判帖数）。2026-11-29 起 whistle 的 share 用 n_hit/n 而不是 focus() 的 top3/全部实体提及；MIN_HIT_POSTS=15 挡小样本。",
     "detail.targets": "[(靶子, 次数)]，最多 5 个。",
     "detail.neg_ratio": "褒贬单向度：负面占比。",
     "detail.top_neg": "[(实体, 贬次数, 褒次数)]，最多 8 个（负向优先）。",

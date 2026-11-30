@@ -54,6 +54,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 import requests
+from src import safe
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -141,7 +142,8 @@ def list_urls() -> list[str]:
     for url, tag in LIST_PAGES:
         try:
             html = _get(url)
-        except Exception:  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
         for day, h in RE_DETAIL.findall(html):
             u = f"{BASE}/{day}/{h}/c.html"

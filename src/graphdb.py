@@ -66,6 +66,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
+from src import safe
 
 try:
     import kuzu
@@ -445,7 +446,8 @@ class GraphDB:
     def close(self) -> None:
         try:
             self.conn.close()
-        except Exception:  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     def __enter__(self):

@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from src import safe
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -55,12 +56,14 @@ def _run(mod: str, args: list[str], timeout: float) -> int:
     return r.returncode
 
 
-def beat(n_snap: int = 0, n_stream: int = 0, items: int = 0, err: bool = False) -> None:
+def beat(n_snap: int = 0, n_stream: int = 0, items: int | None = 0,
+         err: bool = False) -> None:
     try:
         from src import heartbeat as HB
-        HB.beat("hot", items_out=int(items), ok=not err,
+        HB.beat("hot", items_out=(None if items is None else int(items)), ok=not err,
                 extra={"snap": int(n_snap), "stream": int(n_stream)})
-    except Exception:                                        # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 
@@ -74,7 +77,8 @@ def main() -> int:
             print("看到 data/.hot_stop → 退出")
             try:
                 STOP.unlink()
-            except OSError:
+            except OSError as e:
+                safe.skip(__file__, e)
                 pass
             return 0
         now = time.time()
@@ -96,8 +100,13 @@ def main() -> int:
             if rc == 0:
                 n_snap = 1
         # items_out 用「跑成的子任务数」而不是条文数：节流跳过与去重跳过都算跑成。
-        beat(n_snap, n_stream, items=(n_snap + n_stream),
-             err=(n_snap + n_stream == 0))
+        # 2026-11-29：**两个子任务都还没到点**时不写条目数（items=None），
+        # 否则这个 20 秒一圈的轮询每轮都记「0 产出」，zero_streak 立刻到 3，
+        # sched 把「正常等待下一次拍榜」报成「上一轮失败」（实测 history 20 条全 0）。
+        if n_snap + n_stream == 0:
+            beat(0, 0, items=None, err=False)
+        else:
+            beat(n_snap, n_stream, items=(n_snap + n_stream), err=False)
         if once:
             return 0
         time.sleep(20)

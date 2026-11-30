@@ -18,6 +18,7 @@ from typing import Any
 
 from .antiban import classify_error
 from .session import M_WEIBO, Session, WeiboError
+from src import safe
 
 log = logging.getLogger("wf.client")
 
@@ -47,7 +48,8 @@ class WeiboClient:
                 info = self.me()
                 if info.get("id"):
                     return True
-            except Exception:                             # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
             return None
         return bool(v)
@@ -217,7 +219,8 @@ class WeiboClient:
                 headers["X-XSRF-TOKEN"] = self.s.xsrf_token()
                 j = self.s.post_form(f"{M_WEIBO}{path}", payload, referer=referer,
                                      extra_headers=headers)
-            except Exception:                     # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
         kind, reason = classify_error(j)
         if kind != "ok":
@@ -355,7 +358,8 @@ class WeiboClient:
                 try:
                     dt = datetime.strptime(s, "%a %b %d %H:%M:%S %z %Y")
                     return max(0.0, (time.time() - dt.timestamp()) / 60.0)
-                except ValueError:
+                except ValueError as e:
+                    safe.skip(__file__, e)
                     pass
             # "2026-11-05 13:10:07"
             m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})", s)
@@ -417,7 +421,8 @@ class WeiboClient:
                 if v:
                     self.uid = str(v)
                     return self.uid
-        except WeiboError:
+        except WeiboError as e:
+            safe.skip(__file__, e)
             pass
 
         try:

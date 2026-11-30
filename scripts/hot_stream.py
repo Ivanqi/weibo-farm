@@ -46,6 +46,7 @@ from src.client import WeiboClient                              # noqa: E402
 from src.cohort import shill_scan                               # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri, parse_when  # noqa: E402
 from src.session import Session                                 # noqa: E402
+from src import safe
 
 TAG_RE = re.compile(r"#([^#\s]{2,24})#")
 LOW_FAN = 500
@@ -66,7 +67,8 @@ def _client(cfg: dict) -> WeiboClient:
         try:
             if (c.api_config().get("data") or {}).get("login"):
                 return c
-        except Exception:                                        # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     raise SystemExit("没有可用登录态")
 

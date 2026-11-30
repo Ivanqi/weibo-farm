@@ -125,3 +125,35 @@ def signals(rows: list, domain: str) -> dict:
 
 def playbook(domain: str) -> tuple[str, ...]:
     return PLAYBOOK.get(domain, ())
+
+
+# ── 域内报警（2026-11-29）─────────────────────────────────────────────
+# 议题线那套「零赞高 = 可疑」在域内不成立：券帖零赞率 65~89%（议题线 50%），
+# 券本来就是发给搜券的人看的，没人赞是常态。转发链也薄（有转 2%~35%）。
+# 所以域内只能靠两个同时成立的形态 + 一个排除条件：
+#   齐发（同一分钟 >=4 个号） 且 同骨架（>=4 个号同一套文案）且 簇内媒体名 <30%
+# 单条成立一律不报警 —— 分别对应「线报号按活动同时发」和「互助群复读」，
+# 两种都见过且都不是投放。
+ALARM_MIN_POSTS = 8
+ALARM_PEAK = 4
+ALARM_SKEL = 4
+ALARM_MEDIA = 0.30
+
+
+def alarm(peak: int, skel: int, media_share: float, n_posts: int) -> tuple[bool, str]:
+    """返回 (是否报警, 理由)。纯函数，可离线回放。"""
+    if n_posts < ALARM_MIN_POSTS:
+        return False, "样本不足（%d 帖）" % n_posts
+    if peak >= ALARM_PEAK and skel >= ALARM_SKEL and media_share < ALARM_MEDIA:
+        return True, ("齐发 %d 号 + 同骨架 %d 号 + 媒体占比 %.0f%% → 疑似投放"
+                      % (peak, skel, media_share * 100))
+    if peak >= ALARM_PEAK and skel < ALARM_SKEL:
+        return False, ("齐发 %d 号但骨架只 %d 号 —— 各发各的（线报号按活动同时发，不是同一套文案）"
+                       % (peak, skel))
+    if skel >= ALARM_SKEL and peak < ALARM_PEAK:
+        return False, ("同骨架 %d 号但齐发只 %d 号 —— 互助群/复读机，不是统一调度"
+                       % (skel, peak))
+    if media_share >= ALARM_MEDIA:
+        return False, "媒体/机构占比 %.0f%% —— 通稿分发" % (media_share * 100)
+    return False, "齐发 %d / 骨架 %d / 媒体 %.0f%% —— 两项没同时成立" % (
+        peak, skel, media_share * 100)

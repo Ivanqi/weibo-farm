@@ -43,6 +43,7 @@ from .crosslang import expand_patterns
 from . import imperative as impmod
 from .negation import is_false_claim_post
 from . import staleness
+from src import safe
 from .rumor import (
     CST,
     LEXICON,
@@ -412,7 +413,8 @@ class FactBase:
                                      list(f.get("wrong_patterns") or [])):
                 try:
                     f["_wrong"].append(re.compile(p, re.IGNORECASE))
-                except re.error:
+                except re.error as e:
+                    safe.skip(__file__, e)
                     continue
             f["_exempt"] = [re.compile(p) for p in f.get("exempt_patterns") or []]
             # soft_claim：社区附注里的原断言多是「网传 X 是假的」这种句式抽出来的，
@@ -719,7 +721,8 @@ class EarlyDetector:
                 name, mult = g
                 try:
                     val = float(m.group(1)) * mult
-                except ValueError:
+                except ValueError as e:
+                    safe.skip(__file__, e)
                     continue
                 if val <= 0:
                     continue

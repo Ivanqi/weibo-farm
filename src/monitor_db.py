@@ -23,6 +23,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
+from src import safe
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -127,14 +128,16 @@ class MonitorDB:
                 self.conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_posts_seed ON posts(seed)")
                 self.conn.commit()
-            except Exception:                       # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
 
     def close(self) -> None:
         try:
             self.conn.commit()
             self.conn.close()
-        except Exception:
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
 
     # ------------------------------------------------------------- 帖子

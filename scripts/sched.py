@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from src import safe
 
 CST = timezone(timedelta(hours=8))
 
@@ -124,7 +125,8 @@ def cmd_status(as_json: bool = False) -> int:
         alive = [ln.split()[0] for ln in (out.stdout or "").splitlines()
                  if ln.strip() and "在跑" in ln]
         print("常驻在跑：" + ("、".join(alive) if alive else "无"))
-    except Exception:  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     print(f"异常 {bad} 个 · 代码指纹 {next((r['code'] for r in rows if r['code']), '-')}"
           f" · {datetime.now(CST):%m-%d %H:%M}")

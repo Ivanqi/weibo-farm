@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from src import safe
 
 
 # 单个 OCR 引擎实例（模型加载 ~2s，不能每张图新建）
@@ -148,7 +149,8 @@ def merge_lines(raw, y_ratio: float = 0.35, min_width_ratio: float = 0.45,
     for it in raw:
         try:
             box, text, score = it[0], it[1], it[2]
-        except (IndexError, TypeError):
+        except (IndexError, TypeError) as e:
+            safe.skip(__file__, e)
             continue
         text = (text or "").strip()
         if not text:
@@ -327,7 +329,8 @@ class TextIndex:
                     continue
                 try:
                     o = json.loads(line)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as e:
+                    safe.skip(__file__, e)
                     continue
                 u = o.get("url")
                 if u:

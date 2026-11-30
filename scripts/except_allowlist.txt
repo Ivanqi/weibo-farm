@@ -1,0 +1,24 @@
+# 裸 `except: pass` 豁免清单（R21）
+
+`src/**` 与常驻/调度脚本（`scripts/codemod_safe_skip.py::RUNTIME`）里的跳过**必须计数**
+（`src.safe.skip`），由 `except_audit --check` 卡住。
+
+这个文件只登记**一次性脚本**：跑完就丢的探测、标注、训练、离线扫描。
+它们的 `except JSONDecodeError: continue` 是「读到半行就跳过」，计数没有消费方，
+所以豁免；豁免不等于没看过——每一行都在 2026-11-30 的那次 review 里过了一遍，
+类型都是 `json.JSONDecodeError` / `ValueError` / `TypeError`（解析型），
+没有 `except Exception: pass` 掩盖业务失败的情况。
+
+规则：**新增常驻脚本不许进这个清单**。要么用 `safe.skip`，要么把异常抛出去。
+
+## 豁免前缀
+
+- `probe_*.py` —— 端点/数据探测，跑一次就删的那种
+- `train_*.py` / `finetune_*.py` —— 训练脚本（另有 WSL 侧入口）
+- `label_*.py` / `relabel_*.py` / `weak_label.py` / `pseudo_label*.py` —— 标注
+- `scan_*.py` —— 离线语料扫描
+- `seed_*.py` / `to_mongo.py` / `sources.py` / `recall.py` —— 灌库与召回实验
+- `report_*.py` / `score_*.py` / `ngram_rate.py` / `pair_sources.py` /
+  `spammerds_metrics.py` / `graph_ingest_ds.py` / `verify_queue.py` /
+  `vet_users.py` / `zhihu_via_cookie.py` / `pick_neg_posts.py` / `llm_*.py` ——
+  离线统计、抽样与 LLM 批处理

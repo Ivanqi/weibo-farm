@@ -40,6 +40,7 @@ from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 # 2026-11-26：热搜容器接口开始**按 IP/账号维度 403**（连 weibo.com 的 hot_band 也 403，
 # 而 m.weibo.cn/api/config 正常）。默认从 5 分钟拉到 15 分钟，用环境变量可调。
 import os as _os
+from src import safe
 MIN_GAP = int(_os.environ.get("HOT_MIN_GAP", 300))   # 两次快照最小间隔
 # 实际落库的最小间隔：比 5 分钟略短，容忍 cron/daemon 的调度抖动。
 # 作用是把「多个人/多个循环同时跑」产生的重复快照挡掉 ——
@@ -67,7 +68,8 @@ def _pid_log(tag: str, extra: str = "") -> None:
             fh.write("%s pid=%d ppid=%d %s %s" % (
                 time.strftime("%m-%d %H:%M:%S"), _os.getpid(), _os.getppid(),
                 tag, extra) + chr(10))
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
 
@@ -295,7 +297,8 @@ def main() -> int:
             print("距上一张快照不足 %d 分钟，跳过（--force 可强制）" % (MIN_STORE_GAP // 60))
             _pid_log("skip-gap")
             return 0
-    except Exception:                                    # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     items = hotlist.fetch(limit=a.limit)
     if not items:
@@ -321,7 +324,8 @@ def main() -> int:
     try:
         from src import heartbeat as HB
         HB.beat("hot_watch", items_out=len(items))
-    except Exception:  # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     db = _store(items)
     prev, gap = _prev(db, items[0]["ts"])
@@ -376,7 +380,8 @@ def main() -> int:
             last = _db.db[COL].find_one({}, {"ts": 1}, sort=[("ts", -1)])
             if last and time.time() - float(last["ts"]) < a.collect_interval:
                 a.collect = 0
-        except Exception:                                # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
     if a.collect and not busy:
         if a.collect_cluster:

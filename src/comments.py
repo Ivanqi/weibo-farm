@@ -30,6 +30,7 @@ import datetime as _dt
 import os
 import re
 import statistics
+from src import safe
 
 CST = _dt.timezone(_dt.timedelta(hours=8))
 WINDOW_S = int(os.environ.get("COMMENT_WINDOW_S", "600"))
@@ -59,12 +60,14 @@ def _ts(v) -> float:
         s = v.strip()
         try:
             return float(s)
-        except ValueError:
+        except ValueError as e:
+            safe.skip(__file__, e)
             pass
         for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M:%S", "%m-%d %H:%M"):
             try:
                 dt = _dt.datetime.strptime(s, fmt)
-            except ValueError:
+            except ValueError as e:
+                safe.skip(__file__, e)
                 continue
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=CST)
@@ -189,7 +192,8 @@ def store(db, mid: str, topic: str, rows: list[dict], keep: int = 400) -> int:
             db["comments"].update_one({"mid": d["mid"], "cid": d["cid"]},
                                       {"$set": d}, upsert=True)
             n += 1
-        except Exception:                            # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return n
 

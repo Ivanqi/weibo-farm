@@ -38,6 +38,7 @@ from pymongo import MongoClient                                    # noqa: E402
 
 from src import heartbeat as HB                                    # noqa: E402
 from src.mongo_store import parse_when                             # noqa: E402
+from src import safe
 
 COMMENTS = "comments"
 PROBE = "comment_probe"
@@ -82,7 +83,8 @@ def _client():
         try:
             if (c.api_config().get("data") or {}).get("login"):
                 return c
-        except Exception:                                          # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return None
 
@@ -150,7 +152,8 @@ def _cands(db, limit: int) -> list:
                  "comments": 1, "likes": 1, "when": 1, "when_ts": 1}).limit(limit * 4))
             if _take(arows, lambda r: dict(r, words=[r.get("topic") or ""], src="anchor")):
                 return out
-    except Exception:                                        # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
     # 1) 三个「投放不为曝光」的域：券帖/短评/福利帖。它们的评论区就是券码与口径的落点，
@@ -167,7 +170,8 @@ def _cands(db, limit: int) -> list:
                 r.setdefault("words", [r.get("word") or r.get("dom") or ""])
             if _take(drows, lambda r: dict(r, src="domain")):
                 return out
-    except Exception:                                        # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
 
     q = {"comments": {"$gte": MIN_COMMENTS},

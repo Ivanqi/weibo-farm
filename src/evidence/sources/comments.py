@@ -47,6 +47,7 @@ import yaml                                                       # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri    # noqa: E402
 
 from src.evidence.card import dbref  # 统一 MongoStore / Database
+from src import safe
 
 CST = datetime.timezone(datetime.timedelta(hours=8))
 N = 4
@@ -88,7 +89,8 @@ def comments(db, cfg: dict, n_posts: int = 6, pages: int = 2) -> dict:
             if (c.api_config().get("data") or {}).get("login"):
                 cli = c
                 break
-        except Exception:                                         # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     if cli is None:
         raise SystemExit("没有可用登录态")

@@ -36,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 
 from src.mongo_store import parse_when
+from src import safe
 
 CST = timezone(timedelta(hours=8))
 
@@ -144,7 +145,8 @@ def sentiment_map(db, topic: str, since_day: str = "00000000") -> dict[str, int]
                 {"module": "attitude", "topic": topic},
                 {"mid": 1, "detail": 1, "_id": 0},
             )
-        except Exception:                              # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
         for r in rows:
             items = ((r.get("detail") or {}).get("items") or [])
@@ -359,14 +361,16 @@ def write(store, topics: list[str], days: int = 2,
         try:
             pts = collect(store, t, days=days, bucket_min=bucket_min)
             have = store.opinion_buckets(t, since)
-        except Exception:                              # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
         for p in pts:
             if p["bucket_at"] in have:
                 continue
             try:
                 store.add_opinion(t, p)
-            except Exception:                          # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 continue
             if p["alarm"]:
                 out.append({"topic": t, "at": p["bucket_at"],

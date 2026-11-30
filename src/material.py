@@ -208,6 +208,10 @@ def score(post: dict, slope: float | None = None) -> dict:
     p, pt = spread(post, slope)
     total = (W["roast"] * r + W["target"] * g
              + W["material"] * m + W["spread"] * p)
+    # 广告/带货：不是「分低」，是**不该进池**（见文件尾 ad_like 的注释）
+    _ad, _ad_why = ad_like(str(post.get("text") or ""))
+    if _ad >= 2:
+        total = 0.0
     return {"mid": str(post.get("mid") or ""), "topic": post.get("topic") or "",
             "total": round(total, 3), "roast": r, "target": g,
             "material": m, "spread": p,
@@ -225,3 +229,28 @@ def rank(posts, slopes: dict[str, float] | None = None, top: int = 20) -> list[d
     rows = [score(p, slopes.get(str(p.get("mid") or ""))) for p in posts]
     rows.sort(key=lambda r: (-r["total"], -r["likes"]))
     return rows[:top] if top else rows
+
+# ── 广告/带货的一票否决（2026-11-30） ────────────────────────────────────
+# 为什么不是继续调 abstract 阈值：券文案和整活在**词表层面**是同构的
+# （「不用凑单」「拍下秒成立」「抢」都会命中语气词表），阈值再动也分不开。
+# 广告是可枚举的**形式**（有券码 / 有购买链接 / 有价格锚），所以用白名单式规则挡。
+# 广告/带货标记。两条纪律（2026-11-30 实测踩过）：
+# 1. **不要把「网页链接」当广告证据** —— 那是 `plain_text()` 给长文做的占位符，
+#    同人文、抽奖博、求助博里到处都是。第一次写进 AD_HARD 时，72 条抽象命中里
+#    8 条被判成广告，其中 5 条是同人文/抽奖，纯误杀。
+# 2. 单价词（券/链接/码）单独出现不算，**必须是交易动作**（拍下/凑单/领券/包邮）
+#    或硬标记（shop_sc / 💰 / 🧧）。宁可漏，不要一刀切掉整批素材。
+AD_CODE = ("拍下", "凑单", "包邮", "领券", "领卷", "优惠券", "限时", "秒杀", "预售",
+           "库存", "立即购买", "下单", "到手价", "补贴价", "满减", "任选", "百亿补贴",
+           "直播间", "返利", "内部券", "隐藏券", "清仓", "尾货", "工厂直发")
+AD_HARD = ("shop_sc", "💰", "🧧", "₤")
+
+
+def ad_like(text: str) -> tuple[int, str]:
+    """返回（广告分, 依据）。≥2 分视为广告素材，不进二创池。"""
+    t = text or ""
+    n = sum(1 for w in AD_CODE if w in t)
+    if any(w in t for w in AD_HARD):
+        n += 2
+    why = "券码/链接/价格锚" if n >= 2 else ""
+    return n, why

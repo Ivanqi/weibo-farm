@@ -13,6 +13,7 @@ from .behavior import Behavior
 from .client import WeiboClient
 from .content import ContentGen
 from .session import Session, WeiboError
+from src import safe
 
 log = logging.getLogger("wf.runner")
 
@@ -88,7 +89,8 @@ class Runner:
             for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
                 try:
                     r = json.loads(line)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as e:
+                    safe.skip(__file__, e)
                     continue
                 if r.get("mid"):
                     s.add(str(r["mid"]))

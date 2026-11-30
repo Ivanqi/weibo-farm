@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("WF_LANE", "card")   # 证据卡补料：单独车道（一次 40~80 请求）
 
+from src.evidence import pipeline as PL
 from src.evidence import Card                       # noqa: E402
 from src.evidence.sources import buzz                # noqa: E402
 from src.mongo_store import MongoStore, as_db, default_db, default_uri  # noqa: E402
@@ -22,11 +23,18 @@ from src.evidence import audience as AU              # noqa: E402
 from src.evidence import demand as DM                # noqa: E402
 from src.evidence import actors as AC                # noqa: E402
 from src import vetting as V
+from src import safe
+from src import signals as SG
 
 
 def _cfg():
     from src.config import load
     return load()
+
+
+def _num(v) -> int:
+    """微博计数字符串（"18.5万"）→ int。实现见 `src/nums.py`（R4）。"""
+    return NU.to_int(v)
 
 
 def _anchor_of(db, word: str, day: str) -> dict:
@@ -87,12 +95,14 @@ def _anchor_of(db, word: str, day: str) -> dict:
                         _sd = str(_r3.get("seed") or "")
                         if _sd:
                             _seed_mids.append(_sd)
-                except Exception:                            # noqa: BLE001
+                except Exception as e:
+                    safe.skip(__file__, e)
                     pass
                 return {"mid": mid, "kind": "case", "bucket_at": _b.get("t"),
                         "n_uids": len(_uids), "uids": _uids, "batch_uids": [],
                         "mids": list(dict.fromkeys([mid] + _mids + _seed_mids))}
-        except Exception:                                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
     if not mid:
         # 再说一遍「这批号是转发型」的情况：posts 里带 seed 的行，seed 就是它们共同转的原帖。
@@ -105,7 +115,8 @@ def _anchor_of(db, word: str, day: str) -> dict:
             if _sd:
                 return {"mid": _sd, "kind": "seed", "bucket_at": None, "n_uids": 0,
                         "uids": [], "batch_uids": [], "mids": [_sd]}
-        except Exception:                                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
     if not mid:
         return {}
@@ -147,7 +158,7 @@ def _anchor_posts(db, word: str, mid: str, days: int = 14, limit: int = 300) -> 
             seen.add(_m)
             out.append({"mid": _m, "sort": "anchor",
                         "uid": str(r.get("uid") or ""), "name": r.get("name") or "",
-                        "followers": int(r.get("followers") or 0),
+                        "followers": _num(r.get("followers")),
                         "likes": int(r.get("likes") or 0),
                         "reposts": int(r.get("reposts") or 0),
                         "comments": int(r.get("comments") or 0),
@@ -164,7 +175,8 @@ def _reconcile(cli, anchor: dict, db=None, max_pages: int = 6) -> dict:
     for _m in (anchor.get("mids") or [anchor["mid"]]):
         try:
             ch = DF.fetch_chain(get_json, _m, max_pages=max_pages)
-        except Exception:                                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
         edges = ch.get("edges") or []
         if edges:
@@ -180,7 +192,8 @@ def _reconcile(cli, anchor: dict, db=None, max_pages: int = 6) -> dict:
                     try:
                         ch = DF.fetch_chain(get_json, _m, max_pages=_need)
                         edges = ch.get("edges") or edges
-                    except Exception:                        # noqa: BLE001
+                    except Exception as e:
+                        safe.skip(__file__, e)
                         pass
             break
     who = set(str(e.get("uid")) for e in edges if e.get("uid"))
@@ -193,12 +206,13 @@ def _reconcile(cli, anchor: dict, db=None, max_pages: int = 6) -> dict:
                 {"seed": anchor["mid"]}, {"uid": 1}).limit(400) if x.get("uid")]
             if _u:
                 case_uids = set(_u)
-        except Exception:                                    # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
-    fans = sorted([int(e.get("fans") or 0) for e in edges]) or [0]
+    fans = sorted([_num(e.get("fans")) for e in edges]) or [0]
     small = sum(1 for f in fans if f < 500)
     # 齐发那一分钟：用案卷记的 bucket_at（秒级），取该分钟内的边
-    def _num(v):
+    def _ts_of(v):
         """锚点的时间可能是秒级 float，也可能是微博的 `when` 字符串
         （`Fri Nov 20 03:12:36 +0800 2026`）—— 直接 float() 会 ValueError，
         整个对账段就静默失败了（表现成「用户看不到对账」）。"""
@@ -215,7 +229,7 @@ def _reconcile(cli, anchor: dict, db=None, max_pages: int = 6) -> dict:
             except Exception:                            # noqa: BLE001
                 return 0.0
 
-    at = _num(anchor.get("bucket_at"))
+    at = _ts_of(anchor.get("bucket_at"))
     # 「同一分钟最多几个号」不能用案卷的 bucket_at 去比：
     # 锚点常是 seed（转发型），案卷那一分钟记的是**发帖**时间，和转发时间不在一条轴上
     # （实测恒 0）。改成直接在链上找最挤的一分钟 + 最早 12 条的跨度。
@@ -257,7 +271,8 @@ def _spread_from_edges(db, anchor: dict, edges: list[dict]) -> dict:
                 origin = float(r.get("when_ts") or r.get("ts") or 0.0)
                 if origin:
                     break
-    except Exception:                                        # noqa: BLE001
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     ts = [x["t"] for x in items if x.get("t")]
     anchor_kind = "原帖发布时刻"
@@ -285,6 +300,8 @@ def main() -> int:
     ap.add_argument("--word", required=True)
     ap.add_argument("--pages", type=int, default=3)
     ap.add_argument("--no-write", action="store_true")
+    ap.add_argument("--no-contrast", dest="no_contrast", action="store_true",
+                    help="不生成 §0.6 对抗性对照段（默认生成，与定时链路一致）")
     ap.add_argument("--layers", action="store_true",
                     help="抓转发链，出「扩散分层 + 转发者画像」（每条帖 1 页 × 3 条）")
     ap.add_argument("--layer-mids", type=int, default=3, help="抓几条帖的转发链")
@@ -453,7 +470,8 @@ def main() -> int:
             try:
                 _row = db["spam.%s" % _day].find_one({"topic": args.word, "module": "spam"})
                 _mid = str((((_row or {}).get("detail") or {}).get("anchor") or {}).get("seed") or "")
-            except Exception:                                     # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 pass
             # **合并**而不是覆盖：`recon`（对账结果）是前面算好放进去的，
             # 这里直接赋值会把它整段抹掉 —— 卡上就只剩互引段落、没有对账表（2026-11-28 实测）。
@@ -496,7 +514,11 @@ def main() -> int:
     else:
         scale = "0 号"
 
-    card = Card("buzz", args.word, verdict, scale, buzz.render(c))
+    # 唯一出口（R23）：对照段/默认开关都由 `pipeline` 决定，本脚本只声明「这次要不要」。
+    # 2026-11-29 之前这里自己算 contrast，与定时链路各写一遍默认值 → 同一天两张卡不一样。
+    c["sig"] = SG.signals(_rows)
+    card = PL.build("buzz", args.word, c, verdict, scale,
+                    contrast=not getattr(args, "no_contrast", False))
     print("  小号 %.0f%% · 大V %.0f%% · 零赞 %.0f%% · 打榜 %s(%d 号) · 同稿组 %d" % (
         c["small_share"] * 100, c["bigv_share"] * 100, c["zero_share"] * 100,
         "命中" if c["shill"].get("hit") else "未命中", len(c["group"]), len(c["dup_groups"])))

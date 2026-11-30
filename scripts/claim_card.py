@@ -26,6 +26,9 @@ import argparse
 import re
 import sys
 import time
+
+from src.evidence import pipeline as PL
+from src import signals as SG
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -380,6 +383,7 @@ def _joint_block(uniq, claim, prof, det, posts, gj, args):
     """
     from src import statsx as SX
     from src import claims as CL
+    from src import signals as SG
     from src.evidence import demog as DG
     rep = claim.get("rep") or ""
 
@@ -573,17 +577,16 @@ def main() -> int:
     except Exception as _e:                       # noqa: BLE001
         print("  轨迹段跳过：%s: %s" % (type(_e).__name__, _e))
 
-    _ct = ""
-    try:
-        from src.evidence.sources import contrast as _CT
-        _ct = _CT.section(top.get("cid") or "", top.get("posts") or [], unit="claim", vet=8)
-    except Exception as _e:                       # noqa: BLE001
-        print("  对照段跳过：%s: %s" % (type(_e).__name__, _e))
-    card = Card("claim", _title(top["rep"]), verdict=LABEL.get(key, key),
-                scale="%d 帖 / %d 号 / 转发边 %d" % (top["n_posts"], top["n_uids"],
-                                                  (data["diff"] or {}).get("n") or 0),
-                body=CC.render(data, contrast=_ct),
-                metrics={"claim": top["cid"], "edges": (data["diff"] or {}).get("n") or 0})
+    # 唯一出口（R23）：对照段由 pipeline 统一算（unit="claim"），本脚本不再自己拼。
+    data["posts"] = top.get("posts") or []
+    data["sig"] = SG.signals(data["posts"])
+    card = PL.build("claim", _title(top["rep"]), data,
+                    verdict=LABEL.get(key, key),
+                    scale="%d 帖 / %d 号 / 转发边 %d" % (top["n_posts"], top["n_uids"],
+                                                      (data["diff"] or {}).get("n") or 0),
+                    contrast=True, contrast_unit="claim", contrast_key=top.get("cid") or "",
+                    contrast_rows=top.get("posts") or [])
+    card.metrics = {"claim": top["cid"], "edges": (data["diff"] or {}).get("n") or 0}
     card.evidence_key = "claim:%s" % top["cid"]
     mids = [str(p.get("mid")) for p in top["posts"][:6] if p.get("mid")]
     if a.write:

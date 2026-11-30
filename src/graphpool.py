@@ -15,6 +15,7 @@ from collections import Counter
 
 from . import buckets as BK
 from .graphdb import GraphDB
+from src import safe
 
 # 共同转发 >= 2 条帖子才算「一起出现过」
 MIN_SHARED = 2
@@ -228,7 +229,8 @@ def birth_ts(db: GraphDB, uids: list[str]) -> dict[str, tuple[float, str, float]
         u, fs, nm, fo = r.get_next()
         try:
             out[str(u)] = (float(fs), str(nm or ""), float(fo or 0))
-        except Exception:  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return out
 
@@ -249,7 +251,8 @@ def birth_days(db: GraphDB, uids: list[str]) -> dict[str, str]:
         u, fs = r.get_next()
         try:
             out[str(u)] = _day(int(fs))
-        except Exception:  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return out
 
@@ -566,7 +569,8 @@ def save_sigs(db: GraphDB | None, sigs) -> int:
                 continue
             db.conn.execute(f"MATCH (a:Account {{uid: $u}}) SET {', '.join(sets)}", params)
             ok += 1
-        except Exception:  # noqa: BLE001
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
     return ok
 

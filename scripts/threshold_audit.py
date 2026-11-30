@@ -27,7 +27,11 @@ UTC = timezone.utc
 
 # 设计区间（百分比）。超出就给一句提醒，不自动改阈值 —— 改不改人定。
 BANDS = {
-    "whistle": ("疑似狗哨", 3.0, 8.0),
+    # 2026-11-28 换口径：狗哨改成议题级（0~2/16），与 spam 同一把尺。
+    # 旧的行级 3~8% 在 16 个议题、一天 ~20 轮的规模上分辨不出「一个议题够格」：
+    # 一天只有女权主义够格 = 1/16 = 6.25%，恰好落在区间正中；两天全 0 也是 0.0%。
+    # 换指标（target_share → 有靶帖占比）是这个补丁的另一半，见 src/whistle.py。
+    "whistle": ("疑似狗哨", 0.0, 12.5),
     "rumor": ("未核实说法", 5.0, 12.0),
     # spam 2026-11-26 换口径：按 (议题, 天) 去重，不按行。旧的 1~4% 是按行定的，
     # 换口径必须重定（R5）。新区间 = 「16 个议题里每天最多 2 个被报」= 12.5%：
@@ -143,6 +147,34 @@ def main(argv: list[str] | None = None) -> int:
                     print("      · %s: 报警 %d/%d 轮 · 跨帖低粉 %s/%s · signals %s"
                           % (t, len(sel), tot, co.get("cross_low_n"), co.get("n_seeds"),
                              ",".join(det.get("signals") or [])))
+                continue
+            elif line == "whistle":
+                # 议题级：一个议题一天只算一次（同一议题 20 轮全报警不该放大 20 倍）
+                topics_all = {r.get("topic") for r in rows}
+                topics_hit = {r.get("topic") for r in rows
+                              if r.get("verdict") == hit_name}
+                rows_hit = sum(1 for r in rows if r.get("verdict") == hit_name)
+                hit = len(topics_hit)
+                nn = len(topics_all)
+                rate = 100.0 * hit / nn if nn else 0.0
+                print(f"  {day}: {len(rows):5d} 行 / {nn:2d} 议题 · {hit_name} "
+                      f"{sorted(topics_hit)} → {hit}/{nn} ({rate:5.1f}%)"
+                      f"（行级 {rows_hit}/{len(rows)} = {100.0 * rows_hit / len(rows):.1f}%）")
+                agg_hit += hit
+                agg_n += nn
+                day_rate.append((day, rate))
+                if nn < 8:
+                    agg_hit -= hit
+                    agg_n -= nn
+                    print(f"      （当天只跑了 {nn} 个议题，不计入区间判定）")
+                for t in sorted(topics_hit):
+                    sel = [r for r in rows if r.get("topic") == t]
+                    r0 = max(sel, key=lambda r: -(r.get("score") or 0))
+                    det = r0.get("detail") or {}
+                    print("      · %s: 靶子 %s（有靶 %s 帖/可判 %s）· 褒贬 %s · mid %s"
+                          % (t, det.get("target_share"), det.get("target_n_hit"),
+                             det.get("n_ok"), det.get("neg_ratio"),
+                             (det.get("post_mids") or [])[:1]))
                 continue
             else:
                 note = ""

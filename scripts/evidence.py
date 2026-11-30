@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from src import evidence as E                                  # noqa: E402
 from src.evidence import Card                                  # noqa: E402
+from src.evidence import pipeline as PL                        # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 
 
@@ -121,8 +122,8 @@ def main() -> int:
             scale = "%d 帖 / %d 号" % (d.get("n_posts") or 0, d.get("n_uids") or 0)
         # 对象名里不带日期：卡的身份是「对象 + 结论」，日期放进正文。
         # 带日期会让同一条证据每天生成一个新文件（11-23/11-24 的彩礼卡重复就是这个原因）。
-        card = Card("subject", "%s（%s）" % (topic, args.module),
-                    d.get("verdict") or "", scale, text)
+        card = PL.raw("subject", "%s（%s）" % (topic, args.module), text,
+                      d.get("verdict") or "", scale)
         mids = [str(x) for x in (d.get("batch", {}) or {}).get("batch_uids", [])][:50]
         card.evidence_key = "|".join(sorted(mids))
         p = card.write(c.db, mids, extra="%s|%s" % (day, topic))

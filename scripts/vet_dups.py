@@ -253,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                                             (r.get("text") or "")[:28], r["why"]))
         if a.write and rows:
             key, scale, body = render(topic, a.hours, rows)
-            c = Card("dup", topic, key, scale, body)
+            c = PL.raw("dup", topic, body, key, scale)
             c.evidence_key = "|".join(sorted(x for r in rows for x in r["uids"]))
             p = c.write(db, [m for r in rows for m in r["mids"]][:200], extra=topic)
             print("    → %s%s" % (p, "（复现）" if c.unchanged else ""))

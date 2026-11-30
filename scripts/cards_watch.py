@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from src import safe
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CST = timezone(timedelta(hours=8))
@@ -94,8 +95,8 @@ def drain_queue(max_n: int = 12) -> None:
             card = EV.build(store, day=r.get("day"), topic=r.get("topic"),
                             module=r.get("module", "spam"))
             if card.get("ok"):
-                Card(kind=card["kind"], subject=card["subject"], verdict=card["verdict"],
-                     scale=card.get("scale", ""), body=EV.render(card)).write(db)
+                PL.raw(card["kind"], card["subject"], EV.render(card),
+                       card["verdict"], card.get("scale", "")).write(db)
                 made += 1
                 CARDS_MADE["n"] = CARDS_MADE.get("n", 0) + 1
         except Exception as e:  # noqa: BLE001
@@ -235,13 +236,15 @@ def prune_cache() -> int:
 def round_once(vet: bool, words: bool = False, claims: bool = False,
                young: bool = False, outcome: bool = False,
                uids: bool = False, mature: bool = False,
-               domains: bool = False, scav: bool = False) -> None:
+               domains: bool = False, scav: bool = False,
+               dcard: bool = False, heat: bool = False) -> None:
     # 0. 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
     # 1. 议题卡：纯读库，几乎不耗时
     _run(["scripts.evidence", "--alarms", "--days", "1"])
     # 2. 热度卡：舆情报警的 30 分钟桶，带归因（也是读库）
-    _run(["scripts.evidence_heat", "--hours", "2", "--write", "--limit", "3"])
+    if heat:
+        _run(["scripts.evidence_heat", "--hours", "2", "--write", "--limit", "3"])
     # 3. 同稿核验：要发请求，单独控制频率
     if vet:
         _run(["scripts.vet_dups", "--hours", "24", "--write"], timeout=1200.0)
@@ -307,6 +310,13 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
         _run(["scripts.scavenge_domains", "--pages", "2", "--per-domain", "4"],
              timeout=900.0)
 
+    if dcard:
+        # 领域打法卡（电商带货/影视控评/游戏营销）：数据全在库里（hot_posts + posts），
+        # **零额外请求**，所以可以每天白拿几张。挑的是「1 分钟内 ≥3 个号」的词条，
+        # 不是帖数最多的（帖多的往往是自然讨论）。
+        _run(["scripts.domain_card", "--auto", "1", "--days", "3", "--write"],
+             timeout=600.0)
+
     if mature:
         # 热搜抽象帖的「成熟度」回填：判形态时它们 p90 只有 4 个赞，0 赞不能说明没价值
         # （发布龄中位 0.7 小时），要等 12~24 小时再看真实互动。
@@ -328,10 +338,14 @@ def main() -> int:
                     help="每几秒回填一次卡片结果（默认 6 小时）")
     ap.add_argument("--claims-every", type=float, default=7200,
                     help="说法卡间隔秒（0=不做）；单卡 10~15 分钟，别调太小")
-    ap.add_argument("--uids-every", type=float, default=21600,
+    ap.add_argument("--heat-every", type=float, default=0,
+                    help="热度卡间隔秒（0=不做）；A 步骤后默认关，需要时手工 bash mongo.sh trend")
+    ap.add_argument("--uids-every", type=float, default=0,
                     help="跨词条同文号卡的间隔秒（0=不做）；纯读库，很便宜")
     ap.add_argument("--mature-every", type=float, default=21600,
                     help="热搜抽象帖成熟度回填间隔秒（0=不做）；默认 6 小时 40 条")
+    ap.add_argument("--domcard-every", type=float, default=0,
+                    help="领域打法卡间隔秒（每轮 1 张，零请求，0=不做）")
     ap.add_argument("--scavenge-every", type=float, default=21600,
                     help="按券词/福利词搜一轮的间隔秒（0=不做）；6 个词约 20 秒")
     ap.add_argument("--domains-every", type=float, default=86400,
@@ -339,6 +353,7 @@ def main() -> int:
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args()
 
+    last_heat = 0.0
     last_vet = 0.0
     last_words = 0.0
     last_claims = 0.0
@@ -348,13 +363,15 @@ def main() -> int:
     last_mature = 0.0
     last_domains = 0.0
     last_scav = 0.0
+    last_dcard = 0.0
     while True:
         if os.path.exists(STOP_FILE):
             _log("看到 data/.cards_stop → 退出")
             try:
                 os.remove(STOP_FILE)
-            except OSError:
-                pass
+            except OSError as _e:                 # noqa: BLE001
+                # 删不掉就意味着下一轮又看到停止文件，会连环退出却不生效
+                print("  ⚠ 删除 %s 失败（%s），下一轮还会看到它" % (STOP_FILE, _e))
             return 0
         now = time.time()
         # 一次只跑一件「重活」：这五件每一件都要几十个请求（说法卡 60~90、
@@ -362,7 +379,7 @@ def main() -> int:
         # 会把 card 车道塞满（实测出现过桶里长期 39/40 的积压），
         # 后面轮次排队、超时的子任务还被 timeout 掐断 → 产出一张卡都记不上。
         # 所以按优先级只放一件过去，其余保持「未跑」状态（last_* 不动），下一轮再来。
-        PRIORITY = ("cl", "yg", "oc", "mt", "ud", "vet")
+        PRIORITY = ("cl", "yg", "oc", "mt", "ud", "dc", "vet")
         due = {
             "vet": a.vet_every > 0 and (now - last_vet) >= a.vet_every,
             "words": False,          # 已废弃：词条卡搬到 scripts/words_watch.py
@@ -373,7 +390,11 @@ def main() -> int:
             "mt": a.mature_every > 0 and (now - last_mature) >= a.mature_every,
             "sc": a.scavenge_every > 0 and (now - last_scav) >= a.scavenge_every,
             "dm": a.domains_every > 0 and (now - last_domains) >= a.domains_every,
+            "dc": a.domcard_every > 0 and (now - last_dcard) >= a.domcard_every,
         }
+        # 领域打法卡是零请求的（只读库，~10 秒），不该和「说法卡/补料」抢那一个名额：
+        # 它在 PRIORITY 里排第 6，实测一晚上都被 cl/yg 压着永远轮不到。先把它捞出来。
+        _dc_keep = bool(due.get("dc"))
         todorun = [k for k in PRIORITY if due.get(k)]
         for k in todorun[1:]:
             due[k] = False
@@ -381,6 +402,10 @@ def main() -> int:
                                           due["yg"], due["oc"], due["ud"], due["mt"])
         dm = bool(due.get("dm"))
         sc = bool(due.get("sc"))
+        dc = bool(due.get("dc")) or _dc_keep
+        heat_due = a.heat_every > 0 and (now - last_heat) >= a.heat_every
+        if heat_due:
+            last_heat = now
         if vet:
             last_vet = now
         if cl:
@@ -397,16 +422,20 @@ def main() -> int:
             last_domains = now
         if sc:
             last_scav = now
+        if dc:
+            last_dcard = now
         t0 = time.time()
-        round_once(vet, words, cl, yg, oc, ud, mt, dm, sc)
+        round_once(vet, words, cl, yg, oc, ud, mt, dm, sc, dc,
+                   heat=heat_due)
         try:
             from src import heartbeat as HB
             HB.beat("cards", items_out=int(CARDS_MADE.get("n", 0)),
                     took_s=time.time() - t0,
                     extra={"vet": bool(vet), "words": bool(words),
                            "claims": bool(cl), "outcome": bool(oc), "uids": bool(ud),
-                           "mature": bool(mt)})
-        except Exception:  # noqa: BLE001
+                           "mature": bool(mt), "dcard": bool(dc)})
+        except Exception as e:
+            safe.skip(__file__, e)
             pass
         _log(f"本轮完成 · {time.time() - t0:.0f}s"
              + ("（含核验）" if vet else "") + ("（含词条卡）" if words else "")

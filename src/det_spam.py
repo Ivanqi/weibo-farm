@@ -37,6 +37,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations
+from src import safe
 
 NG = 4
 # 一个号在同一批帖里出现几次才算「刷」。
@@ -223,7 +224,8 @@ def _label_accounts(fm: Formation, posts: list[dict]) -> None:
             if v is not None and u not in vt:
                 try:
                     vt[u] = int(v)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError) as e:
+                    safe.skip(__file__, e)
                     pass
 
     uids = getattr(fm, "_uids", []) or []
@@ -232,7 +234,8 @@ def _label_accounts(fm: Formation, posts: list[dict]) -> None:
         try:
             v = A.classify(u, by_uid.get(u, []), verified_type=vt.get(u),
                            followers=int(_followers(u, posts) or 0))
-        except Exception:
+        except Exception as e:
+            safe.skip(__file__, e)
             continue
         if v.labelled:
             fm.labelled[u] = v.label

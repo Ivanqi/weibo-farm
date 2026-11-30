@@ -34,6 +34,7 @@ from src.client import WeiboClient, WeiboError                  # noqa: E402
 from src.config import load                                     # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 from src.session import Session                                 # noqa: E402
+from src import safe
 
 COLL = "talk_queue"
 LOG = "publish_log"
@@ -152,7 +153,8 @@ def publish(db, cli, rec: dict, dry: bool = False) -> dict:
         from src.evidence import demog as DG
         pr = DG.profile(cli.s.get_json, _uid_of(cli)) or {}
         fans0 = int(pr.get("followers") or 0) or None
-    except Exception:  # noqa: BLE001  取不到就留空，不影响发布
+    except Exception as e:
+        safe.skip(__file__, e)
         pass
     pid = cli.upload_pic(str(card))
     res = cli.create_post(talk, pic_id=pid)

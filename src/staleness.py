@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 import time
+from src import safe
 
 # 超过这个天数的锚算「旧」
 STALE_DAYS = 30
@@ -48,7 +49,8 @@ def anchors(text: str, now_ts: float | None = None) -> list[tuple[str, int]]:
         y, mo, d = m.group(1), m.group(2), m.group(3) or "1"
         try:
             ts = time.mktime((int(y), int(mo), int(d), 0, 0, 0, 0, 0, -1))
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError) as e:
+            safe.skip(__file__, e)
             continue
         covered_years.add(y)
         out.append((m.group(0).strip(), int((time.time() - ts) / 86400)))
@@ -59,7 +61,8 @@ def anchors(text: str, now_ts: float | None = None) -> list[tuple[str, int]]:
             continue
         try:
             ts = time.mktime((int(y), 1, 1, 0, 0, 0, 0, 0, -1))
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError) as e:
+            safe.skip(__file__, e)
             continue
         out.append((m.group(0).strip(), int((time.time() - ts) / 86400)))
     for m in RE_MONTH.finditer(text or ""):
@@ -70,7 +73,8 @@ def anchors(text: str, now_ts: float | None = None) -> list[tuple[str, int]]:
         year = now.tm_year
         try:
             ts = time.mktime((year, mo, 1, 0, 0, 0, 0, 0, -1))
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError) as e:
+            safe.skip(__file__, e)
             continue
         days = int((time.time() - ts) / 86400)
         if days < 0:                      # 未来月份，按去年算

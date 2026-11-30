@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 from src.mongo_store import MongoStore, default_db, default_uri, parse_when   # noqa: E402
 
 from src.evidence.card import dbref  # 统一 MongoStore / Database
+from src import safe
 
 CST = datetime.timezone(datetime.timedelta(hours=8))
 SHINGLE = 4
@@ -103,7 +104,8 @@ def pool(db, days: float = 7.0, min_uids: int = 3) -> dict:
     try:
         cache = json.loads((ROOT / "data" / "vet" / "users.json").read_text(encoding="utf-8"))
         bots = {str(k): (v or {}).get("kind") for k, v in cache.items()}
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        safe.skip(__file__, e)
         pass
     out = []
     for g in groups:

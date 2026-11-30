@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+from src import safe
 
 W = 1080
 PAD = 60
@@ -50,7 +51,8 @@ def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
         if p and Path(p).exists():
             try:
                 return ImageFont.truetype(p, size)
-            except Exception:  # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 continue
     return ImageFont.load_default()
 
@@ -83,7 +85,8 @@ def _emoji_font(size: int):
         if p and Path(p).exists():
             try:
                 return ImageFont.truetype(p, size)
-            except Exception:                             # noqa: BLE001
+            except Exception as e:
+                safe.skip(__file__, e)
                 continue
     return None
 

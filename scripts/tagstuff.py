@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 
+from src.evidence import pipeline as PL
 from src.evidence import tagstuff as TS
 from src.mongo_store import MongoStore, default_db, default_uri
 
@@ -70,10 +71,9 @@ def main() -> int:
                           "words": [{"word": w["word"], "share": round(w["share"], 2)}
                                     for w in s["words"][:5]]}, ensure_ascii=False))
         if a.write and s["n_flagged"]:
-            from src.evidence.card import Card
-            c = Card("tagstuff", "热榜贴标号（近 %g 小时）" % a.hours, "tagstuff",
-                     "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]),
-                     render(s, a.hours))
+            c = PL.raw("tagstuff", "热榜贴标号（近 %g 小时）" % a.hours, render(s, a.hours),
+                       "tagstuff",
+                       "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]))
             c.write(db, [])
         return 0
     print("去重帖 %d · 唯一号 %d · 贴标号 %d 个 · 它们占 %.1f%% 的帖" % (
@@ -87,10 +87,9 @@ def main() -> int:
     for w in s["words"][:a.top]:
         print("%-30s %5d %7d %6.0f%%" % (w["word"][:30], w["n"], w["n_stuffed"], 100 * w["share"]))
     if a.write and s["n_flagged"]:
-        from src.evidence.card import Card
-        c = Card("tagstuff", "热榜贴标号（近 %g 小时）" % a.hours, "tagstuff",
-                 "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]),
-                 render(s, a.hours))
+        c = PL.raw("tagstuff", "热榜贴标号（近 %g 小时）" % a.hours, render(s, a.hours),
+                   "tagstuff",
+                   "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]))
         print("写入 " + str(c.write(db, [])))
     return 0
 

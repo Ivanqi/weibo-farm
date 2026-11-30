@@ -350,10 +350,10 @@ def main() -> int:
                     if r.get("word"):
                         _wcnt[str(r.get("word"))] += 1
                 _w1 = max(_wcnt, key=_wcnt.get) if _wcnt else (g["norm"][:12])
-                card = Card("matrix", _w1,
-                            verdict=key, scale=scale, body=MX.render(g, g.get("vet")),
-                            metrics={"n_uids": len(g["uids"]),
-                                     "media_share": round(g["media_share"], 3)})
+                card = PL.raw("matrix", _w1, MX.render(g, g.get("vet")),
+                              key, scale,
+                              metrics={"n_uids": len(g["uids"]),
+                                       "media_share": round(g["media_share"], 3)})
                 card.evidence_key = "matrix:%s" % "|".join(g["words"][:2]) + ":" + g["norm"][:40]
                 mids = [str(r.get("mid") or "") for r in g["rows"] if r.get("mid")][:6]
                 path = card.write(db=db, mids=mids)

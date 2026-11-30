@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from src import attribution as AT
 from src.mongo_store import as_db
 
-from .card import Card
+from . import pipeline as PL
 
 CST = timezone(timedelta(hours=8))
 
@@ -225,12 +225,13 @@ def one(db, r: dict, with_attr: bool = True) -> Card:
     d = build(db, r, with_attr)
     at = d["at"].strftime("%m%d-%H%M") if d["at"] else "?"
     key = "{}|{}|{}".format(d["topic"], at, (d.get("attr") or {}).get("verdict"))
-    c = Card(
-        kind="heat",
-        subject="{}·{}".format(d["topic"], at),
-        verdict=verdict_of(d),
-        scale="{} 帖 · z={:+.1f}".format(d["n_posts"], d["z"]),
-        body=render(d),
+    # 唯一出口（R23）：正文与卡头照旧在本地拼，但「造卡」这件事归 pipeline。
+    c = PL.raw(
+        "heat",
+        "{}·{}".format(d["topic"], at),
+        render(d),
+        verdict_of(d),
+        "{} 帖 · z={:+.1f}".format(d["n_posts"], d["z"]),
         at=datetime.now(CST),        # 卡头写抓取时刻；被观察的那一格在 subject 与正文里
     )
     c.evidence_key = key

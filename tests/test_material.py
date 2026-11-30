@@ -63,3 +63,14 @@ def test_rank_puts_actionable_post_first():
     rows = M.rank(posts, top=2)
     assert rows[0]["mid"] == "b", rows
     assert rows[0]["roast"] > rows[1]["roast"], rows
+
+
+def test_ad_like_veto() -> None:
+    """券文案一票否决：不是分低，是被剔出池子（2026-11-30）。"""
+    from src import material as M
+    promo = "早起来薅‼️【每天超级补贴🚗精选】不用凑单，拍下秒成立！速抢限量补贴❗——点赞抽一个宝打钱💰网页链接"
+    real = "我认识一个大姨，47了，跳广场舞认识一个霸总，可疼她，彩礼给了99万，现在天天晒狗晒花园洋房。要等，一定能等到。"
+    assert M.ad_like(promo)[0] >= 2, "券文案应判广告"
+    assert M.ad_like(real)[0] < 2, "整活帖不该被判广告"
+    assert M.score({"text": promo, "likes": 300})["total"] == 0.0
+    assert M.score({"text": real, "likes": 300})["total"] > 0.0
