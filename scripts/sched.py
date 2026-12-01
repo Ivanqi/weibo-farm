@@ -37,6 +37,7 @@ PLUGINS = {
     "cascade":   {"stale_after": 1800, "zero_rounds": 3, "every": "300 秒 + 采样"},
 
     "hot":   {"stale_after": 1200, "zero_rounds": 3, "every": "~5 分钟（拍榜 15 分钟 / 抓帖 5 分钟）"},
+    "patrol": {"stale_after": 1800, "zero_rounds": 3, "every": "10 分钟（巡检 9 个常驻）"},
     "words":     {"stale_after": 3600, "zero_rounds": 3, "every": "30 分钟"},
     "cards":     {"stale_after": 2400, "zero_rounds": 4, "every": "15 分钟"},
     "cprobe":    {"stale_after": 2400, "zero_rounds": 3, "every": "10 分钟"},

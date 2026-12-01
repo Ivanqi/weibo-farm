@@ -41,11 +41,14 @@ os.environ.setdefault("WF_LANE", "hot")   # 跨进程请求配额的车道
 
 import yaml                                                      # noqa: E402
 
+from src.account_kind import kind_of as _kind_of               # noqa: E402
 from src.antiban import AccountStore                            # noqa: E402
 from src.client import WeiboClient                              # noqa: E402
 from src.cohort import shill_scan                               # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri, parse_when  # noqa: E402
 from src.session import Session                                 # noqa: E402
+from src import sentinel as SENT                                # noqa: E402
+from src import fans as FS                                      # noqa: E402
 from src import safe
 
 TAG_RE = re.compile(r"#([^#\s]{2,24})#")
@@ -120,11 +123,25 @@ def _stats(posts: list[dict]) -> dict:
         return {}
     n = len(posts)
     tags = collections.Counter(t for p in posts for t in (p.get("tags") or []))
-    sh = shill_scan(posts)
+
+    # 2026-11-30 修：`shill_scan` 直接吃原始帖会把「政务/融媒体发通稿」判成打榜。
+    # 实测抽查 6 个 `shill_hit` 词全部是这一类：盐城晚报/中国普陀/义乌融媒/海曙发布
+    # /环江发布/马山发布同标签栈齐发，`low_fan 0.0 零赞 0.9`。两个来源：
+    #   ①粉丝字段缺失被当成 0（R7 缺失≠0）→ 只在「粉丝已知」的子集上算 low_fan；
+    #   ②机构/媒体号本来就没赞、没粉 → 送进 shill 之前剔除（与 signals.gate 的
+    #     skip_kinds 同口径，用同一个 `account_kind.kind_of`，R4）。
+    known = [p for p in posts if p.get("followers") is not None]
+    orgs = [p for p in known if _kind_of(p.get("name") or "") in ("gov", "media", "org")]
+    cand = [p for p in known if _kind_of(p.get("name") or "") not in ("gov", "media", "org")]
+    sh = shill_scan(cand) if len(cand) >= 3 else {}
+
+    nk = len(known) or 1
     return {
         "n_posts": n,
+        "n_known": len(known),
+        "org_share": round(len(orgs) / nk, 3),
         "n_uids": len({p["uid"] for p in posts if p["uid"]}),
-        "low_fan": round(sum(1 for p in posts if 0 < (p.get("followers") or 0) < LOW_FAN) / n, 3),
+        "low_fan": round(sum(1 for p in known if (p.get("followers") or 0) < LOW_FAN) / nk, 3),
         "zero_like": round(sum(1 for p in posts if not p.get("likes")) / n, 3),
         "tags": [t for t, _ in tags.most_common(3)],
         "tag_share": round(tags.most_common(1)[0][1] / n, 3) if tags else 0.0,
@@ -136,18 +153,82 @@ def _stats(posts: list[dict]) -> dict:
     }
 
 
-def _hot_words(db, top: int) -> list[str]:
-    """用最新一张快照的排名当词表（不猜热门）。"""
+def _hot_words(db, top: int, board_top: int = 3) -> list[str]:
+    """用最新一张快照的排名当词表（不猜热门）。
+
+    `top` 只切主榜，`board_top` 给每个分类榜留席位（默认各 3）。
+    2026-11-30 改：原来 `rows[:top]` 把四个分类榜整体排在主榜后面，等于
+    分类榜一条都取不到 —— 实测「恋与深空」近 3 天上榜 3 次、「剑网3」2 次，
+    但 `hot_posts` 里 0 行，因为主榜前 12 里没有它们。分类榜的 rank 是**各榜
+    内序号**，所以必须按榜分别切片，不能混在一起排。
+
+    2026-11-30 补（第二次）：分类榜切片只救得了「挂在分类榜上」的词。挂在**主榜
+    35~50 名**的游戏/影视/财经词条依然一条都取不到（实测恋与深空 24h 上榜 6 次
+    最高 36 名、`hot_posts` 2 行；剑网3 最高 35 名、0 行）。所以加保底名额：
+    主榜里命中「游戏营销/影视娱乐/金融/商业」的词条不看排名直接入选，名额从
+    尾部挤掉等量词条 —— **总请求数不变**，这是关键（见 `_PRIORITY` 注释）。
+    """
     last = db.client["monitor"]["hot_items"].find_one(sort=[("ts", -1)])
     if not last:
         return []
     ts = last["ts"]
-    # 主榜优先：分类榜的 rank 是各榜内序号，混排会让「第 1 名」变成四个榜的第 1 名。
     rows = list(db.client["monitor"]["hot_items"].find({"ts": ts}))
-    rows.sort(key=lambda r: (0 if (r.get("board") or "realtimehot") == "realtimehot" else 1,
-                             int(r.get("rank") or 999)))
-    rows = rows[:top]
-    return [r["word"] for r in rows if r.get("word")]
+    by_board: dict[str, list[dict]] = {}
+    for r in rows:
+        by_board.setdefault((r.get("board") or "realtimehot"), []).append(r)
+    out: list[str] = []
+    for b, rs in by_board.items():
+        rs.sort(key=lambda r: int(r.get("rank") or 999))
+        out += [r["word"] for r in rs[:top if b == "realtimehot" else board_top]
+                if r.get("word")]
+
+    # 保底名额：主榜里带领域标记的词不看排名直接入选。名额从尾部等量挤掉，
+    # 所以**每轮请求数不变**（加词不加成本，代价是尾部少抓 N 个词）。
+    want = _priority_words(by_board.get("realtimehot") or [])
+    room = min(len(want), max(0, top // 3))
+    if room:
+        tail = list(dict.fromkeys(out))
+        tail = [w for w in tail if w not in want[:room]]
+        out = want[:room] + tail[:len(tail) - room]
+    out = list(dict.fromkeys(out))           # 同一个词可能同时挂在两个榜上
+
+    # 按更新率分配额度（AoI 的最朴素一步，2026-12-01）：固定取前 N 会把额度平均分给
+    # 活词和死词 —— 「A股」一天上千帖、「剑网3」十几条，前者每 500 秒才采一次，后者
+    # 搜回来 0~2 条。这里把「按事件时间去重后一天不足 0.15 条」的词挤出去，空出的名额
+    # 按率排序补回来（**总请求数不变**）。缺失率数据的词保留（R7：没采到≠死）。
+    try:
+        from src import pubrate as PR
+        table = PR.rates(db, out)
+        keep, dead = PR.alive(out, table)
+        spare = len(out) - len(keep)
+        if spare > 0:
+            rest = [w for w, rs in by_board.items() for w in
+                    [r["word"] for r in sorted(rs, key=lambda r: int(r.get("rank") or 999))]
+                    if w and w not in keep]
+            rest_table = PR.rates(db, rest[:40])
+            fill = [w for w in PR.order(rest, rest_table) if (rest_table.get(w) or (0, 0))[0] >= 0.5]
+            out = keep + fill[:spare]
+            print("  额度重分配：踢掉 %d 个死词（例：%s）· 补回 %d 个 · %s" % (
+                len(dead), "、".join(dead[:3]) or "-", len(fill[:spare]), PR.line(table, keep)))
+    except Exception as e:                    # noqa: BLE001
+        print("  额度重分配跳过（%s: %s）" % (type(e).__name__, e))
+    return list(dict.fromkeys(out))
+
+
+# 值得不看排名就盯的领域。「游戏营销/影视娱乐」是用户 11-30 点名的盲区；
+# 「金融/商业」历史上出过量最多的整活与券帖（分域命中率 7.0% / 3.0%）。
+_PRIORITY = ("游戏营销", "影视娱乐", "金融", "商业")
+
+
+def _priority_words(rs: list[dict]) -> list[str]:
+    """主榜里属于 `_PRIORITY` 的词条，按排名从前往后。只取前 2 个（成本约束）。"""
+    from src.buckets import bucket_of
+    out: list[str] = []
+    for r in sorted(rs, key=lambda x: int(x.get("rank") or 999)):
+        w = r.get("word") or ""
+        if w and bucket_of(w, min_len=2) in _PRIORITY:
+            out.append(w)
+    return out[:2]
 
 
 def main() -> int:
@@ -155,6 +236,8 @@ def main() -> int:
     ap.add_argument("--top", type=int, default=12, help="每轮抓热榜前 N 个词")
     ap.add_argument("--pages", type=int, default=2)
     ap.add_argument("--words", nargs="*", help="指定词（不读热榜）")
+    ap.add_argument("--sentinel", type=int, default=None,
+                    help="额外直搜 N 个领域哨点词（不看榜，见 src/sentinel.py）")
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
@@ -172,19 +255,26 @@ def main() -> int:
         return 0
 
     words = args.words or _hot_words(db, args.top)
+    # 哨点词：按半小时槽位轮转，与榜无关（成本 1 请求/词）
+    sent = [] if args.sentinel is None else SENT.pick(args.sentinel)
+    src_of = {w: "sentinel" for w in sent}
+    if sent:
+        words = list(dict.fromkeys(sent + list(words)))
     if not words:
         print("热榜里没有词（hot_watch 没在跑？）")
         return 1
     c = _client(_cfg())
     hits = 0
     for w in words:
-        r = _one_word(c, w, args.pages)
+        _src = src_of.get(w, "realtime_stream")
+        r = _one_word(c, w, 1 if _src == "sentinel" else args.pages)
         if r.get("err"):
             print("  %-16s 失败 %s" % (w, r["err"][:60]))
             continue
         st = _stats(r["posts"])
-        print("  %-16s 帖%-3d 低粉%-5s 零赞%-5s shill=%s(%d)" % (
-            w, st.get("n_posts", 0), st.get("low_fan"), st.get("zero_like"),
+        print("  %-16s[%s] 帖%-3d 已知粉%-3d 机构%-4s 低粉%-5s 零赞%-5s shill=%s(%d)" % (
+            w, "S" if _src == "sentinel" else "H", st.get("n_posts", 0), st.get("n_known", 0),
+            st.get("org_share"), st.get("low_fan"), st.get("zero_like"),
             st.get("shill_hit"), st.get("shill_accounts", 0)))
         if st.get("shill_hit"):
             hits += 1
@@ -208,6 +298,11 @@ def main() -> int:
                     for p in r["posts"]])
                 if _docs:
                     db.client["monitor"]["hot_posts"].insert_many(_docs)
+                    # 粉丝数当**账号属性**存一份主数据：hot_posts 里 54% 的 0 是抓取缺失，
+                    # 同一条 uid 只要有一次读到正数，之后所有缺失行都能补上。
+                    for _d in _docs:
+                        FS.remember(_d.get("uid") or "", _d.get("followers"))
+                    FS.save()
             except Exception as e:                               # noqa: BLE001
                 print("     （写 hot_posts 失败：%s）" % str(e)[:60])
             try:

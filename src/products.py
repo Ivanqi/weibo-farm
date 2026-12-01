@@ -13,6 +13,7 @@ from __future__ import annotations
 import collections
 import re
 import time
+from src import times as T        # 时间语义唯一实现（R27）
 
 # 商品词：中文品牌/商品名。抽法只有两种 —— 引号里的词组、后缀词前面的词。
 RE_QUOTED = re.compile(r"[【「\[](?P<a>[^】」\]\n]{2,18})[】」\]]")
@@ -74,10 +75,7 @@ def _ts(post: dict) -> float:
             return float(v)
     w = post.get("when")
     if isinstance(w, str) and w:
-        try:
-            return time.mktime(time.strptime(w, "%a %b %d %H:%M:%S %z %Y"))
-        except Exception:                                    # noqa: BLE001
-            return 0.0
+        return T.pub_ts({"when": w})        # 唯一实现（R4/R27）
     return 0.0
 
 

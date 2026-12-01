@@ -73,11 +73,28 @@ alive_comments() { pid_alive comments || [ -n "$(pid_of 'scripts.comment_watch')
 alive_cards()   { pid_alive cards || [ -n "$(pid_of 'scripts.cards_watch')" ]; }
 alive_cprobe()  { pid_alive cprobe || [ -n "$(pid_of 'scripts.comment_probe')" ]; }
 alive_words()   { pid_alive words || [ -n "$(pid_of 'scripts.words_watch')" ]; }
+# 巡检服务：把「每小时人工看一遍」变成后台进程（scripts/patrol.py 自己管 pidfile）
+# patrol 自己的 pidfile 在 data/.patrol.pid（不是 data/daemons/patrol.pid），
+# 原来按通用路径找 → status 永远显示「停了」，而它其实在跑（2026-12-01 第三次踩）。
+alive_patrol()  {
+  local f="data/.patrol.pid" pid
+  if [ -f "$f" ]; then
+    pid="$(cat "$f" 2>/dev/null)"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+  fi
+  [ -n "$(pid_of 'scripts.patrol')" ]
+}
 
 # 词条级连续采样：热榜每 5 分钟只告诉我们「谁第几」，看不到「榜上那一刻话题页里发生什么」。
 # 买榜在榜单层面是黑盒（没有热度值、没有付款方），唯一拿得到证据的是上榜之后的内容工程：
 # 一批没粉的号在几分钟内发同一套标签栈。一次抓不到不代表不存在，所以要连着采。
 alive_stream()  { pid_alive stream || [ -n "$(pid_of 'scripts.hot_stream')" ]; }
+
+start_patrol() {
+  # patrol 自己 fork 成后台进程并写 pidfile；这里只负责把它叫起来。
+  rm -f data/.patrol_stop
+  "$PY" -u -m scripts.patrol --start 2>&1 | tail -1
+}
 
 start_monitor() {
   rm -f data/.hot_stop
@@ -248,6 +265,7 @@ cmd_status() {  printf "%-14s %-6s %s\n" "" "状态" "代码"
   printf "%-14s %-6s %s\n" "cards" "$(alive_cards && echo 在跑 || echo 停了)" "$(code_age cards)"
   printf "%-14s %-6s %s\n" "words" "$(alive_words && echo 在跑 || echo 停了)" "$(code_age words)"
   printf "%-14s %-6s %s\n" "cprobe" "$(alive_cprobe && echo 在跑 || echo 停了)" "$(code_age cprobe)"
+  printf "%-14s %-6s %s\n" "patrol" "$(alive_patrol && echo 在跑 || echo 停了)" "$(code_age patrol)"
   echo "---- 请求配额（跨进程共用） ----" 2>/dev/null || true
 "$PY" -m src.ratelimit 2>/dev/null | tail -5
 echo "---- 数据水位 ----" 2>/dev/null || true
@@ -289,6 +307,7 @@ cmd_stop() {
     case "$only" in
       cascade) for pid in $(ps -ef | grep -a -F "scripts.cascade_watch" | grep -av grep | awk '{print $2}'); do kill "$pid" 2>/dev/null; done ;;
       monitor) for pid in $(ps -ef | grep -a -F "scripts/monitor.py" | grep -av grep | awk '{print $2}'); do kill "$pid" 2>/dev/null; done ;;
+      patrol) "$PY" -m scripts.patrol --stop ;;
       hot) touch data/.hot_stop; echo "  → hot_watch 收到 .hot_stop，本轮结束后退出" ;;
       event) touch data/.event_stop; echo "  → 事件采样收到 .event_stop，本轮结束后退出" ;;
       threads) touch data/.threads_stop; echo "  → 深挖转发链收到 .threads_stop，本轮结束后退出" ;;
@@ -375,6 +394,7 @@ is_stale_proc() {
     cards)   alive_cards   || return 1 ;;
     cprobe)  alive_cprobe  || return 1 ;;
     words)   alive_words   || return 1 ;;
+    patrol)  alive_patrol  || return 1 ;;
   esac
   is_stale "$name"
 }
@@ -391,6 +411,7 @@ cmd_ensure() {
   alive_cards    || { start_cards;    n=$((n+1)); }
   alive_cprobe   || { start_cprobe;   n=$((n+1)); }
   alive_words    || { start_words;    n=$((n+1)); }
+  alive_patrol   || { start_patrol;   n=$((n+1)); }
 
   # --reload：把「代码比进程新」的常驻重载掉。
   # 这是本项目最贵的一类事故：改完判据只重启了 cascade，monitor 用旧代码

@@ -38,6 +38,9 @@ STREAM_EVERY = int(os.environ.get("HOT_STREAM_EVERY", "300"))  # 抓帖节奏
 SNAP_LIMIT = os.environ.get("HOT_LIMIT", "60")
 SNAP_COLLECT = os.environ.get("HOT_COLLECT", "6")
 STREAM_TOP = os.environ.get("HOT_STREAM_TOP", "12")
+# 领域哨点：每轮额外直搜 N 个词（不看榜，见 src/sentinel.py）。
+# 成本 1 请求/词；默认 8 → 约 +8 请求/轮（hot 车道 5%）。
+STREAM_SENTINEL = os.environ.get("HOT_STREAM_SENTINEL", "8")
 
 
 def _run(mod: str, args: list[str], timeout: float) -> int:
@@ -89,7 +92,8 @@ def main() -> int:
         # 先抓帖（便宜、快），再拍榜（贵、慢）：让便宜的节奏不被贵的拖垮
         if once or now - last_stream >= STREAM_EVERY:
             rc = _run("scripts.hot_stream",
-                      ["--top", STREAM_TOP, "--pages", "1", "--write"], timeout=300)
+                      ["--top", STREAM_TOP, "--pages", "1", "--write",
+                       "--sentinel", STREAM_SENTINEL], timeout=1200)
             last_stream = time.time()
             if rc == 0:
                 n_stream = 1

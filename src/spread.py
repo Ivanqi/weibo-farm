@@ -36,13 +36,12 @@ from typing import Any
 from .client import WeiboClient
 from .rumor import parse_count, strip_topics
 from .session import M_WEIBO
+from src import times as T        # 时间语义唯一实现（R27）
 
 
 def _ts(s: str) -> float:
-    try:
-        return time.mktime(time.strptime(s, "%a %b %d %H:%M:%S %z %Y"))
-    except Exception:  # noqa: BLE001
-        return 0.0
+    # 委托给唯一实现（R4/R27）：`mktime` 把字段当本地时间，换台机器就偏。
+    return T.pub_ts({"when": s})
 
 
 @dataclass

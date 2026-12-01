@@ -24,6 +24,7 @@ from src.evidence import demand as DM                # noqa: E402
 from src.evidence import actors as AC                # noqa: E402
 from src import vetting as V
 from src import safe
+from src import times as T
 from src import signals as SG
 
 
@@ -220,14 +221,14 @@ def _reconcile(cli, anchor: dict, db=None, max_pages: int = 6) -> dict:
             return float(v)
         if not v:
             return 0.0
+        # 唯一实现（R4/R27）：微博串、epoch、ISO 都由 times 认，别再各写一份。
+        _t2 = T.pub_ts({"when": v})
+        if _t2 > 0:
+            return _t2
         try:
-            import time as _t
-            return _t.mktime(_t.strptime(str(v), "%a %b %d %H:%M:%S %z %Y"))
+            return float(v)
         except Exception:                                # noqa: BLE001
-            try:
-                return float(v)
-            except Exception:                            # noqa: BLE001
-                return 0.0
+            return 0.0
 
     at = _ts_of(anchor.get("bucket_at"))
     # 「同一分钟最多几个号」不能用案卷的 bucket_at 去比：

@@ -47,6 +47,7 @@ from src.mongo_store import parse_when
 
 from src.evidence.card import dbref  # 统一 MongoStore / Database
 from src import safe
+from src import times as T
 
 def _s(v, nd: int = 3) -> str:
     if isinstance(v, float):
@@ -453,6 +454,10 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
         "anchor_posts": anchor_posts,
         "anchor_clusters": anchor_clusters,
         "day": day, "topic": topic, "module": module,
+        # 判定文案必须跟总闸走：`judge()` 给的是形态（「疑似批次投放」），
+        # 而「算不算报警」由 `signals.gate()` 定。两个来源同时印在一张卡上，
+        # 就会出现「结论：疑似批次投放 / 是否报警：否」——读者只会认为卡片自相矛盾
+        # （2026-12-01 恋与深空卡实例）。未过闸时把「投放/协同/矩阵」降级成形态描述。
         "verdict": row.get("verdict") or "",
         "score": row.get("score"),
         "at": row.get("at"),
@@ -551,16 +556,13 @@ def _gen_clusters(db, topic: str, posts: list, top: int = 3) -> list:
 
 
 def _pub_ts(p: dict) -> float:
-    """发布时间（不是抓取时间）。`posts` 里 `at` 是抓到的那一刻，`when` 才是发布。"""
-    w = p.get("when") or ""
-    if w:
-        try:
-            return time.mktime(time.strptime(w, "%a %b %d %H:%M:%S %z %Y")) - 8 * 3600.0
-        except Exception as e:
-            safe.skip(__file__, e)
-            pass
-    v = p.get("at")
-    return float(v) if isinstance(v, (int, float)) else 0.0
+    """发布时间（不是抓取时间）。
+
+    2026-12-01 修：原来 `mktime(...) - 8*3600` 硬扣八小时（mktime 已把字段当本地时间，
+    在 +08 机器上是双重扣减），且解析失败时**回落到 `at`（抓取时间）** —— 这正是
+    「4 天前的热搜今天还在出卡」的同源错误。现在委托 `times.pub_ts()`，取不到就 0.0。
+    """
+    return T.pub_ts(p)
 
 
 
@@ -861,6 +863,16 @@ def _gap_stats(rows: list[dict]) -> str:
     return txt
 
 
+def _n(v) -> int:
+    """detail 里的计数：可能是 int，也可能是 list（旧口径），两种都要认。"""
+    if isinstance(v, (list, tuple, set, dict)):
+        return len(v)
+    try:
+        return int(v or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _judge_table(c: dict) -> str:
     """依据表：判据 / 含义 / 本次 / 是否命中。两个渲染函数共用。
 
@@ -877,7 +889,7 @@ def _judge_table(c: dict) -> str:
         rows.append(("批次", "连号段（同批注册）或跨号同稿",
                      "连号段覆盖 %s · 同稿组 %d" % (
                          ("%.0f%%" % (100 * float(_cov)) if _cov is not None else "—"),
-                         len(b.get("dup_accounts") or [])),
+                         _n(b.get("dup_accounts"))),
                      bool(b.get("hit"))))
     bot = det.get("bots")
     if isinstance(bot, dict):
@@ -1240,6 +1252,9 @@ def render_ledger(c: dict) -> str:
     w("| 结论 | **%s** |" % (c["verdict"] or "（无）"))
     w("| 分值 | %s |" % _s(c["score"]))
     w("| 是否报警 | %s |" % ("是" if c["alarm"] else "否"))
+    if not c["alarm"]:
+        w("| 总闸 | 未过 —— 六信号不足以判投放；上表「结论」是形态词，"
+          "说明「看起来像」，不是判定结果 |")
     w("| 窗口 | %s 帖 / %s 个账号 |" % (_s(c.get("n_posts")), _s(c.get("n_uids"))))
     w("| 触发信号 | %s |" % ("、".join(CRIT_LABEL.get(s, (s, ""))[0] for s in c["signals"])
                             or "（无）"))

@@ -38,6 +38,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("WF_LANE", "card")   # 证据卡补料：单独车道
 
+from src import signals as SG                        # noqa: E402
+from src import cardcursors as CC                    # noqa: E402
+from src import events as EV                         # noqa: E402
+from src import times as T                           # noqa: E402
 from src.evidence import pipeline as PL
 from src.evidence import Card                        # noqa: E402
 from src.evidence.sources import buzz as BZ          # noqa: E402
@@ -45,6 +49,8 @@ from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 from scripts import hot_probe as HP                  # noqa: E402
 
 LOW_FAN = 0.50
+FRESH_H = float(os.environ.get("CARD_FRESH_H", "24"))   # 卡只谈「最近的帖」
+MIN_FRESH = int(os.environ.get("CARD_MIN_FRESH", "5"))    # 近窗内少于这么多条就不出卡
 ZERO_LIKE = 0.80
 
 # 2026-11-26 加：领域配额。
@@ -62,6 +68,11 @@ SOFT_DOMAINS = ("时政", "经济", "金融", "文化", "历史",
                 # 2026-11-28 补：水军活跃的三个领域，动作词多、更容易被投放
                 "电商带货", "影视控评", "游戏营销")
 SOFT_MIN_POSTS = 8
+# 算水军信号前先剔掉的帖类型（见 `_locate()` 注释）。
+SKIP_KINDS = ("新闻", "广告")
+# 簇级定位的回看窗口：比词条级长。理由见 `_locate()` 文档串（同一模板跨两三天反复出现，
+# 24 小时窗口下簇长不到 8 帖，会整批落进「样本不足」）。
+CLUSTER_HOURS = 72.0
 
 
 def _domain(word: str) -> str:
@@ -69,6 +80,100 @@ def _domain(word: str) -> str:
     # min_len=2：热搜词本身很短（「陈吉宁被查」5 字），按帖的 6 字门槛会整类归不了。
     d = bucket_of(word, min_len=2)
     return d or "其他"
+
+
+def _locate(db, word: str, hours: float, limit: int = 400,
+            cluster_hours: float = CLUSTER_HOURS) -> dict:
+    """词条级过闸 → 找出「形态落在哪一簇」。
+
+    `skip_kinds=("新闻","广告")`：官媒发通稿、媒体逐字转，`dup_text` 在新闻簇里
+    必然命中，那是分发不是水军（2026-11-30 影子运行 12 个词条里 4 个「过闸」全因此）。
+
+    **两个窗口问的是两个问题**（2026-11-30 分家）：
+    - 词条级用 `hours`（默认 24）：问「**今天**这个词像不像被组织的」；窗口短才不会被
+      几天前的旧帖把低粉占比稀释掉。
+    - 簇级用 `cluster_hours`（默认 72）：问「**这批号**在传什么」；同一模板往往跨两三天
+      反复出现，窗口太短簇长不到 8 帖，会整批落进「样本不足」。
+    实测同一个词（神舟二十三号返回全记录）：24h 判未过闸（低粉 0.00），72h 判过闸
+    （低粉 0.96，簇 = 个人 32 帖 / 26 号）。既然两边答案不同，就不能共用一个窗口。
+
+    返回 `{ok, why, sig, cluster}`；`cluster` 是「过闸且最大」的那一簇，没有就 None。
+    拿不到帖子（词没被抓过）时返回 `ok=False, why="库里没有帖"` —— 与「未过闸」分开写。
+    """
+    from src import events as EV
+    from src import signals as SG
+
+    fields = {"mid": 1, "uid": 1, "text": 1, "likes": 1, "reposts": 1,
+              "comments": 1, "when_ts": 1, "ts": 1, "followers": 1}
+
+    def _fetch(nh: float) -> list[dict]:
+        cut = time.time() - nh * 3600
+        return list(db["hot_posts"].find({"word": word, "ts": {"$gte": cut}}, fields)
+                    .sort("ts", -1).limit(limit))
+
+    rows = _fetch(hours)
+    if not rows:
+        return {"ok": False, "why": "库里没有帖（这个词没被抓到过）", "sig": {}, "cluster": None}
+    sig = SG.signals(rows, skip_kinds=SKIP_KINDS)
+    ok, why = SG.gate(sig)
+    best = None
+    if ok:
+        try:
+            crows = rows if cluster_hours <= hours else _fetch(cluster_hours)
+            for c in EV.cluster(crows):
+                csig = SG.signals(c.get("rows") or [], skip_kinds=SKIP_KINDS)
+                cok, cwhy = SG.gate(csig)
+                cand = {"ok": cok, "why": cwhy, "n": len(c.get("rows") or []),
+                        "n_uids": csig.get("n_uids") or 0, "kind": c.get("kind") or "",
+                        "rep": (c.get("rep") or "")[:60],
+                        "low_share": csig.get("low_share"), "hours": cluster_hours}
+                if cok and (best is None or cand["n"] > best["n"]):
+                    best = cand
+        except Exception as e:                               # noqa: BLE001
+            print("簇级定位失败（%s）：%s" % (word, e), flush=True)
+    return {"ok": ok, "why": why, "sig": sig, "cluster": best}
+
+
+def _pub_ts(r: dict) -> float:
+    """这条帖是什么时候发的（不是什么时候被抓到的）。"""
+    ts = r.get("when_ts")
+    if ts:
+        return float(ts)
+    w = r.get("when") or ""
+    if isinstance(w, (int, float)):        # probe 给的是 epoch 秒，不是字符串
+        return float(w)
+    try:
+        from email.utils import parsedate_to_datetime
+        return parsedate_to_datetime(w).timestamp()
+    except Exception:
+        return 0.0
+
+
+def _fresh_posts(posts: list, hours: float = FRESH_H) -> list:
+    cut = time.time() - hours * 3600
+    return [p for p in posts if _pub_ts(p) >= cut]
+
+
+def _fresh_map(db, hours: float) -> dict:
+    """词 → (近窗内新帖数, 最新一条的发布时间)。
+
+    存在的理由（2026-12-01 事故）：候选按「我们什么时候抓到」计时（hot_signal.at / hot_posts.ts），
+    于是一个 4 天前的热搜只要被重抓一次就重新变成「新鲜候选」；再 probe 一遍，
+    搜索接口仍然会把同一批旧帖还回来，凑够二十来条就出了卡。看卡的人第一句问的是
+    「这不是 3 天前的热搜吗」——根因是把观测时间当成了发生时间（R6）。
+    """
+    cut = time.time() - hours * 3600
+    out: dict = {}
+    for r in db["hot_posts"].find(
+            {"ts": {"$gte": time.time() - 7 * 86400},
+             "when_ts": {"$gte": cut}},
+            {"word": 1, "when_ts": 1}):
+        w = r.get("word") or ""
+        if not w:
+            continue
+        n, latest = out.get(w, (0, 0.0))
+        out[w] = (n + 1, max(latest, float(r.get("when_ts") or 0)))
+    return out
 
 
 def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
@@ -108,7 +213,19 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
                 "n_posts": r.get("n_posts") or 0,
                 "at": r.get("at"),
             }
-    pool = sorted(best.values(), key=lambda x: -x["score"])
+    # 只留下「近窗内确实有新帖」的词：一个 4 天前的热搜不该在今天出卡。
+    _fresh = _fresh_map(db, FRESH_H)
+    _kept, _stale = [], []
+    for it in best.values():
+        n_fresh, latest = _fresh.get(it["word"], (0, 0.0))
+        it["fresh"] = n_fresh
+        it["latest"] = latest
+        (_kept if n_fresh >= MIN_FRESH else _stale).append(it)
+    if _stale:
+        print("  跳过 %d 个「近 %.0f 小时没有新帖」的词：%s" % (
+            len(_stale), FRESH_H,
+            " / ".join("%s(%d)" % (x["word"], x["fresh"]) for x in _stale[:4])))
+    pool = sorted(_kept, key=lambda x: -x["score"])
 
     # 三域（电商带货 / 影视控评 / 游戏营销）的帖是「按动作词搜索」灌进来的，不走热搜榜，
     # 所以永远进不了 hot_signal。但三个域的「可分析单元」不是同一个东西（2026-11-29 实测）：
@@ -151,6 +268,34 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
     except Exception as _e:                                  # noqa: BLE001
         print("三域候选补充失败（不影响热搜候选）：%s" % _e, flush=True)
     pool = sorted(best.values(), key=lambda x: -x["score"])
+    # ── 「词条级过闸 → 簇级定位」（2026-11-30 接）──────────────────────────
+    # 只按词条判有个死结：一个词底下同时躺着通稿、玩家晒卡、代练广告、控评，
+    # 三个比例在混合桶里会被稀释（「好价」卡、留学生卡都是这么翻车的）。
+    # 反过来只用簇判也不行 —— 簇太薄，30 个簇里 23 个卡在「样本不足 <8」。
+    # 所以分工：**词条级回答「这个词有没有形态」，簇级回答「形态落在哪一簇」**。
+    # 只有词条级过闸的词才值得花这段时间聚类。
+    _loc: dict[str, dict] = {}
+    for c in list(pool):
+        if len(_loc) >= max(limit * 3, 9) or c.get("src") == "domain":
+            break
+        if c["word"] in _loc:
+            continue
+        try:
+            _loc[c["word"]] = _locate(db, c["word"], hours)
+        except Exception as e:                               # noqa: BLE001
+            _loc[c["word"]] = {"ok": False, "why": "定位失败 %s" % e, "sig": {}, "cluster": None}
+    for c in pool:
+        L = _loc.get(c["word"])
+        if not L:
+            continue
+        c["gate_ok"], c["gate_why"] = L["ok"], L["why"]
+        c["cluster"] = L.get("cluster")
+        c["sig"] = L.get("sig") or {}
+        if L.get("cluster") and L["cluster"].get("ok"):
+            c["score"] += 3.0                                # 有具体那一簇，排前面
+        elif L["ok"]:
+            c["score"] += 1.0                                # 只有词条级形态，次之
+    pool = sorted(pool, key=lambda x: -x["score"])
     # 领域轮转：同一领域内按分数排队，一轮取一个，直到满 limit。
     # 这样「时政/经济」不会因为小号率低而被娱乐词挤掉，也避免一个领域占满全部名额。
     by_dom: dict[str, list[dict]] = {}
@@ -191,6 +336,33 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
              reg: bool = False, reg_budget: int = 0, reg_cache=None,
              layers: int = 0, demog: int = 0) -> dict:
     d = HP.probe(word, pages=pages)
+    # 出卡口径改由游标决定（2026-12-01）：墙钟阈值分不清「采样稀疏」与「事件已结束」，
+    # 而游标问的是「自上一张卡以来有没有新东西」。见 src/cardcursors.py。
+    _all = d.get("posts") or []
+
+    # 事件，不是词条（TDT 的做法，2026-12-01）：一个词条是一段时间里的一堆事
+    # （「泥面人今日上映」= 11-27 上映 + 11-30 抽奖长尾）。水位线按**主导事件**记，
+    # 这样同一个词换了一件事时会重新出卡，而同一件事的第二条转发不会。
+    _ek, _ev = "w:" + word, None
+    try:
+        _cls = EV.cluster(_all)
+        if _cls:
+            _top = _cls[0]
+            if (_top.get("n") or 0) >= max(3, int(0.5 * len(_all))):
+                _ev = _top
+                _ek = "e:" + str(abs(hash(str(_top.get("rep"))[:80])))[:12]
+    except Exception as e:                      # noqa: BLE001
+        from src import safe
+
+        safe.skip(__file__, e)
+
+    _ok, _why, _cinfo = CC.decide(db, _ek, _all) if db is not None else (True, "", {})
+    d["cursor"] = _cinfo
+    d["event_key"] = _ek
+    d["event"] = _ev
+    if not _ok:
+        print("  %-18s 跳过：%s" % (word, _why))
+        return {"word": word, "n": 0, "skipped": "cursor", "why": _why}
     cli = None          # 三条抓取线共用同一个 client（评论抓取失败时后面两条要能自己建）
     # 浅模式也要算意愿指数：不为结论，只为把台账喂到 8 张以上，
     # 否则 `iscale.pct()` 永远只能说「样本不足」，百分位那一行等于没有。
@@ -264,8 +436,19 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
         verdict, scale = "未发现协同", "0 号"
     # 唯一出口（R23）：与手跑 `evidence_buzz` 走同一份默认值。
     c["sig"] = SG.signals(_rows) if "_rows" in dir() else SG.signals(d.get("posts") or [])
-    card = PL.build("buzz", word, c, verdict, scale,
-                    contrast=not getattr(args, "no_contrast", False))
+    c["sample_line"] = T.span_line(_all)
+    if _ev:
+        c["event_line"] = "主事件：%d 帖 / %d 号 · %s → %s · 「%s…」" % (
+            _ev.get("n") or 0, _ev.get("n_uids") or 0,
+            T.fmt(_ev.get("t0") or 0), T.fmt(_ev.get("t1") or 0),
+            str(_ev.get("rep") or "").replace("\n", " ")[:40])
+    _line_cursor = CC.line(_cinfo)
+    if _line_cursor:
+        c["cursor_line"] = _line_cursor
+    card = PL.build("buzz", word, c, verdict, scale, contrast=True)
+    if db is not None:
+        CC.set_(db, _ek, _all, path=str(getattr(card, "path", "") or ""),
+                day=str(getattr(card, "day", "") or ""))
     info = {"word": word, "n": c["n"], "shill": bool(c["shill"].get("hit")),
             "accounts": len(c["group"]), "verdict": verdict, "scale": scale,
             "small": c["small_share"], "bigv": c["bigv_share"],
@@ -339,6 +522,8 @@ def main() -> int:
         tail = ""
         if info.get("path"):
             tail = " → %s%s" % (Path(info["path"]).name, "（未变）" if info.get("unchanged") else "")
+        if info.get("skipped"):          # 新鲜度闸门挡掉的词：不是失败，不计数
+            continue
         print("  %-18s 帖%3d · 小号%.0f%% · 大V%.0f%% · 零赞%.0f%% · 打榜%s(%d号) · 同稿%d%s" % (
             info["word"], info["n"], info["small"] * 100, info["bigv"] * 100,
             info["zero"] * 100, "命中" if info["shill"] else "未命中",

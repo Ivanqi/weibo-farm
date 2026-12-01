@@ -26,6 +26,7 @@ from src import safe
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CST = timezone(timedelta(hours=8))
 STOP_FILE = os.path.join(ROOT, "data", ".cards_stop")
+ALL_CARDS_LIMIT = int(os.environ.get("CARDS_ALL_LIMIT", "40"))
 CARDS_MADE = {"n": 0}   # 本轮出卡数（心跳用）
 
 
@@ -161,7 +162,7 @@ def harvest_profiles(cap: int = 6) -> int:
         return 0
 
 
-def harvest_domains(cap: int = 6) -> int:
+def harvest_domains(cap: int = 20) -> int:
     """给证据号补「平时发什么领域」——每天最多 6 个号。
 
     为什么单独一个函数：领域画像要翻这个号最近 10 条博文（1 个请求/号），
@@ -195,6 +196,31 @@ def harvest_domains(cap: int = 6) -> int:
         for c0 in ((d.get("coordination") or {}).get("cross") or []):
             if c0.get("uid"):
                 uids.append(str(c0["uid"]))
+    # 2026-11-30：名单扩到「当天 buzz 卡的转发者 + 互动者」。
+    # 起因：`buzz-好价.md` 的 §2.6/§2.75 印着「没核到（0 / 6 个号，缓存里没有）」——
+    # 领域画像要单独翻每个号最近 10 条博文（1 请求/号），而这里原来只补当天
+    # spam 批次的号，buzz 卡那两段从没进过名单。缓存实测 7,636 个号里只有 21 个有领域。
+    try:
+        words = [str(c.get("subject") or "") for c in
+                 db.client["monitor"]["evidence_cards"].find(
+                     {"day": day, "kind": {"$regex": "^buzz"}}, {"subject": 1})]
+        words = [w for w in dict.fromkeys(words) if w]
+        mids: list[str] = []
+        for w in words[:5]:
+            rows = list(db.client["monitor"]["hot_posts"].find(
+                {"word": w}, {"uid": 1, "mid": 1}).sort("ts", -1).limit(150))
+            uids += [str(r["uid"]) for r in rows if r.get("uid")]
+            mids += [str(r["mid"]) for r in rows if r.get("mid")]
+        if mids:
+            for c1 in db.client["monitor"]["comments"].find(
+                    {"mid": {"$in": mids[:400]}}, {"uid": 1}).limit(600):
+                if c1.get("uid"):
+                    uids.append(str(c1["uid"]))
+        if words:
+            _log("领域补料名单：%d 个 buzz 词 · %d 条评论" % (len(words), len(mids)))
+    except Exception as e:                             # noqa: BLE001
+        _log("领域补料名单（buzz）失败 %s: %s" % (type(e).__name__, e))
+
     uids = list(dict.fromkeys(uids))
     cache = DP.load_cache()
     todo = [u for u in uids if ("p:" + u) not in cache][:cap]
@@ -241,7 +267,9 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
     # 0. 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
     # 1. 议题卡：纯读库，几乎不耗时
-    _run(["scripts.evidence", "--alarms", "--days", "1"])
+    # 2026-12-01：不再加 --alarms —— 每个被监测单元每天出一张卡（结论可为「未发现」），
+    # 卡数从「报警的 5 个议题」变成「有判定行的全部单元」。--latest 只是防雪崩。
+    _run(["scripts.evidence", "--days", "1", "--latest", "%d" % ALL_CARDS_LIMIT])
     # 2. 热度卡：舆情报警的 30 分钟桶，带归因（也是读库）
     if heat:
         _run(["scripts.evidence_heat", "--hours", "2", "--write", "--limit", "3"])
@@ -252,7 +280,7 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
         harvest_profiles(6)
         # 3.6 领域画像：每天最多 6 个号（翻最近 10 条博文分域），回答「这批号平时在哪个领域活动」
         if domains:
-            harvest_domains(6)
+            harvest_domains(20)
             prune_cache()
     # 4. 词条卡（热搜词级别的外部证据）——2026-11-26 接进来。
     #    此前 `evidence_words` 没有任何常驻在调（只有 docs 和测试引用它），

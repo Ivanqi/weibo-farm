@@ -23,16 +23,15 @@ from collections import defaultdict
 from src import account_kind as AK
 from src import generator as GEN
 from src import scamdomains as SD
+from src import times as T        # 时间语义唯一实现（R27）
 
 MIN_POSTS = 8          # 少于这个数，任何「齐发/骨架」读数都是噪声
 BURST_WINDOW = 60.0    # 齐发窗口（秒）：1 分钟，与每日账同口径
 
 
 def _when(s: str) -> float:
-    try:
-        return time.mktime(time.strptime(s, "%a %b %d %H:%M:%S %z %Y"))
-    except Exception:                                        # noqa: BLE001
-        return 0.0
+    # 唯一实现（R4/R27）：`mktime` 会把 +0800 的字段当本地时间，跨机器就错。
+    return T.pub_ts({"when": s})
 
 
 def rows_of(db, word: str, days: float = 7.0) -> list:

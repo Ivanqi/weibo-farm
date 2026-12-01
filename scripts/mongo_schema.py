@@ -40,6 +40,7 @@ SKIP_COLL = ("system.",)   # Mongo 自己给时序集合建的内部集合
 # ---------------------------------------------------------------- 集合说明
 # (库, 集合) → 这个集合是干什么的、谁写的
 COLL_DOC: dict[tuple[str, str], str] = {
+    ("monitor", "card_cursors"): "出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01）",
     ("monitor", "evidence_queue"): "证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢）",
     ("monitor", "hot_signal"): "词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）",
     ("monitor", "comments"): "评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料）",
@@ -781,6 +782,17 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
 # 这条线不进检测、不进证据卡：它消费 abstract 的判定结果，产出「点评 + 原帖图」。
 # 单独写一份说明是因为字段名和证据线重叠（topic/style/risk 等在两边语义不同）。
 FIELD_DOC.update({
+    ("monitor", "card_cursors"): {
+        "last_max_pub": "水位线：已出过卡的样本里最大的发布时间（epoch 秒）",
+        "last_card_at": "上一张卡的出卡时刻（处理时间）",
+        "n_cards": "累计出卡次数",
+        "last_path": "上一张卡的文件路径",
+        "last_day": "上一张卡的检测日",
+        "last_pub_lo": "上一张卡样本的最早发布时间",
+        "last_pub_hi": "上一张卡样本的最晚发布时间",
+        "last_n": "上一张卡的样本条数",
+        "last_n_known": "其中有发布时间的条数（缺失≠0）",
+    },
     ("monitor", "talk_queue"): {
         "drop_at": "人工丢掉这条草稿的时刻（`article.sh drop`）。",
         "src_mid": "被二创的原帖 mid",

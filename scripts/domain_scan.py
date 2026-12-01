@@ -30,6 +30,7 @@ from src import buckets as BK
 from src import generator as GEN
 from src import scamdomains as SD
 from src.mongo_store import MongoStore, as_db, default_db, default_uri
+from src import times as T        # 时间语义唯一实现（R27）
 
 DOMAINS = ("电商带货", "影视控评", "游戏营销")
 
@@ -47,11 +48,7 @@ def _when(s: str) -> float:
     齐发必须用**发布**时间：`ts` 是抓取时间，一批老帖被同一个快照抓进来时
     会全部落在同一分钟，看起来像「齐发」——这是 2026-11-28 之前踩过的坑。
     """
-    import time as _t
-    try:
-        return _t.mktime(_t.strptime(s, "%a %b %d %H:%M:%S %z %Y"))
-    except Exception:                                        # noqa: BLE001
-        return 0.0
+    return T.pub_ts({"when": s})
 
 
 def _rows(db, days: float, limit: int = 30000) -> list:

@@ -27,7 +27,7 @@ from src import claims as CL
 from src import generator as SK
 
 RE_AD = re.compile(r"券|优惠|包邮|领券|拍下|立减|补贴|好价|链接|淘宝|京东|拼多多|预售|到手价|满减")
-RE_NEWS = re.compile(r"据.{0,6}报道|记者|通报|警方|官方|发布|回应|声明|通报称|获悉|从.{0,8}获悉")
+RE_NEWS = re.compile(r"据.{0,6}报道|据.{0,12}消息|记者|通讯员|通报|警方|官方|发布|回应|声明|通报称|获悉|从.{0,8}获悉")
 RE_ABSTRACT = re.compile(r"我服了|笑死|无语|离谱|绷不住|这操作|谁懂啊|服气|整活|抽象|活久见")
 RE_MEDIA_NAME = re.compile(r"新闻|日报|晚报|融媒|电视台|广播|传媒|发布$|客户端|频道")
 

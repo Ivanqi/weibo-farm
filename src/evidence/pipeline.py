@@ -177,7 +177,11 @@ def validate(kind: str, data: dict) -> None:
 
 
 # 正文在脚本里拼装、没有独立渲染模块的老卡型（不参与 render 分发，只参与 raw 出口校验）
-LEGACY_KINDS = {"dup", "reg", "tagstuff", "uids", "gen", "matrix", "boost"}
+LEGACY_KINDS = {"dup", "reg", "tagstuff", "uids", "gen", "matrix", "boost",
+                # 2026-11-30：事件线（词条级判定，正负结论都出卡）。正文由
+                # scripts/event_cards.py 拼（六信号表来自 src/signals.py），
+                # 与 subject/claim 一样必须走 build/raw 这个唯一出口。
+                "event"}
 
 
 def defaults(kind: str) -> dict[str, Any]:

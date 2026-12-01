@@ -318,6 +318,19 @@ def render(c: dict, contrast: str = "") -> str:
         if c.get("sig"):
             A("")
             A("> %s" % SG.line(c["sig"]))
+        # 样本口径（2026-12-01）：这张卡讲的是「什么时候发生的事」，不是「我们什么时候抓到的」。
+        for _k in ("event_line", "sample_line", "cursor_line"):
+            if c.get(_k):
+                A("> %s" % c[_k])
+        # 簇级定位：词条级只能说「这个词有形态」，说不出形态落在哪一簇。
+        # 集群后再算一遍六信号，挑「过闸且最大」的那一簇，把原文头一句印出来 ——
+        # 读者据此能判断这批号到底在传什么（2026-11-30 接）。
+        cl = c.get("cluster")
+        if cl:
+            A("> 形态落在：**%s簇 %d 帖 / %d 号**（低粉占比 %s，近 %s 小时）—— 「%s…」" % (
+                cl.get("kind") or "?", cl.get("n") or 0, cl.get("n_uids") or 0,
+                "—" if cl.get("low_share") is None else "%.0f%%" % (cl["low_share"] * 100),
+                int(cl.get("hours") or 0) or "?", cl.get("rep") or ""))
     except Exception as e:                                   # noqa: BLE001
         print("  [buzz] 水军总闸渲染失败：%r" % (e,))
     A("")

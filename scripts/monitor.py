@@ -195,6 +195,9 @@ KW_PER_ROUND = int(os.environ.get("KW_PER_ROUND", "4"))
 # 判定频次翻倍；每个议题的覆盖周期不变（以前 60 分钟一轮全扫，现在 2 轮一轮换）。
 # 选谁：按「最久没判过的优先」（monitor.topic_seen.last_at），不是按列表顺序。
 TOPICS_PER_ROUND = int(os.environ.get("TOPICS_PER_ROUND", "0"))
+# 每轮从「监测对象表」（src/watchwords.py）里抽几个 unit 一起采。
+# 0 = 只跑原议题（旧行为）；设成 2 时总轮时长不变，代价是议题少跑 2 个。
+UNIT_SLOTS = int(os.environ.get("MONITOR_UNIT_SLOTS", "2"))
 
 
 
@@ -1158,17 +1161,37 @@ def detect_all(db: MongoStore, detectors, topic: str, texts: list[str],
 # ---------------------------------------------------------------- 一轮
 
 
-def pick_topics(db: MongoStore, topics: list[str], n: int) -> list[str]:
-    """按「最久没判过」挑这一轮要跑的议题。n<=0 或 n>=len 时全跑。"""
+def _unit_batch(db: MongoStore, slots: int, skip: list[str]) -> list[str]:
+    """从监测对象表挑 slots 个 unit（最久没采的优先，同期按 score 降序）。"""
+    if slots <= 0:
+        return []
+    try:
+        from src import watchwords as WW
+        seen = {r["_id"]: r.get("last_at") or 0
+                for r in db.db["topic_seen"].find({}, {"last_at": 1})}
+        pool = [d for d in WW.units(db, 400) if d["_id"] not in skip]
+        pool.sort(key=lambda d: (seen.get(d["_id"], 0), -(d.get("score") or 0.0)))
+        return [d["_id"] for d in pool[:slots]]
+    except Exception as e:                            # noqa: BLE001
+        safe.skip(__file__, e)
+        return []
+
+
+def pick_topics(db: MongoStore, topics: list[str], n: int,
+                unit_slots: int = 0) -> list[str]:
+    """按「最久没判过」挑这一轮要跑的议题；unit_slots>0 时给监测对象留额度。"""
+    units = _unit_batch(db, min(unit_slots, max(n - 1, 0)) if n > 0 else unit_slots, topics)
+    if units:
+        n = max(0, n - len(units)) if n > 0 else n
     if n <= 0 or n >= len(topics):
-        return list(topics)
+        return list(topics) + units
     try:
         seen = {r["_id"]: r.get("last_at") or 0
                 for r in db.db["topic_seen"].find({}, {"last_at": 1})}
     except Exception:                                 # noqa: BLE001
         seen = {}
     ordered = sorted(topics, key=lambda t: (seen.get(t, 0), t))
-    return ordered[:n]
+    return ordered[:n] + units
 
 
 def mark_topics(db: MongoStore, topics: list[str], at: float | None = None) -> None:
@@ -1819,7 +1842,7 @@ async def _serve_inner(args) -> int:
         f = open_round_log(rounds)
         log(f"===== 第 {rounds} 轮 ===== 日志 {f.relative_to(ROOT)}")
         # 每轮只跑一部分议题：按「最久没判过」轮换（TOPICS_PER_ROUND=0 时全跑）
-        batch = pick_topics(db, args.topics, TOPICS_PER_ROUND)
+        batch = pick_topics(db, args.topics, TOPICS_PER_ROUND, unit_slots=UNIT_SLOTS)
         if len(batch) < len(args.topics):
             log(f"本轮议题 {len(batch)}/{len(args.topics)}：{'、'.join(batch)}")
         try:

@@ -49,6 +49,7 @@ EXTRA: dict[str, dict[str, str]] = {
         # 水军总闸（六信号 + 一个总闸，见 src/signals.py）。可选：sig 没算出来就不印，
         # 但**不能**让渲染器自己猜（那样又会变成两套口径）。
         "sig": "水军总闸读数（src/signals.py::signals），可缺",
+        "cluster": "簇级定位：过闸且最大的那一簇（scripts/evidence_words.py::_locate），可缺",
         "posts": "原始帖（§0.6 两拨人对照 / §2 事件聚类）",
         "anchor_posts": "锚点那条原帖 + 转它的行（§2 时间线优先用）",
         "anchor_hop": "锚点来自哪一审（spam/case/posts），只用于说明",
@@ -127,6 +128,8 @@ EXTRA: dict[str, dict[str, str]] = {
         "events": "events.cluster() 结果（§2 同一件事的时间线）", "link_case": "案卷互引 + 对账（§0.7）",
         "n_bot": "核验出的搬运号数", "reach": "触达三层（§2.8）", "span_min": "样本时间跨度（分钟）",
         "spread": "扩散分层与转发者画像（锚点链优先）", "word": "词条名（与 kw 同值，旧代码兼容）",
+    "sample_line": "样本覆盖窗（事件时间）", "cursor_line": "出卡口径（相对上一张卡的增量）",
+    "event_line": "主导事件（说法簇）的时间跨度与代表句",
         "actors": "同批号列表（§4 同稿）",
     },
     "claim": {
@@ -286,6 +289,7 @@ EXTRA.setdefault("buzz", {}).update({
     "link_case": "案卷互引 + 对账（§0.7）", "n_bot": "核验出的搬运号数",
     "reach": "触达三层（§2.8）", "span_min": "样本时间跨度（分钟）",
     "spread": "扩散分层与转发者画像（锚点链优先）", "word": "词条名（与 kw 同值，旧代码兼容）",
+    "cluster": "簇级定位：过闸且最大的那一簇（scripts/evidence_words.py::_locate），可缺",
 })
 EXTRA.setdefault("claim", {}).update({
     "anchor": "锚点（anchor.find 返回）", "reach": "触达三层（§6）", "sample": "抽样与不确定性",

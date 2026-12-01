@@ -41,10 +41,12 @@ case "$cmd" in
   mdimg|长图)
       exec "$PY" -m scripts.md_image "$@"
       ;;
+  buzz|热搜) exec "$PY" -u -m scripts.evidence_buzz --word "$@" ;;
+  claim|说法) exec "$PY" -u -m scripts.claim_card "$@" ;;
   xhs-login) exec "$PY" -u -m scripts.xhs_login "$@" ;;
   xhs-post | xhspost) exec "$PY" -u -m scripts.xhs_post "$@" ;;
   *)
-    echo "用法：bash article.sh {make|post|queue|log|outcome|xhs|xhs-login|xhs-post} [参数]"
+    echo "用法：bash article.sh {make|post|queue|log|outcome|buzz|claim|xhs|xhs-login|xhs-post} [参数]"
     exit 2
     ;;
 esac
