@@ -100,8 +100,15 @@ def log(msg: str) -> None:
 def sh(args: list[str], timeout: float = 180.0) -> tuple[int, str]:
     """跑一段命令，永远返回 (rc, 输出)，不抛异常（巡检自己不许把巡检搞崩）。"""
     try:
+        # 2026-12-01：patrol 自己是 detached（无控制台）进程，它再起 `bash daemons.sh start`
+        # 时 Windows 会给子进程**新分配一个控制台窗口** —— 这就是「每 10 分钟弹一个黑窗」的
+        # 最后来源（任务已经改成 VBS 隐藏启动了，patrol 重启常驻时仍会闪）。
+        # CREATE_NO_WINDOW 让子进程不分配控制台；它不影响 bash 内部再 nohup 的子进程（那些
+        # 保持脱离，日志照旧进 data/daemons/*.log）。
+        _flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         p = subprocess.run(args, cwd=str(ROOT), capture_output=True, text=True,
-                           timeout=timeout, encoding="utf-8", errors="replace")
+                           timeout=timeout, encoding="utf-8", errors="replace",
+                           creationflags=_flags)
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except Exception as e:                                   # noqa: BLE001
         return -1, "%s: %s" % (type(e).__name__, e)

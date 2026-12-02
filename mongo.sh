@@ -110,6 +110,10 @@ case "$cmd" in
     # 级联动力学（Hawkes）：拟合 / 早期预测评估 / 合成自检，三个子脚本都在一个脚本里
     exec "$PY" -u -m scripts.cascade_fit "$@"
     ;;
+  fill|补画像)
+    # 给已出好的卡补画像（领域/性别/属地/注册日），补完可 --rebuild 重建同一张卡
+    exec "$PY" -u -m scripts.card_fill "$@"
+    ;;
   pick|二创)
     # 二创素材排序：按「能吐槽的程度」排，不是按好笑程度排（那是 abstract 的口径）
     exec "$PY" -u -m scripts.pick_material "$@"

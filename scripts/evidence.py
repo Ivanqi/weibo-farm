@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,7 +19,8 @@ sys.path.insert(0, str(ROOT))
 
 from src import evidence as E                                  # noqa: E402
 from src.evidence import Card                                  # noqa: E402
-from src.evidence import pipeline as PL                        # noqa: E402
+from src.evidence import pipeline as PL
+from src.evidence import cardid as CID                        # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 
 
@@ -48,6 +50,9 @@ def _rows(c: MongoStore, module: str, days: int, topic: str = "") -> list[dict]:
             })
     out.sort(key=lambda x: -x["score"])
     return out
+
+
+_PROF_LEFT = [int(os.environ.get("EVIDENCE_PROF_TOTAL", "16"))]
 
 
 def main() -> int:
@@ -91,7 +96,9 @@ def main() -> int:
         if not d.get("ok"):
             print("跳过 %s / %s：%s" % (day, topic, d.get("why") or "无判定行"))
             continue
-        if args.prof > 0:
+        # 全程预算：卡多时（一天 40 张）逐卡现核会把 card 车道吃光，
+        # 这里给一个总上限，按「先到先得」用完就不核了（后面靠 cards_watch 的轮转补料）。
+        if args.prof > 0 and _PROF_LEFT[0] <= 0:
             # 全量核验：缓存里命中多少算多少，剩下的一次性问完（1.2 秒/号）
             try:
                 from src.config import load as _load
@@ -103,11 +110,40 @@ def main() -> int:
                 if _uids:
                     cli = HP._client(_load())
                     gj = getattr(getattr(cli, "s", None), "get_json", None) or cli.get_json
-                    d["people"] = PP.verify(gj, _uids, cap=args.prof)
+                    _cap = max(0, min(int(args.prof), _PROF_LEFT[0]))
+                    d["people"] = PP.verify(gj, _uids, cap=_cap)
+                    _PROF_LEFT[0] -= int(d["people"].get("n") or 0)
                     print("  核验 %d / %d 个号"
                           % (d["people"].get("n") or 0, d["people"].get("n_total") or 0))
             except Exception as e:                          # noqa: BLE001
                 print("  ! 核验失败 %s: %s" % (type(e).__name__, e))
+        # 2026-12-01：把 cprobe 的评论区观测按 mid 关联进卡。
+        # 之前 comment_probe 有 440 条数据却从不进卡，读者只能手动 mongo.sh cmt。
+        # 变量别叫 _rows —— 那会遮蔽模块级 `_rows()`，整函数报 UnboundLocalError。
+        try:
+            _mids = [str(x.get("mid")) for x in (d.get("batch_posts") or []) if x.get("mid")]
+            _mids += [str(x.get("mid")) for x in (d.get("anchor_posts") or []) if x.get("mid")]
+            _mids = list(dict.fromkeys(_mids))[:80]
+            # comment_probe 没有 topic 字段，只有 `words`（探针当时的搜索词）与 `mid`。
+            # 按词命中为主：entry 的 batch_posts 常常为空（台账卡就没有锚点），
+            # 用 mid 当唯一入口会让这一节永远不出现（2026-12-01 大女主卡实测）。
+            if True:
+                _q = {"words": topic}
+                if _mids:
+                    _q = {"$or": [_q, {"mid": {"$in": _mids}}]}
+                _prows = list(c.db.client["monitor"]["comment_probe"].find(
+                    _q, {"_id": 0}).sort("at", -1).limit(20))
+                if _prows:
+                    d["probe"] = {
+                        "n": len(_prows),
+                        "n_dup": sum(1 for r in _prows if (r.get("n_dup") or 0) > 0),
+                        "zero_like": sum(1 for r in _prows if (r.get("zero_like_share") or 0) >= 0.9),
+                        "comments": sum(int(r.get("n") or 0) for r in _prows),
+                        "uids": sum(int(r.get("n_uids") or 0) for r in _prows),
+                        "latest": max((r.get("at") for r in _prows if r.get("at")), default=None),
+                    }
+        except Exception as e:                          # noqa: BLE001
+            print("评论区观测关联失败 %s: %s" % (type(e).__name__, e))
         text = E.render(d)
         print(text)
         print()

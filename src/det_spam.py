@@ -493,6 +493,9 @@ class Verdict:
     coord: dict = field(default_factory=dict)
     batch: dict = field(default_factory=dict)   # 批次投放（连号段 + 同稿）
     bots: dict = field(default_factory=dict)    # 已知搬运号在本窗口的占比
+    # 时效信息（判定窗口/被时效闸门挡掉多少/最新证据多旧）。
+    # 不能叫 detail —— 那个名字已经是方法名。
+    timing: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -590,6 +593,7 @@ class Verdict:
             "verdict": self.verdict,
             "n_posts": self.n_posts,
             "n_uids": self.n_uids,
+            **(self.timing or {}),
             "formations": [{
                 "tag": f.tag, "accounts": f.n_accounts, "posts": f.n_posts,
                 "span_h": round(f.span_hours, 1), "coverage": round(f.coverage, 2),
@@ -684,6 +688,39 @@ def known_bot_share(posts: list[dict], bots: dict | None = None) -> dict:
     }
 
 
+# 证据的**发布时间**上限（默认 7 天）。
+# 为什么需要它：库里这条议题的窗口是按「入库时间（at）」算的，而搜索接口会把
+# 几个月前的帖子重新返回 → 9 月的批次被当成今天的报警（2026-12-02 塞尔达卡：
+# 15 个号在 09-10 一小时内转同一条，判「自动化搬运矩阵」，实际是三个月前的事）。
+# 判定必须按**发生时间**，不能按「我们是什么时候看到它的」。
+MAX_AGE_H = float(_os.environ.get("SPAM_MAX_AGE_H", "168"))
+
+
+def fresh(posts: list[dict], max_age_h: float = 0.0) -> tuple[list[dict], int, float]:
+    """只留「发布时间在 max_age_h 内」的帖；返回 (留下的, 丢掉的, 最新证据龄小时)。"""
+    lim = max_age_h or MAX_AGE_H
+    if lim <= 0:
+        return list(posts), 0, 0.0
+    import time as _t
+    try:
+        from .times import pub_ts as _pub
+    except Exception:                                     # noqa: BLE001
+        return list(posts), 0, 0.0
+    now = _t.time()
+    keep, ages = [], []
+    for p in posts:
+        t = _pub(p)
+        if not t:
+            keep.append(p)                                # 时间读不出来时不当过期（R7）
+            continue
+        age_h = (now - float(t)) / 3600.0
+        ages.append(age_h)
+        if age_h <= lim:
+            keep.append(p)
+    newest = min(ages) if ages else 0.0
+    return keep, len(posts) - len(keep), newest
+
+
 def judge(posts: list[dict]) -> Verdict:
     rows = [p for p in posts if (p.get("text") or "").strip()]
     uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
@@ -691,8 +728,15 @@ def judge(posts: list[dict]) -> Verdict:
     # 两个信号的样本要求不同，不能用一个门槛同时卡。
     # 刷屏号是**单账号**形态 —— 拿「至少 3 个账号」去挡它，正好把最朴素的
     # 水军形态挡在门外（第一版就是这么错的：8 条同号复制判成「样本不足」）。
+    _rowsAll, _stale, _newest = fresh(rows)
+    if _stale:
+        rows = _rowsAll
+        uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
     if len(rows) < MIN_POSTS_PER_UID:
-        return Verdict(score=-1.0, verdict="样本不足", n_posts=len(rows), n_uids=len(uids))
+        _why = ("证据过期：最近的帖在 %.0f 小时前（上限 %.0f 小时），近窗内只 %d 帖"
+                % (_newest, MAX_AGE_H, len(rows))) if _stale else "样本不足"
+        return Verdict(score=-1.0, verdict=_why, n_posts=len(rows), n_uids=len(uids),
+                       timing={"stale_dropped": _stale, "newest_age_h": round(_newest, 1)})
 
     rps = repeaters(rows)
     fms = _formations(rows) if len(uids) >= 3 else []
@@ -796,9 +840,14 @@ def judge(posts: list[dict]) -> Verdict:
         if rps and not _fm and not cl and not bt.get("hit"):
             v = "同号复读（单账号）"
             best = min(best, round(max(r.score for r in rps), 3))
+    # 时效写进 detail：卡的「时效」一行直接读它，不再自己拿卡片里的证据行去猜
+    # （2026-12-02 塞尔达卡：卡片证据是 9 月那批，渲染出来「最新 1984 小时前」，
+    #  而判定其实用的是近 7 天 48 帖 —— 两处口径不一致会让人以为数据是旧的）。
+    _detail = {"stale_dropped": _stale, "newest_age_h": round(_newest, 1),
+               "max_age_h": MAX_AGE_H, "windows_posts": len(rows)}
     return Verdict(score=round(best, 3), verdict=v, formations=fms,
                    repeaters=rps, n_posts=len(rows), n_uids=len(uids),
-                   coord=coord, batch=bt, bots=bs)
+                   coord=coord, batch=bt, bots=bs, timing=_detail)
 
 
 def note(posts: list[dict], min_score: float = 0.40) -> str:

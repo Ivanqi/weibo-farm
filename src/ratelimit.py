@@ -204,6 +204,32 @@ def take(name: str | None = None, n: int = 1, timeout: float = 120.0) -> float:
     return waited
 
 
+
+def burst(name: str | None = None, n: int = 20, why: str = "") -> float:
+    """一次性给某车道补 n 个令牌，返回补了多少。
+
+    存在的理由（2026-12-02）：交互式出一张卡要 4 个请求，而 card 车道
+    0.136 qps（≈7 秒/令牌）、后台 `cards_watch` 又长年占着桶 ——
+    实测一张卡的 83 秒里，**117 秒是等令牌**（cProfile 里 `_take` 累计）。
+    交互式是「人等着看结果」的场景，不该和后台批量抢同一份节奏。
+    只在明确要求时调用，后台常驻一律不调。
+    """
+    name = name or lane()
+    now = time.time()
+    got = 0.0
+    with _Lock():
+        state = _load()
+        slot = _refill((state.get("lanes") or {}).get(name) or {}, name, state, now)
+        cap = max(slot["cap"], float(n))
+        before = slot["tokens"]
+        slot["tokens"] = min(cap, max(before, float(n)))
+        got = slot["tokens"] - before
+        state.setdefault("lanes", {})[name] = slot
+        _save(state)
+    if os.environ.get("WF_RL_DEBUG"):
+        print("  ↯ 补令牌 %s +%.0f（%s）" % (name, got, why or "interactive"))
+    return got
+
 def snapshot() -> dict:
     """本进程的配额账：等待总秒数 / 取出令牌数 / 调用次数。"""
     return dict(STATS)

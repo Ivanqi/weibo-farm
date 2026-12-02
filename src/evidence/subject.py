@@ -596,7 +596,7 @@ def _domain_rows(w, ppl: dict, uids=None, label: str = "批次号", box: dict | 
         print("  ! 领域画像渲染失败 %s: %s" % (type(_e).__name__, _e))
 
 
-def _profiles_from_cache(uids: list, cap: int = 12) -> dict:
+def _profiles_from_cache(uids: list, cap: int = 12, rows: list | None = None) -> dict:
     """证据号的账号画像——**只读缓存，不发请求**。
 
     为什么读缓存而不现抓：这张卡每 20 分钟重出一次，现抓会把配额烧在同一个议题上；
@@ -615,17 +615,30 @@ def _profiles_from_cache(uids: list, cap: int = 12) -> dict:
         cache = DG.load_cache()
     except Exception:                                  # noqa: BLE001
         return out
-    for u in list(dict.fromkeys(str(x) for x in uids if x))[:cap]:
+    # 计数用**全部**证据号，只有表格行受 cap 限制。
+    # 原来连计数都切了 cap=12 → 库里 15 个号全核过，卡上却永远写「已核验 12 / 15」
+    # （2026-12-02 用户追问「是不是核验少了」）。
+    _all = list(dict.fromkeys(str(x) for x in uids if x))
+    for u in _all:
         p = cache.get(u) or {}
         d = cache.get("d:" + u) or {}
         if not p and not d:
             continue
-        row = {"uid": u, "name": p.get("name") or "",
+        # 证据行里本来就有昵称和粉丝（卡片上面那张表），缓存里没有时用它兜底：
+        # 否则补完全部画像，表里还会出现「账号 ? · 粉丝 None」（2026-12-02 用户指出）。
+        _ev = {}
+        for _r in (rows or []):
+            if str(_r.get("uid")) == u:
+                _ev = _r
+                break
+        row = {"uid": u, "name": p.get("name") or _ev.get("name") or "",
                "gender": (p.get("gender") or "").lower(),
-               "fans": p.get("fans"), "birthday": d.get("birthday") or "",
+               "fans": (p.get("fans") if p.get("fans") not in (None, 0)
+                        else _ev.get("fans")), "birthday": d.get("birthday") or "",
                "ip": d.get("ip") or "", "reg_day": d.get("reg_day") or "",
                "age": d.get("age"), "no_avatar": bool(p.get("default_avatar"))}
-        out["rows"].append(row)
+        if len(out["rows"]) < cap:
+            out["rows"].append(row)
         g = row["gender"] or "未知"
         out["gender"][g] = out["gender"].get(g, 0) + 1
         if row["fans"] is not None:
@@ -641,7 +654,7 @@ def _profiles_from_cache(uids: list, cap: int = 12) -> dict:
             out["age"][str(row["age"])] = out["age"].get(str(row["age"]), 0) + 1
         if row["no_avatar"]:
             out["no_avatar"] += 1
-    out["n"] = len(out["rows"])
+        out["n"] += 1            # 计数与表格行数分开（cap 只管表格）
     # 领域画像（这批号平时发什么）：同样只读缓存。点赞接口不公开，
     # 所以只能给「发博领域」，不能给「关注领域」（2026-11-28 用户提问）。
     try:
@@ -923,6 +936,30 @@ def _judge_table(c: dict) -> str:
     return "\n".join(L)
 
 
+def _probe_lines(c: dict) -> list[str]:
+    """评论区观测（来自常驻 cprobe）。没数据时明确说「没采到」，不留空。"""
+    p = c.get("probe") or {}
+    if not p.get("n"):
+        return []
+    out = ["### 评论区实测（前排评论，来自 cprobe）", ""]
+    out.append("| 项 | 值 |")
+    out.append("|---|---|")
+    out.append("| 采过的帖 | %d 个 |" % int(p.get("n") or 0))
+    out.append("| 评论条数 / 账号数 | %d / %d |" % (int(p.get("comments") or 0),
+                                                   int(p.get("uids") or 0)))
+    out.append("| 出现「同句齐发」的帖 | %d 个 |" % int(p.get("n_dup") or 0))
+    out.append("| 前排零赞占比 >=90%% 的帖 | %d 个 |" % int(p.get("zero_like") or 0))
+    out.append("")
+    if int(p.get("n_dup") or 0) == 0:
+        out.append("> 这批帖的前排评论里**没有**「同一句话由多个号在 10 分钟内发出」的形态。"
+                   "零赞占比高是正常现象（前排评论本来就少有人点赞），"
+                   "所以这一节只能否定「有模板控评」，不能证明「没有水军」。")
+    else:
+        out.append("> 有 %d 个帖的前排出现同句齐发 —— 这是可复核的控评形态，"
+                   "点开对应原帖翻评论区即可核对。" % int(p.get("n_dup") or 0))
+    return out
+
+
 def render_case(c: dict) -> str:
     """一卡一案：只讲锚点那件事，五段，没有话题级内容。"""
     L: list[str] = []
@@ -1092,6 +1129,8 @@ def render_case(c: dict) -> str:
     pf = c.get("profiles") or {}
     _evn = len(c.get("ev_uids") or [])
     _ln2 = len(c.get("link_uids") or [])
+    for _ln in _probe_lines(c):
+        w(_ln)
     w("### 批次号的账号画像（这批号是些什么号 · 证据涉及 %d 个号）" % _evn)
     w("")
     if _ln2 > _evn:
@@ -1101,7 +1140,8 @@ def render_case(c: dict) -> str:
         w("")
     if not ppl.get("n") and _evn:
         # 缓存路径必须按证据号重算：核到 0 个也照实说 0/3，不能退回 27 个关联号的池子
-        pf = _profiles_from_cache(c.get("ev_uids") or [])
+        pf = _profiles_from_cache(c.get("ev_uids") or [],
+                                  rows=c.get("posts") or c.get("anchor_posts") or [])
         pf["total"] = _evn
     if ppl.get("n"):
         from src.evidence import people as PP2
@@ -1123,7 +1163,14 @@ def render_case(c: dict) -> str:
         w("已核验 **0 / %d** 个号（属性靠其他链路顺带核，没核到的不编）。"
           % max(1, pf.get("total") or 0))
     else:
-        w("已核验 **%d / %d** 个号（只读缓存，不再发请求）。" % (pf["n"], pf.get("total") or 0))
+        _tot = pf.get("total") or 0
+        # 说清「差的那几个是还没核」还是「核了但抓不到」——只写「已核验 10 / 15」
+        # 读者会以为剩下 5 个查了没属性（2026-12-02 用户追问「是不是核验少了」）。
+        _gap = _tot - int(pf["n"])
+        w("已核验 **%d / %d** 个号（只读缓存，不再发请求）%s" % (
+            pf["n"], _tot,
+            "；**还有 %d 个没核**，补它们：`bash mongo.sh fill --uid %s --cap %d --force`"
+            % (_gap, c.get("uid") or "<卡片编号>", _gap) if _gap > 0 else ""))
         w("")
         _domain_rows(w, pf, c.get("ev_uids"), label="这批号", box=c)
         w("| 维度 | 分布 |")
@@ -1237,6 +1284,38 @@ def render_case(c: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _fresh_line(c: dict) -> str:
+    """证据的发布时间范围 + 被时效闸门挡掉的量（2026-12-02 塞尔达卡：9 月的批次被当今天的报警）。"""
+    try:
+        from src import det_spam as SP
+        from src.times import pub_ts
+        import time as _t
+        d = c.get("detail") or {}
+        if d.get("newest_age_h") is not None:
+            import time as _t2
+            txt = ("> 证据时间范围：判定用的是**近 %.0f 小时内**的 %d 帖；这批判定里最新的帖在 %.1f 小时前"
+                   % (d.get("max_age_h") or 168, int(d.get("windows_posts") or 0), float(d["newest_age_h"])))
+            if d.get("stale_dropped"):
+                txt += ("；**另有 %d 帖因发布超过窗口被排除**"
+                        "（不是看不到，而是已经不是当下这件事）" % int(d["stale_dropped"]))
+            return txt
+        rows = c.get("posts") or c.get("anchor_posts") or []
+        if not rows:
+            return ""
+        keep, stale, newest = SP.fresh(rows)
+        ages = [(_t.time() - float(pub_ts(r))) / 3600.0 for r in rows if pub_ts(r)]
+        oldest = max(ages) if ages else 0.0
+        lim = SP.MAX_AGE_H
+        txt = ("> 证据时间范围：**最新 %.1f 小时前**，最早 %.1f 天前（窗口上限 %.0f 小时）"
+               % (newest, oldest / 24.0, lim))
+        if stale:
+            txt += ("；**另有 %d 帖因发布超过 %.0f 小时被排除**"
+                    "（它们不是「看不到」，而是「已经不是当下这件事」）" % (stale, lim))
+        return txt
+    except Exception:                                  # noqa: BLE001
+        return ""
+
+
 def render_ledger(c: dict) -> str:
     """没有锚点时不出案卷，只出台账：数字、判定档、复核入口。"""
     L: list[str] = []
@@ -1256,6 +1335,9 @@ def render_ledger(c: dict) -> str:
         w("| 总闸 | 未过 —— 六信号不足以判投放；上表「结论」是形态词，"
           "说明「看起来像」，不是判定结果 |")
     w("| 窗口 | %s 帖 / %s 个账号 |" % (_s(c.get("n_posts")), _s(c.get("n_uids"))))
+    _fl = _fresh_line(c)
+    if _fl:
+        w("| 时效 | %s |" % _fl.replace("> 证据时间范围：", "").replace("**", ""))
     w("| 触发信号 | %s |" % ("、".join(CRIT_LABEL.get(s, (s, ""))[0] for s in c["signals"])
                             or "（无）"))
     w("")

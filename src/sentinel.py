@@ -73,13 +73,45 @@ def slot_of(ts: float | None = None) -> int:
     return int((ts if ts is not None else time.time()) // SLOT_S)
 
 
-def pick(n: int = DEFAULT_N, ts: float | None = None) -> list[str]:
-    """返回本槽位该采的 n 个哨点词（确定性轮转）。"""
-    if n <= 0 or not WORDS:
+def db_words(db) -> list[list[str]]:
+    """从 `monitor.watchwords` 读哨点词，按域分组。
+
+    2026-12-01：哨点词表以前只写 `data/sentinel_auto.json`，用户问「不是说存到
+    数据里好管理吗」。现在主数据在库里（`WW.seed` 写入，kind=sentinel），
+    这个函数负责读；读不到（库空/表没建）时退回文件里的静态 `SENTINELS`。
+    """
+    from src import watchwords as WW
+    groups: dict[str, list[str]] = {}
+    try:
+        for doc in WW._coll(db).find({"kind": "sentinel"}):
+            w = doc.get("_id") or ""
+            d = doc.get("domain") or ""
+            # 意图词/品类词（代言、百亿补贴、直播间…）是「筛子」，不单独当哨点：
+            # 它们一天几百帖却没有具体对象，搜回来的是混合桶（见 watchwords.role_of）。
+            if not w or not d or (doc.get("role") == "filter"):
+                continue
+            groups.setdefault(d, []).append(w)
+    except Exception:                                   # noqa: BLE001
         return []
-    n = min(n, len(WORDS))
-    start = (slot_of(ts) * n) % len(WORDS)
-    return [WORDS[(start + i) % len(WORDS)] for i in range(n)]
+    return [sorted(v) for _, v in sorted(groups.items())]
+
+
+def pick(n: int = DEFAULT_N, ts: float | None = None, db=None) -> list[str]:
+    """返回本槽位该采的 n 个哨点词（确定性轮转）。
+
+    `db` 给了就走库里的词表（可增删、带 half_life），否则用文件里的静态表。
+    """
+    # 库里的词是**叠加**不是替换：库里只有几条（还没跑过 refresh）时
+    # 不能把静态 70 词全丢掉——第一次接库就踩了这个，pick 只返回 7 个词。
+    groups = db_words(db) if db is not None else []
+    words = _interleave(groups) if groups else []
+    seen = set(words)
+    words += [w for w in WORDS if w not in seen]
+    if n <= 0 or not words:
+        return []
+    n = min(n, len(words))
+    start = (slot_of(ts) * n) % len(words)
+    return [words[(start + i) % len(words)] for i in range(n)]
 
 
 def domain_of(word: str) -> str:

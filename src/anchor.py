@@ -107,7 +107,7 @@ def _evidence_of(db, mid: str, word: str = "") -> int:
         return 0
 
 
-def find(db, word: str, day: str = "") -> dict | None:
+def find(db, word: str, day: str = "", cheap: bool = False) -> dict | None:
     """找这个议题的锚点；找不到返回 None（卡片要明写「没有锚点」）。
 
     三个候选都问一遍，**按库里的转发条数投票**，条数相同再按硬度（判定行 > 案卷 > 转发指向）。
@@ -117,10 +117,13 @@ def find(db, word: str, day: str = "") -> dict | None:
     """
     if not word:
         return None
+    # cheap=True 时跳过 `_case_of`：它要跑 `case.pick` 的说法聚类（几百帖 → 骨架矩阵），
+    # 实测一个「根本没有锚点」的词也要 76 秒（2026-12-02 定位）。出卡主路径等不起。
     cands: list[tuple[int, int, dict]] = []
-    for prio, fn in ((0, (lambda: _seed_of(db, word, day)) if day else None),
-                     (1, lambda: _case_of(db, word)),
-                     (2, lambda: _rep_of(db, word))):
+    _fns = ((0, (lambda: _seed_of(db, word, day)) if day else None),
+            (1, (None if cheap else (lambda: _case_of(db, word)))),
+            (2, lambda: _rep_of(db, word)))
+    for prio, fn in _fns:
         if fn is None:
             continue
         try:

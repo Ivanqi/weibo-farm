@@ -104,21 +104,65 @@ def word_profile(db, word: str, days: float = 3.0, now: float | None = None) -> 
     }
 
 
+# 进程内缓存：`distribution()` 是「400 个词 × 每个词扫一遍 hot_posts」，
+# 一次跑掉 13.6 万次游标读取、**184 秒**（2026-12-02 cProfile 实测：
+# 整张 buzz 卡 188 秒里有 184 秒在 pymongo 游标上）。同一进程里各段都要用它，
+# 只算一次就够；按「小时」失效，跨小时重算。
+_DIST_CACHE: dict = {}
+
+
 def distribution(db, days: float = 3.0, now: float | None = None,
                  min_words: int = MIN_BASE_WORDS) -> list[dict]:
-    """同期所有词条的账号结构（每个词一条），用作排位用的分布。"""
+    """同期所有词条的账号结构（每个词一条），用作排位用的分布。
+
+    **一次游标扫完**（2026-12-02 重写）：原来是「先 aggregate 取 400 个词，再对每个词
+    单独扫一遍 hot_posts 3 天」—— 一次 buzz 卡跑掉 13.6 万次游标读取、184 秒
+    （cProfile 实测整卡 188 秒里 184 秒在 pymongo 上）。现在只扫窗口内全部行一遍，
+    在内存里按词归并，语义相同（同 uid 只算一次、最后一条读数优先）。
+    """
     import time as _t
     now = now or _t.time()
+    _key = (round(days, 2), int(now // 3600), int(min_words))
+    if _key in _DIST_CACHE:
+        return _DIST_CACHE[_key]
     since = now - days * 86400
-    words = [w["_id"] for w in db["hot_posts"].aggregate([
-        {"$match": {"ts": {"$gte": since}}},
-        {"$group": {"_id": "$word", "n": {"$sum": 1}}},
-        {"$match": {"n": {"$gte": MIN_POSTS}}},
-        {"$sort": {"n": -1}},
-        {"$limit": 400},
-    ])]
-    out = [p for p in (word_profile(db, w, days, now) for w in words) if p]
-    return out if len(out) >= min_words else []
+    per: dict[str, dict[str, dict]] = {}
+    cur = db["hot_posts"].find(
+        {"ts": {"$gte": since}},
+        {"_id": 0, "word": 1, "uid": 1, "followers": 1, "likes": 1},
+    )
+    for r in cur:
+        w = r.get("word") or ""
+        u = str(r.get("uid") or "")
+        if not w or not u:
+            continue
+        per.setdefault(w, {})[u] = r            # 同 uid 后者覆盖（近似「最后一条读数」）
+    out: list[dict] = []
+    for w, seen in per.items():
+        rows = list(seen.values())
+        if len(rows) < MIN_POSTS:
+            continue
+        n = len(rows)
+        b = {"<100": 0, "100-499": 0, "500-5k": 0, "5k-50k": 0, "≥50k": 0, "未知": 0}
+        zero = measured = 0
+        for r in rows:
+            b[_fans_bucket(r.get("followers"))] += 1
+            if (_num(r.get("followers")) or 0) > 0:
+                measured += 1
+            if int(r.get("likes") or 0) == 0:
+                zero += 1
+        if measured < MIN_POSTS:
+            continue
+        out.append({
+            "word": w, "n": n, "n_measured": measured,
+            "small": (b["<100"] + b["100-499"]) / measured,
+            "bigv": b["≥50k"] / measured,
+            "zero": zero / n,
+            "median_likes": sorted(int(r.get("likes") or 0) for r in rows)[n // 2],
+        })
+    out = out if len(out) >= min_words else []
+    _DIST_CACHE[_key] = out
+    return out
 
 
 def pctile(vals: list[float], v: float) -> float:

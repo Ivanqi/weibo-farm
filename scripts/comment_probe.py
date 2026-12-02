@@ -137,24 +137,42 @@ def _cands(db, limit: int) -> list:
     # 0) 水军判据点过名的锚点帖优先：那张帖底下才是「有组织评论」最可能出现的地方。
     #    它们的评论数常常不高（案卷挑的是齐发，不是热帖），所以门槛单独放宽到 ANCHOR_MIN_COMMENTS。
     try:
-        _day = time.strftime("%Y%m%d")
-        _anch = []
-        for r in db["spam." + _day].find(
-                {"module": "spam", "detail.anchor.seed": {"$exists": True}},
-                {"detail.anchor": 1, "_id": 0}).limit(40):
-            _a = (r.get("detail") or {}).get("anchor") or {}
-            if _a.get("seed"):
-                _anch.append(str(_a["seed"]))
+        # 锚点存在**检测线库**里（`spam.<day>`），不是 monitor 库 —— 早先写成
+        # `db["spam." + day]`（db 是 monitor）→ 永远 0 行，锚点来源一天都没生效过。
+        from src.mongo_store import line_of
+        sdb = db.client[line_of("spam")]
+        _anch, _days = [], []
+        for _d in (0, 1):                       # 今天的案卷 + 昨天跨零点的案卷
+            _days.append(time.strftime("%Y%m%d", time.localtime(now - _d * 86400)))
+        for _day in _days:
+            if _day not in sdb.list_collection_names():
+                continue
+            for r in sdb[_day].find(
+                    {"module": "spam", "detail.anchor.seed": {"$exists": True}},
+                    {"detail.anchor": 1, "_id": 0}).limit(60):
+                _a = (r.get("detail") or {}).get("anchor") or {}
+                if _a.get("seed"):
+                    _anch.append(str(_a["seed"]))
+        _anch = list(dict.fromkeys(_anch))
         if _anch:
-            arows = list(db["posts"].find(
-                {"mid": {"$in": _anch}, "comments": {"$gte": ANCHOR_MIN_COMMENTS}},
-                {"_id": 0, "mid": 1, "topic": 1, "name": 1, "text": 1,
-                 "comments": 1, "likes": 1, "when": 1, "when_ts": 1}).limit(limit * 4))
-            if _take(arows, lambda r: dict(r, words=[r.get("topic") or ""], src="anchor")):
+            # 锚点帖多数来自热搜那一路（`hot_posts`），议题线（`posts`）常常没有它。
+            arows, _seen_mid = [], set()
+            for _coll in ("posts", "hot_posts"):
+                for r in db[_coll].find(
+                        {"mid": {"$in": _anch}, "comments": {"$gte": ANCHOR_MIN_COMMENTS}},
+                        {"_id": 0, "mid": 1, "topic": 1, "words": 1, "word": 1,
+                         "name": 1, "text": 1, "comments": 1, "likes": 1,
+                         "when": 1, "when_ts": 1}).limit(limit * 6):
+                    _m = str(r.get("mid") or "")
+                    if not _m or _m in _seen_mid:
+                        continue
+                    _seen_mid.add(_m)
+                    _w = r.get("topic") or r.get("word") or ""
+                    arows.append(dict(r, words=[_w], src="anchor"))
+            if arows and _take(arows, lambda r: r):
                 return out
     except Exception as e:
         safe.skip(__file__, e)
-        pass
 
     # 1) 三个「投放不为曝光」的域：券帖/短评/福利帖。它们的评论区就是券码与口径的落点，
     #    但评论数很低，所以用独立的低门槛（DOM_MIN_COMMENTS）与长窗口（DOM_WINDOW_H）。

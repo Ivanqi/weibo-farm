@@ -39,11 +39,22 @@ pid_of() {   # pid_of <pattern>
 # 用 pidfile 判断活着，比 pgrep 可靠：hot_watch 的循环体 bash -c '...' 里
 # 虽然含 "scripts.hot_watch"，但引号/空格在不同 shell 下会被改写，pgrep 会漏。
 pidfile() { echo "data/daemons/$1.pid"; }
+# 2026-12-01：patrol 用 DETACHED_PROCESS 起（脱离父 shell 才不会被 harness 一起带走），
+# 这种进程 **`kill -0` 看不见**（MSYS 的 kill 只认同会话的 pid），于是每 10 分钟的计划任务
+# 都以为它停了 → 再起一个 → 实测堆到 **11 个 patrol 同时跑**，每个都去重启常驻，
+# 顺带每轮弹 5 个黑窗口。判断改用 Windows 自己的进程表（tasklist），与哪个 shell 起无关。
+_win_alive() {
+  local pid="$1"
+  [ -n "$pid" ] || return 1
+  tasklist //FI "PID eq $pid" //NH 2>/dev/null | grep -q "$pid"
+}
+
 pid_alive() {
   local f; f="$(pidfile "$1")"
   [ -f "$f" ] || return 1
   local pid; pid="$(cat "$f" 2>/dev/null)"
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+  [ -n "$pid" ] || return 1
+  _win_alive "$pid" || kill -0 "$pid" 2>/dev/null
 }
 
 alive_monitor() { pid_alive monitor || [ -n "$(pid_of 'scripts/monitor.py')" ]; }
@@ -80,7 +91,9 @@ alive_patrol()  {
   local f="data/.patrol.pid" pid
   if [ -f "$f" ]; then
     pid="$(cat "$f" 2>/dev/null)"
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+    if [ -n "$pid" ] && { _win_alive "$pid" || kill -0 "$pid" 2>/dev/null; }; then
+      return 0
+    fi
   fi
   [ -n "$(pid_of 'scripts.patrol')" ]
 }

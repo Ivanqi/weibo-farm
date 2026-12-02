@@ -192,6 +192,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "score": "判据分",
         "signals": "触发信号",
         "verdict": "判定文案",
+        "probe": "评论区观测（cprobe：评论条数/账号数/同句齐发/零赞占比）",
     },
     "domain": {
         "domain": "域",
@@ -376,6 +377,13 @@ def _keys_in(path: Path) -> set[str]:
 # （第一次就是这么写的，preflight 继续报「未声明」，查了十分钟）。
 for _k in ("buzz", "claim"):
     EXTRA.setdefault(_k, {})["sig"] = "水军总闸读数（src/signals.py::signals），可缺"
+# 2026-12-01：§1.5 新加「谁受益 / 可点开复核的号」，两节都读全样本 `sample`。
+EXTRA.setdefault("buzz", {})["verdict"] = "结论文案（渲染时作为一句话结论）"
+EXTRA.setdefault("buzz", {})["verdict_raw"] = "结论原文（词表口径的原始判定）"
+EXTRA.setdefault("buzz", {})["dup_share"] = "同文重复率（4-gram 精确去重，与基线同口径）"
+EXTRA.setdefault("buzz", {})["crew"] = ("转发者之间像不像一伙：注册日同批 / 话术同骨架 / verdict 四档（src/evidence/crew.py）")
+EXTRA.setdefault("buzz", {})["sample"] = "本卡全样本（用于按发帖人类型分组与账号清单）"
+EXTRA.setdefault("buzz", {})["cross"] = ("spam 线近 7 天对同一词条的报警（n/checked/day/hit_by/coverage/seg/cross_n/signals），用来交叉核对「未发现协同」是不是分母不够")
 
 def check() -> tuple[dict[str, list[str]], list[str]]:
     """返回（{卡型: [未声明键]}，其他问题）。"""

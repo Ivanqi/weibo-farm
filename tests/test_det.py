@@ -22,10 +22,26 @@ from src import det_spam as S           # noqa: E402
 from src import det_early as E          # noqa: E402
 
 
-def mk(uid, text, name="", when="2026-11-13 10:00:00", mid=None):
+def mk(uid, text, name="", when=None, mid=None):
+    if when is None:
+        when = _recent("2026-11-13 10:00:00")
     return {"mid": mid or f"{uid}-{abs(hash(text)) % 99999}", "uid": str(uid),
             "name": name or f"u{uid}", "text": text, "when": when,
             "reposts": 0, "comments": 0, "likes": 0}
+
+
+
+def _recent(base: str, days: float = 0.0) -> str:
+    """把固定日期换成「相对现在」的时间（保持原有 HH:MM:SS，便于断言跨度）。
+
+    fixture 里的 2026-11-13 会随时间推移变旧；`det_spam.MAX_AGE_H=168` 之后
+    写死日期会让用例自己过期（2026-12-02 就是这么挂了 4 个）。
+    """
+    import datetime as _dt
+    t = _dt.datetime.strptime(base, "%Y-%m-%d %H:%M:%S")
+    today = _dt.datetime.now().replace(hour=t.hour, minute=t.minute, second=t.second,
+                                       microsecond=0)
+    return (today - _dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
 
 CLAIM = "某乳业公司用皮革水解蛋白冒充奶粉，已经有孩子住院了"
@@ -210,7 +226,7 @@ def test_spam_formation_detected():
     """多账号共推同一组话题 → 阵型。"""
     posts = [
         mk(1000 + i, f"#谁懂谷爱凌这松弛的高级感# #波司登AREAL首店开进德基了# 看到了{i}",
-           f"营销号{i}", f"2026-11-13 21:0{i}:00")
+           f"营销号{i}", _recent("2026-11-13 21:0%d:00" % i))
         for i in range(6)
     ]
     posts.append(mk(2000, "今天天气转凉了，多穿点"))

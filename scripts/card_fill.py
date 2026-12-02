@@ -1,0 +1,266 @@
+"""给已经出好的卡补画像（领域 / 性别 / 属地 / 注册日），补完重建同一张卡。
+
+用法（卡先出、画像后补）::
+
+    # 看哪些卡还缺人
+    "$PY" -m scripts.card_fill --list
+
+    # 补某一张（可给 uid，也可直接给卡文件路径）
+    "$PY" -m scripts.card_fill --path article/evidence/20261201/buzz-白小纯的嘉年华变成了公益基金.md
+    "$PY" -m scripts.card_fill --uid 6f3c1a2b9d0e
+
+    # 补完顺手重建这张卡（命令取自卡片边上记录；老卡按文件名推断生成器）
+    "$PY" -m scripts.card_fill --path ... --rebuild
+
+设计要点：
+1. 只补「缓存里没有」的号（`cardid.missing`），已经核过的号一次请求都不发。
+2. 领域 = 翻主页取最近 10 条博文（1 请求/号）；属性 = `weibo.com/ajax/profile/detail`
+   （性别/生日/属地/注册日，1 请求/号）。两件事分开做，任一失败不影响另一件。
+3. 走 `card` 车道限速（一次性脚本走 other 会 28 秒/请求，等于饿死）。
+4. 缺失当「未知」写，不写 0（R7）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+os.environ.setdefault("WF_LANE", "card")
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from src import safe                                        # noqa: E402
+from src.evidence import cardid as CID                      # noqa: E402
+from src.evidence import demog as DG                        # noqa: E402
+from src import domain_profile as DP                        # noqa: E402
+
+RE_URL_UID = re.compile(r"weibo\.com/u/(\d{6,})")
+# uid 列在表格中间（`| 时间 | 账号 | uid | 粉丝 | …`），不能要求「行首就是数字」：
+# 第一版 ^\| 只命中了「uid 排第一列」的卡，塞尔达卡因此报「卡里出现 0 个号」（2026-12-02）。
+RE_TABLE_UID = re.compile(r"\|\s*(\d{8,})\s*\|")
+RE_SUBJECT = re.compile(r"^#\s*(?:词条|议题|账号)", re.M)
+
+
+def _uids_from_text(txt: str) -> list[str]:
+    """从卡里把出现过的号捞出来（链接列 + uid 列），去重保序。"""
+    out = RE_URL_UID.findall(txt) + RE_TABLE_UID.findall(txt)
+    return list(dict.fromkeys(out))
+
+
+def _infer_from_path(p: Path) -> tuple[str, str]:
+    """老卡没有边上记录：按文件名推 kind / subject。
+
+    `buzz-<词条>.md` → ("buzz", 词条)
+    `subject-<议题>-spam.md` → ("subject", 议题)
+    `claim-<说法>.md` → ("claim", 说法)
+    """
+    name = p.stem
+    for kind in ("buzz", "claim", "case", "domain", "actor", "event"):
+        pre = kind + "-"
+        if name.startswith(pre):
+            return kind, name[len(pre):]
+    if name.startswith("subject-"):
+        body = name[len("subject-"):]
+        if body.endswith("-spam"):
+            body = body[: -len("-spam")]
+        return "subject", body
+    return "", name
+
+
+def _client():
+    """按全仓统一姿势拿一个带登录态的 client（拿不到就退化成裸 session）。"""
+    try:
+        from scripts import evidence_buzz as EB
+        return EB.HP._client(EB.HP._cfg())
+    except Exception as e:                                  # noqa: BLE001
+        safe.skip(__file__, e)
+    return None
+
+
+def _db_uids(subject: str, days: int = 3) -> list[str]:
+    """从检测库里把该对象**全部**证据号取出来。
+
+    为什么不能只信卡片上的表格：卡里的表有渲染上限（默认 12 行），
+    而证据里可能有 15 个号 —— 只补 12 个，剩下 3 个永远「没核」
+    （2026-12-02 塞尔达卡「已核验 10/15」就是这么来的）。
+    """
+    try:
+        import datetime as _dt
+        from src.mongo_store import MongoStore, as_db, default_db, default_uri, line_of
+    except Exception:                                   # noqa: BLE001
+        return []
+    out: list[str] = []
+    try:
+        db = as_db(MongoStore(default_uri(), default_db()))
+        tz = _dt.timezone(_dt.timedelta(hours=8))
+        for i in range(days):
+            day = (_dt.datetime.now(tz) - _dt.timedelta(days=i)).strftime("%Y%m%d")
+            coll = db.client[line_of("spam")][day]
+            r = coll.find_one({"topic": subject, "module": "spam"})
+            if not r:
+                continue
+            d = r.get("detail") or {}
+            b = d.get("batch") or {}
+            out += [str(x) for x in (b.get("batch_uids") or [])]
+            for g in (b.get("dup_groups") or []):
+                out += [str(x) for x in (g.get("uids") or [])]
+            for c0 in ((d.get("coordination") or {}).get("cross") or []):
+                if c0.get("uid"):
+                    out.append(str(c0["uid"]))
+    except Exception:                                   # noqa: BLE001
+        return out
+    return list(dict.fromkeys(out))
+
+
+def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = False,
+         force: bool = False,
+         dry: bool = False) -> dict:
+    cache = DG.load_cache()
+    # --force：不管缓存有没有，全部重问一遍（补判据变了之后的字段，比如性别/粉丝）。
+    _all = list(dict.fromkeys(str(x) for x in uids if x))
+    # 卡片表格有渲染上限，库里可能还有号 → 合并（R7：别把「没显示」当「不存在」）
+    uids = list(dict.fromkeys(list(uids) + _db_uids(subject)))
+    todo = (list(CID.missing(uids, cache)) or _all) if force else CID.missing(uids, cache)
+    print("卡 %s · %s · 卡里出现 %d 个号 · 缓存里缺 %d 个%s"
+          % (uid, subject, len(uids), len(todo), "（--dry 只报不抓）" if dry else ""))
+    if not todo:
+        print("  没有要补的号。")
+        return {"uid": uid, "missing": 0}
+    cli = None if dry else _client()
+    if not dry and cli is None:
+        print("  ✗ 拿不到登录态 client，先 `bash article.sh` 之外检查 cookie（scripts.login_check）")
+        return {"uid": uid, "missing": len(todo), "error": "no client"}
+    if cap and cap > 0:
+        todo = todo[:cap]
+    if dry:
+        print("  待补：" + ", ".join(todo[:12]) + (" …" if len(todo) > 12 else ""))
+        return {"uid": uid, "missing": len(todo)}
+
+    gj = getattr(getattr(cli, "s", None), "get_json", None) or cli.get_json
+    print("  ① 领域（翻主页最近博文）…")
+    dom = DP.verify(gj, todo, cache=cache, cap=cap or len(todo) or 1)
+    print("     核到 %d / %d 个号 · 主领域 %s"
+          % (dom.get("n") or 0, len(todo), dom.get("domains") or {}))
+    print("  ② 属性（性别/昵称/粉丝 + 生日/属地/注册日）…")
+    # 两件事要分两次问：性别/昵称/粉丝在资料卡（container/getIndex），
+    # 生日/属地/注册日在 profile/detail。只做后者 → 卡上「性别 未知 10」（2026-12-02 实测）。
+    try:
+        DG.harvest(gj, todo, cache=cache)
+    except Exception as e:                             # noqa: BLE001
+        print("     资料卡失败：%s: %s" % (type(e).__name__, e))
+    det = DG.harvest_details(gj, todo, cache=cache)
+    # harvest_details 返的是「问到的那几条」列表（不是 dict），别按 dict 读
+    n_det = len(det) if isinstance(det, (list, tuple)) else int((det or {}).get("n") or 0)
+    print("     属性 %d 条" % n_det)
+    DG.save_cache(cache)
+
+    rec = CID.load(uid) or {"uid": uid, "kind": _infer_kind(uid, subject), "subject": subject}
+    rec["uids"] = uids
+    rec["filled_at"] = True
+    rec["missing_after"] = CID.missing(uids, DG.load_cache())
+    CID.save(uid, rec)
+    print("  已写回缓存；补完后仍缺 %d 个" % len(rec["missing_after"]))
+
+    if rebuild:
+        cmd = rec.get("rebuild") or _default_rebuild(rec)
+        if not cmd:
+            print("  （这张卡没有记录重建命令，也没法从文件名推断，跳过重建）")
+        else:
+            print("  重建：%s" % cmd)
+            rc = subprocess.call(cmd, shell=True)
+            print("  重建完成 rc=%d" % rc)
+    return {"uid": uid, "missing": len(todo), "filled": dom.get("n") or 0}
+
+
+def _infer_kind(uid: str, subject: str) -> str:
+    rec = CID.load(uid)
+    return rec.get("kind") or ""
+
+
+def _default_rebuild(rec: dict) -> str:
+    kind, subj = rec.get("kind"), rec.get("subject")
+    # 必须用「当前这个解释器」：PATH 里的 python 是本机的 WindowsApps 假壳
+    # （实测 rc=9009，什么都没跑），也会绕过 harness 的依赖目录。
+    py = sys.executable
+    if kind == "buzz":
+        return '%s -u -m scripts.evidence_buzz --word "%s"' % (py, subj)
+    if kind == "subject":
+        return '%s -u -m scripts.evidence --topic "%s" --days 1 --module spam' % (py, subj)
+    return ""
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="给卡片补画像（领域/属性），补完可重建")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--uid", help="卡片 uid（卡头 `<!-- card:uid=… -->`）")
+    g.add_argument("--path", help="卡片文件路径（自动推 uid 与 kind/subject）")
+    g.add_argument("--list", action="store_true", help="列出所有记过账的卡与缺口")
+    ap.add_argument("--cap", type=int, default=0,
+                    help="最多核几个号；0=全补（默认）。后台轮转另有上限")
+    ap.add_argument("--dry", action="store_true", help="只报缺谁，不发请求")
+    ap.add_argument("--rebuild", action="store_true", help="补完重建这张卡")
+    ap.add_argument("--force", action="store_true",
+                    help="不管缓存有没有，全部重问（补判据新增的字段，如性别/粉丝）")
+    a = ap.parse_args(argv)
+
+    if a.list:
+        rows = CID.all_cards()
+        if not rows:
+            print("还没有卡记过账（新卡出卡时会自动写 data/evidence/.cards/<uid>.json）")
+            return 0
+        cache = DG.load_cache()
+        print("%-13s %-9s %-28s %s" % ("uid", "kind", "subject", "缺号"))
+        for r in rows:
+            miss = CID.missing(r.get("uids") or [], cache)
+            print("%-13s %-9s %-28s %d / %d"
+                  % (r.get("uid"), r.get("kind") or "?", (r.get("subject") or "")[:28],
+                     len(miss), len(r.get("uids") or [])))
+        return 0
+
+    if a.path:
+        # 从聊天窗口粘过来的路径常带弯引号/书名号（实测 2026-12-02：`--path ”…“` →
+        # 报「找不到卡」），先剥掉包裹符号再判存在。
+        _raw = str(a.path).strip().strip('"').strip("'").strip("“”‘’《》「」")
+        p = Path(_raw)
+        if not p.is_absolute() and not p.exists():
+            p = ROOT / _raw
+        if not p.exists():
+            print("找不到卡：%s" % p)
+            _hits = list((ROOT / "article" / "evidence").rglob(Path(_raw).name))
+            if _hits:
+                print("同名卡在这些地方：")
+                for h in _hits[:8]:
+                    print("  %s" % h.relative_to(ROOT).as_posix())
+            else:
+                print("（没有同名文件；用 `bash mongo.sh fill --list` 看有哪些卡可以补）")
+            return 2
+        kind, subj = _infer_from_path(p)
+        uid = CID.uid_of(kind, subj) if kind else p.stem[:12]
+        rec = CID.load(uid)
+        if not rec:
+            rec = {"uid": uid, "kind": kind, "subject": subj}
+        uids = rec.get("uids") or _uids_from_text(p.read_text(encoding="utf-8"))
+        rec["uids"] = uids            # 关键：--dry 也要把名单记账，否则下次还得重解析
+        rec.setdefault("path", str(p))
+        CID.save(uid, rec)
+        fill(uid, subj, uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry, force=a.force)
+        print("  卡片 uid = %s（下回可以直接 --uid %s）" % (uid, uid))
+        return 0
+
+    rec = CID.load(a.uid)
+    if not rec:
+        print("这个 uid 没有记录（先 --path 指一次卡文件，脚本会把账记上）")
+        return 2
+    uids = rec.get("uids") or []
+    fill(a.uid, rec.get("subject") or "", uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry,
+         force=a.force)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

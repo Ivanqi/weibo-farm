@@ -30,6 +30,32 @@ ROOT = Path(__file__).resolve().parents[2]
 EVID = ROOT / "article" / "evidence"
 CST = datetime.timezone(datetime.timedelta(hours=8))
 
+# 卡片按类型分目录（2026-12-02 用户：「buzz、claim、spam 太多了，按卡类型拆分」）。
+# 「一类的卡放一起」而不是「一天一堆混着」——找卡时先想的是「我要 spam」，不是「哪一天」。
+SUBDIR = {
+    "buzz": "buzz",
+    "heat": "buzz",
+    "claim": "claim",
+    "subject": "spam",
+    "event": "spam",
+    "actor": "spam",
+    "uids": "spam",
+    "dup": "spam",
+    "reg": "spam",
+}
+
+
+def subdir_of(kind: str) -> str:
+    return SUBDIR.get(kind, "other")
+
+
+def day_dir(day: str, kind: str = "") -> Path:
+    """`article/evidence/<day>` 或 `.../<day>/<子目录>`。"""
+    base = EVID / day
+    return (base / subdir_of(kind)) if kind else base
+
+
+
 TEMPLATE_TITLE = {
     "subject": "议题台账",
     "buzz": "明星/词条营销",
@@ -228,7 +254,7 @@ class Card:
            只在当天 index 里登记一行「复现」，指向首见那张卡。
         """
         day = self.at.strftime("%Y%m%d")
-        out = EVID / day
+        out = day_dir(day, self.kind)
         out.mkdir(parents=True, exist_ok=True)
         _mids = [str(m) for m in mids if m]
         name = "%s-%s.md" % (self.kind, _slug(self.subject))
@@ -334,7 +360,9 @@ class Card:
 
     def index(self) -> None:
         """登记到 index.md。整表重建而不是追加 —— 追加会让同一张卡留多行。"""
-        rebuild_index(self.path.parent.name)
+        # 2026-12-02 分目录后 self.path.parent.name 是 `spam`/`buzz`，
+        # 会把索引写到 article/evidence/spam/index.md（FileNotFoundError）。
+        rebuild_index(self.at.strftime("%Y%m%d"))
         return
 
     def _index_append(self) -> None:      # 保留旧实现，便于对照
@@ -534,9 +562,10 @@ def rebuild_index(day: str | None = None) -> Path:
     """
     out = EVID / (day or datetime.datetime.now(CST).strftime("%Y%m%d"))
     rows = []
-    for f in sorted(out.glob("*.md")):
+    for f in sorted(out.rglob("*.md")):
         if f.name == "index.md":
             continue
+        _rel = f.relative_to(out).as_posix()
         text = f.read_text(encoding="utf-8", errors="replace")
         m_o = _OBJ.search(text)
         m_v = _VD.search(text)
@@ -544,7 +573,7 @@ def rebuild_index(day: str | None = None) -> Path:
         at = m_o.group(2) if m_o else "-"
         verd = m_v.group(1) if m_v else "-"
         scale = (m_v.group(2) or "-").strip() if m_v else "-"
-        rows.append((at, obj, verd, scale, f.name))
+        rows.append((at, obj, verd, scale, _rel))
     rows.sort()
     head = (
         "# 今日证据卡索引\n\n"

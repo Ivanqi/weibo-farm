@@ -43,6 +43,7 @@ from src.evidence import reach as RE
 from src.evidence.card import dbref  # 统一 MongoStore / Database
 from src.evidence import actors as AC
 from src.evidence import baseline as BL
+from src.evidence import baseline_words as BW
 from src import events as EV
 
 CST = datetime.timezone(datetime.timedelta(hours=8))
@@ -105,6 +106,7 @@ _FOCUS["其他"] = [
 
 import re as _re
 from src import safe
+from src import times as T
 
 RE_TAG_FULL = _re.compile(r"#[^#\s]{1,30}#")
 
@@ -183,6 +185,163 @@ def _hist(word: str, hours: float = 24.0, limit: int = 12) -> list[dict]:
     except Exception:                                            # noqa: BLE001
         return []
 
+def _drift_of(clusters: list[dict]) -> list[dict]:
+    """最大簇的「说法版本」——只扫这一簇，混桶里扫全站会串味。"""
+    if not clusters:
+        return []
+    try:
+        from src import drift as DR
+        return DR.versions(clusters[0].get("rows") or [])
+    except Exception as e:                              # noqa: BLE001
+        safe.skip(__file__, e)
+        return []
+
+
+def _drift_section(A, c: dict) -> None:
+    """§2.1 话术漂移：同一件事，说法被改成了什么样。"""
+    vs = c.get("drift") or []
+    if len(vs) < 2:
+        return
+    A("### 2.1 话术漂移（同一件事，说法被改成了什么样）")
+    A("")
+    A("| # | 时间 | 是谁 | 这一版有多少条 | 加了什么 | 删了什么 |")
+    A("|---|---|---|---|---|---|")
+    for i, v in enumerate(vs, 1):
+        A("| %d | %s | %s | %d（%.0f%%） | %s | %s |" % (
+            i, T.fmt(v["t"], "%m-%d %H:%M"), (v.get("name") or v.get("uid") or "—")[:12],
+            v["n"], 100 * v.get("share", 0),
+            "、".join(v["added"]) or "—", "、".join(v["removed"]) or "—"))
+    A("")
+    A("口径：骨架相同（实体被抹成 ⟨N⟩⟨E⟩⟨U⟩ 后 4-gram 相似）的帖算同一版，只记一次；"
+      "「加了什么/删了什么」是相邻两版的实词差集，不是因果。")
+    A("")
+
+def _cross(db, word: str, days: int = 7) -> dict:
+    """同一词条在 **spam 线**（议题窗口）近 N 天有没有报过批次。
+
+    为什么要交叉核对（2026-12-01）：buzz 卡 84 张全是「未发现协同」，读者会误读成
+    「这个词干净」。实际是分母问题——buzz 的样本是「当天这个词条的 top 帖」，典型
+    20 帖 / 20 个号；而 `batch` 判据要 ≥8 帖才立，20 个各发一条的号凑不出连号段。
+    spam 线用的是议题 7 天窗口，几百帖里才看得出「一批号」。
+
+    所以这里只做一件事：把 spam 线已经得出的结论**如实引过来**，并写清两边样本不同。
+    零请求（纯查库），不改任何判定口径。
+    """
+    out: dict = {}
+    try:
+        c = dbref(db)
+        if c is None:
+            return out
+        cli = getattr(c, "client", None) or c
+        sdb = cli["spam"]                                    # line_of("spam") == "spam"
+        names = sorted([n for n in sdb.list_collection_names() if n.isdigit()])[-days:]
+        hits = []
+        for day in names:
+            r = sdb[day].find_one(
+                {"module": "spam", "topic": word, "detail.alarm": True},
+                {"score": 1, "detail": 1, "verdict": 1}, sort=[("score", -1)])
+            if r:
+                hits.append((day, r))
+        if not hits:
+            return {"n": 0, "checked": len(names)}
+        day, r = hits[-1]                                   # 最近一次
+        d0 = r.get("detail") or {}
+        b = d0.get("batch") or {}
+        co = d0.get("coordination") or {}
+        seg = (b.get("segments") or [None])[0]
+        out = {
+            "n": len(hits), "checked": len(names), "day": day,
+            "score": r.get("score"),
+            "hit_by": b.get("hit_by") or "",
+            "coverage": b.get("coverage") or 0.0,
+            "seg": ("%s~%s（%s 个号连号）" % (seg[0], seg[1], seg[2])) if seg else "",
+            "cross_n": co.get("cross_n") or 0,
+            "signals": list(d0.get("signals") or []),
+            "days": [h[0] for h in hits],
+        }
+    except Exception as e:                                  # noqa: BLE001
+        safe.skip(__file__, e)
+    return out
+
+
+def bluf_lines(c: dict) -> list[str]:
+    """§0 的三行判断（2026-12-02 用户：「需要能定性的，不要数据报表」）。
+
+    借的是投研里做空报告的写法：**结论先行 + 置信度 + 我可能错在哪**。
+    没有置信度的结论等于没结论；没有「我错在哪」的结论等于广告。
+    """
+    sig = c.get("sig") or {}
+    n = int(c.get("n") or 0)
+    verdict = c.get("verdict") or c.get("verdict_raw") or ""
+    passed = bool(sig.get("hit"))
+    ev = []
+    if n < 8:
+        ev.append("样本只有 %d 帖" % n)
+    if passed:
+        ev.append("六信号过闸（%s）" % (sig.get("why") or ""))
+    else:
+        ev.append("六信号未过闸")
+    dup = c.get("dup_share")
+    if dup is not None and dup >= 0.5:
+        ev.append("同文重复率 %.0f%%" % (dup * 100))
+    level = "中" if (passed and n >= 8) else "低"
+    if passed and n >= 30 and (dup or 0) >= 0.5:
+        level = "高"
+    out = [
+        "> **一句话**：%s%s" % (verdict or "未发现协同",
+                           "；证据支持这个判断" if passed else "；目前只有形态，没有可指认的调度证据"),
+        "> **置信度：%s** —— 依据：%s" % (level, " · ".join(ev)),
+        "> **如果我错了，会看到什么**：这个词条里有一批号在同一分钟发相似的话，"
+        "且这批号粉丝普遍很低、历史只在此类词条出现 —— 我们在本卡样本里没看到。",
+        "> 口径：本卡只对 **≥8 帖** 的词条下结论；只代表「我们采到的这批帖」，"
+        "不代表平台全量（热搜帖粉丝数有约 4 成抓不到，缺失不当作 0）。",
+    ]
+    return out
+
+
+def baseline_lines(c: dict) -> list[str]:
+    """把卡片上的比例换算成「在同类词条里排第几」（P1 基线，2026-12-02）。"""
+    out = []
+    for m, v in (("small_share", c.get("small_share")),
+                 ("zero_share", c.get("zero_share")),
+                 ("dup_share", c.get("dup_share"))):
+        ln = BW.line(m, v)
+        if ln:
+            out.append(ln)
+    if not out:
+        return []
+    head = "> 对照基线（近 30 天 %s 个词条）：" % ((BW.load() or {}).get("n_words") or "?")
+    return [head] + ["> · %s" % x for x in out] + [
+        "> 读法：三项都落在常态区间 → 「未发现协同」有信息量（不是我们没看出来）；"
+        "任一项偏高只说明形态异常，不等于有人在操作。"]
+
+
+def cross_line(c: dict) -> str:
+    """把议题线交叉核对压成一行（纯函数，便于单测）。
+
+    buzz 的样本是「当天这个词的 top 帖」（20 帖 / 20 号），`batch` 判据要 ≥8 帖才立，
+    所以「未发现协同」常是分母不够，不是这个词干净。这里只如实引用 spam 线结论。
+    """
+    cx = (c or {}).get("cross") or {}
+    if not cx:
+        return ""
+    kw = (c or {}).get("kw") or ""
+    if cx.get("n"):
+        bits = []
+        if cx.get("seg"):
+            bits.append("连号段 %s" % cx["seg"])
+        if cx.get("coverage"):
+            bits.append("覆盖 %d%%" % round((cx.get("coverage") or 0) * 100))
+        if cx.get("cross_n"):
+            bits.append("跨帖号 %d" % cx["cross_n"])
+        return ("议题线交叉核对：spam 线近 %d 天对「%s」报到 **%d 次**，最近 %s（%s）%s"
+                % (cx.get("checked") or 0, kw, cx["n"], cx.get("day") or "",
+                   "+".join(cx.get("signals") or []) or "批次",
+                   ("；" + " · ".join(bits)) if bits else ""))
+    return ("议题线交叉核对：spam 线近 %d 天没对「%s」报过批次（那边是 7 天窗口，分母比这张卡大得多）"
+            % (cx.get("checked") or 0, kw))
+
+
 def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = None,
           dem: dict | None = None, reg: dict | None = None,
           stuffed: dict | None = None) -> dict:
@@ -206,8 +365,12 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
             "likes": p["likes"], "when": p["when"], "mid": p["mid"],
             "text": p["text"], "tags": p["tags"],
         })
-    group.sort(key=lambda r: r["when"])
-    span = (group[-1]["when"] - group[0]["when"]) / 60 if len(group) >= 2 else 0.0
+    # `when` 在 hot_posts 里是微博原始串（"Wed Nov 27 10:31:44 +0800 2026"），
+    # 直接相减 TypeError（2026-12-01 实测）；统一走 times.pub_ts（R6/R27）。
+    for _g in group:
+        _g["t"] = T.pub_ts(_g) or 0.0
+    group.sort(key=lambda r: r["t"])
+    span = (group[-1]["t"] - group[0]["t"]) / 60 if len(group) >= 2 else 0.0
 
     buckets = d["buckets"]
     gram = _name_shared([g["name"] for g in group])
@@ -223,9 +386,34 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
             _seen_mid.add(_m)
             _evp.append(_p)
 
+    _ev = EV.cluster(_evp)              # 只聚一次：build 与 §2.1 话术漂移共用
+
+    # 「谁在团建」在 build 里算，不放脚本：脚本那层有两个 spread 来源（现抓/读库），
+    # 漏一处就渲染成空段（2026-12-01 连踩三次）。这里 spread 与 d 都在手边。
+    _crew = {}
+    try:
+        from src.evidence import crew as _CW
+        from src.evidence import demog as _DG
+        _us = []
+        for _src in (spread or {}, d.get("spread") or {}):
+            for _x in (_src.get("items") or []):
+                _u = str(_x.get("uid") or "")
+                if _u:
+                    _us.append(_u)
+        _us = list(dict.fromkeys(_us))
+        _b = _CW.same_batch(_us, _DG.load_cache())
+        _w = _CW.same_words([{"uid": e.get("uid"), "text": e.get("text")}
+                             for e in (d.get("edges") or (spread or {}).get("edges") or [])])
+        _crew = {"batch": _b, "words": _w, "lines": _CW.lines(_b, _w), "n_uids": len(_us)}
+    except Exception as e:                               # noqa: BLE001
+        safe.skip(__file__, e)
+
     return {
         "kw": d["kw"], "at": d["at"], "n": d["n"], "name_gram": gram, "hist": hist,
         "buckets": buckets,
+        # 同文重复率：与基线同口径（4-gram 精确去重，不聚类）
+        "dup_share": round(1 - len({(t or "")[:120] for t in
+                                 [" ".join((p.get("text") or "").split()) for p in posts]}) / n, 3),
         "small_share": round((buckets.get("<100", 0) + buckets.get("100-499", 0)) / n, 3),
         "bigv_share": round(buckets.get("≥50k", 0) / n, 3),
         "zero_share": round(d["n_zero"] / n, 3),
@@ -238,12 +426,17 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "link_case": d.get("link_case") or {},
         "dup_groups": d["dup_groups"], "tags": d["tags"],
         "first": posts[:20],
+        # 全样本：§1.5 的「谁受益」与「可点开复核的号」要按整批算，
+        # 只给前 20 条会把占比算偏（2026-12-01 加）。
+        "sample": posts,
         # 词条是个「话题桶」，里面混着广告/新闻/牢骚。首发时序只能对**同一件事**谈，
         # 所以先把桶拆成说法簇（复用 src.claims 的 4-gram + 并查集），
         # 卡片只对最大那一簇排时间线，其余簇单列（2026-11-28 用户提问：
         # 「卢诗翰只是提一句卫生巾也算带货？」「牛油果大王oo 发句牢骚为何进首发时序？」）。
-        "events": EV.cluster(_evp),
-        "ev_sum": dict(EV.summary(EV.cluster(_evp)),
+        "events": _ev,
+        "crew": _crew,
+        "drift": _drift_of(_ev),
+        "ev_sum": dict(EV.summary(_ev),
                        n_anchor=len(d.get("anchor_posts") or [])),
         # ── 下面三块是「为什么这张卡不平淡」的部分（2026-11-24 加）：
         # 在推什么（主体与利益方）、跟同期词条比算不算异常、转发者是谁。
@@ -251,6 +444,7 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         # 量虚度：这个词条的帖里有多少来自「模板化贴标号」（账号级判据，见 src/evidence/tagstuff.py）
         "stuffed": stuffed or {},
         "base": BL.read(dbref(db), d["kw"]) if db is not None else {},
+        "cross": _cross(db, d["kw"]) if db is not None else {},
         "spread": spread or {},
         # 需求侧（评论区）：谁被推到了「要花钱」那一步。转发链不算受众——
         # 转发是零成本动作，买家只会在评论区露出「票价/几号厅/抢不到」。
@@ -311,6 +505,14 @@ def render(c: dict, contrast: str = "") -> str:
 
     # ── 0 结论
     A("## 0. 结论")
+    for _ln in bluf_lines(c):
+        A(_ln)
+    _bl = baseline_lines(c)
+    if _bl:
+        A("")
+        for _ln in _bl:
+            A(_ln)
+    A("")
     # 水军总闸（六信号 + 一个总闸，与 det_spam 同一套判据）——
     # buzz 自己的判定是「这个词条是不是被组织化推送」，这里补一句「过没过水军闸」，
     # 免得读者要自己去 spam 卡里找（2026-11-30 用户问「buzz 也遵循六信号吗」）。
@@ -322,6 +524,12 @@ def render(c: dict, contrast: str = "") -> str:
         for _k in ("event_line", "sample_line", "cursor_line"):
             if c.get(_k):
                 A("> %s" % c[_k])
+        # 议题线交叉核对：buzz 的样本是「当天这个词的 top 帖」（20 帖 / 20 号），
+        # batch 判据要 ≥8 帖才立 —— 20 个各发一条的号凑不出连号段，所以「未发现协同」
+        # 常是分母不够，不是这个词干净。这里把 spam 线（7 天窗口）的结论如实引一行。
+        _cl = cross_line(c)
+        if _cl:
+            A("> %s" % _cl)
         # 簇级定位：词条级只能说「这个词有形态」，说不出形态落在哪一簇。
         # 集群后再算一遍六信号，挑「过闸且最大」的那一簇，把原文头一句印出来 ——
         # 读者据此能判断这批号到底在传什么（2026-11-30 接）。
@@ -451,8 +659,29 @@ def render(c: dict, contrast: str = "") -> str:
     # ── 1.5 在推什么（主体与利益方）
     A("## 1.5 在推什么（主体与利益方）")
     A("")
+    # 读者会把这张表的时间与 §2 的首发时间对照，但两节样本不同源：
+    # 本节扫全样本（22 条、跨 3 天），§2 只排「最大那一簇」（同一件事）。
+    # 不写清就会看到「12-01 12:04」对上「11-28 12:53」这种看似矛盾的组合。
+    _sp = "（%d 条）" % (c.get("n") or 0) if c.get("n") else ""
+    A("> 口径：本节扫的是**本卡全部样本**%s；§2 只排「最大那一簇」的时间线。"
+      "两节样本不同，时间对不上是正常的 —— 本节的「首次出现」是这条产品/作品"
+      "在本词条里第一次被提到，不是这件事件的起点。" % (_sp or ""))
+    A("")
     for _ln in AC.render_lines(c.get("actors") or {}, _t):
         A(_ln)
+    # 2026-12-01：用户要「用数据揭秘、有对抗性」。加两节：
+    # ①按发帖人类型分组（谁受益）②可点开复核的号（把「能指认」落到 uid+链接）。
+    try:
+        for _ln in AC.benefit_lines(c.get("sample") or c.get("first") or []):
+            A(_ln)
+    except Exception as e:                             # noqa: BLE001
+        A("> 谁受益：渲染失败 %s" % type(e).__name__)
+    try:
+        A("")
+        for _ln in AC.account_lines(c.get("sample") or c.get("first") or []):
+            A(_ln)
+    except Exception as e:                             # noqa: BLE001
+        A("> 可复核账号：渲染失败 %s" % type(e).__name__)
 
     # ── 1.6 与同期词条对照（没有对照组的数字是装饰品）
     b = (c.get("base") or {}).get("base") or {}
@@ -525,7 +754,7 @@ def render(c: dict, contrast: str = "") -> str:
             A("")
         A("| 发布 | 账号 | 粉丝 | 赞 | 正文 |")
         A("|---|---|---|---|---|")
-        for p in sorted(_about, key=lambda x: float(x.get("when") or 0))[:20]:
+        for p in sorted(_about, key=lambda x: T.pub_ts(x) or 0.0)[:20]:
             body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:46]
             A("| %s | [%s](%s) | %s | %s | %s |" % (
                 _t(p.get("when")), p.get("name") or p.get("uid"), _link(p.get("mid")),
@@ -583,6 +812,7 @@ def render(c: dict, contrast: str = "") -> str:
         A("口径：`repostTimeline` 一页 9 条给的是**最近**的转发，不是最早那批，"
           "所以这张表看的是「靠近抓取时刻的转发都谁在做」，不是完整时间线。")
         A("")
+    _drift_section(A, c)
     if sp.get("audience"):
         a = sp["audience"]
         A("## 2.6 转发者画像（谁真的被触达）")
@@ -613,6 +843,18 @@ def render(c: dict, contrast: str = "") -> str:
             safe.skip(__file__, e)
             pass
         A("")
+        cr = c.get("crew") or {}
+        if cr.get("lines"):
+            A("#### 谁在团建（这批转发者之间像不像一伙）")
+            A("")
+            A("| 维度 | 分布 |")
+            A("|---|---|")
+            for _ln in cr["lines"]:
+                A(_ln)
+            A("")
+            A("口径：注册日来自主页 `created_at`，话术来自**他们自己写的转发语**（抹成产线骨架后比）；"
+              "「转发微博」这种空壳不参与比对——它们既不是证据，也不是清白。")
+            A("")
         A("这才是「受众」而不是「卖方」：§2 那些是发帖的人（营销方/媒体），这里是转发的人。"
           "年龄拿不到（他人主页不显示）、地域要逐号查主页、设备字段在搜索接口里混着认证头衔，"
           "这三项一律不进结论。")

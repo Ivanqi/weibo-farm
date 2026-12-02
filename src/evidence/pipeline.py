@@ -50,6 +50,7 @@ import importlib
 from typing import Any
 
 from .card import Card
+from . import cardid as CID
 
 # kind -> (模块名, 是否有 render(data, **opts))
 KINDS: dict[str, str] = {
@@ -252,6 +253,22 @@ def render(kind: str, data: dict, **over) -> str:
     return fn(data)
 
 
+def _stamp_uid(kind: str, subject: str, body: str) -> tuple[str, str]:
+    """给卡体打上身份证（返回 body, uid）。
+
+    - 第一行是 HTML 注释 `<!-- card:uid=… -->`：给脚本认（渲染视图里看不见）。
+    - 第二行是**可见**的一行：「卡片编号 xxx · 补画像：bash mongo.sh fill --uid xxx」——
+      2026-12-02 用户问「这个 uid 在哪里可以看到」，就是因为只有注释、Obsidian 里不显示。
+    - 必须放在 `Card()` 之前：`Card.__init__` 会 `strip_head()`，但 strip_head 只剥
+      「第一个 H1 到首个 `## `」之间的内容，这两行在两个 H1 之前，会原样保留。
+    """
+    uid = CID.uid_of(kind, subject)
+    head = ("<!-- card:uid=%s kind=%s -->" % (uid, kind) + chr(10)
+            + "> 卡片编号 **%s** · 补画像：`bash mongo.sh fill --uid %s`" % (uid, uid)
+            + chr(10))
+    return head + (body or ""), uid
+
+
 def raw(
     kind: str,
     subject: str,
@@ -270,7 +287,9 @@ def raw(
     """
     if kind not in KINDS and kind not in LEGACY_KINDS:
         raise KeyError("未登记的卡型 %r（加进 KINDS 或 LEGACY_KINDS）" % kind)
+    body, uid = _stamp_uid(kind, subject, body)
     card = Card(kind, subject, verdict or "", scale or "", body)
+    card.uid = uid  # type: ignore[attr-defined]
     if mids is not None:
         card.mids = [str(m) for m in mids if m]  # type: ignore[attr-defined]
     for k, v in (kw or {}).items():            # at= / evidence_key= 这类
@@ -293,7 +312,10 @@ def build(
     # 契约先过再渲染：缺键/类型错一次报全，不要等到渲染到一半才 KeyError（R22）
     validate(kind, data)
     body = render(kind, data, **over)
+    # 卡片身份证（2026-12-02）：uid 只由「卡型 + 被观察对象」决定（R1）。
+    body, uid = _stamp_uid(kind, subject, body)
     card = Card(kind, subject, verdict or "", scale or "", body)
+    card.uid = uid  # type: ignore[attr-defined]
     if mids is not None:
         card.mids = [str(m) for m in mids if m]  # type: ignore[attr-defined]
     return card

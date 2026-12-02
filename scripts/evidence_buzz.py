@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("WF_LANE", "card")   # 证据卡补料：单独车道（一次 40~80 请求）
 
 from src.evidence import pipeline as PL
+from src.evidence import cardid as CID
 from src.evidence import Card                       # noqa: E402
 from src.evidence.sources import buzz                # noqa: E402
 from src.mongo_store import MongoStore, as_db, default_db, default_uri  # noqa: E402
@@ -24,6 +25,7 @@ from src.evidence import demand as DM                # noqa: E402
 from src.evidence import actors as AC                # noqa: E402
 from src import vetting as V
 from src import safe
+from src import nums as NU
 from src import times as T
 from src import signals as SG
 
@@ -38,7 +40,7 @@ def _num(v) -> int:
     return NU.to_int(v)
 
 
-def _anchor_of(db, word: str, day: str) -> dict:
+def _anchor_of(db, word: str, day: str, cheap: bool = False) -> dict:
     """今天这个议题的案卷锚点（spam 判定里存的那条 seed）。
 
     为什么要它：buzz 卡原来是自己现抓搜索的一份样本，和案卷那份（库里议题帖）
@@ -49,7 +51,7 @@ def _anchor_of(db, word: str, day: str) -> dict:
     # 这一步之前是先看当天判定行、再回答案卷 —— 结果是三张卡各拿一条原帖。
     try:
         from src import anchor as AN
-        _a = AN.find(db, word, day)
+        _a = AN.find(db, word, day, cheap=cheap)
         if _a and _a.get("mid"):
             _p = _a.get("post") or {}
             return {"mid": str(_a["mid"]), "kind": _a.get("kind") or "seed",
@@ -69,6 +71,12 @@ def _anchor_of(db, word: str, day: str) -> dict:
     if not mid:
         # 当天没有 spam 判定行（这个词条没进 spam 线）时，直接问案卷：
         # 案卷的锚点就是「同一件事」的定义，buzz 跟着它走才不会各说各的。
+        if cheap:
+            # 快速模式：case.pick 要跑说法聚类（骨架矩阵 + 战役分轮次），
+            # 2026-12-02 cProfile：整卡 110 秒里 **89.7 秒**在 case.pick 里
+            # （generator.cluster 16.8s + campaign.build 8.7s + jac 12.8s）。
+            # 锚点只是「和案卷对账」用的，出卡主路径不需要它。
+            return {}
         try:
             from src.evidence.sources import case as CS
             ev = CS.pick(as_db(db), word, days=7, min_uids=3)
@@ -296,8 +304,71 @@ def _spread_from_edges(db, anchor: dict, edges: list[dict]) -> dict:
     }
 
 
+def _crew_of(*spreads) -> dict:
+    """「谁在团建」：同批注册 + 同套话术（见 src/evidence/crew.py）。
+
+    转发者 ID 要**合并多个来源**：锚点链（`spread["items"]`）常常只有 1 条边
+    （接口只给最新一页），而 §2.6 的样本来自 `audience.collect` 的回退路径。
+    只认前者会得出「1 个号，无组织痕迹」这种假结论（2026-12-01 实测）。
+    """
+    from src.evidence import crew as CW
+    from src.evidence import demog as DG0
+    edges = []
+    uids = []
+    for sp in spreads:
+        if isinstance(sp, list):
+            edges = sp
+            continue
+        if not isinstance(sp, dict):
+            continue
+        for x in (sp.get("items") or []):
+            u = str(x.get("uid") or "")
+            if u:
+                uids.append(u)
+    uids = list(dict.fromkeys(uids))
+    if not uids:
+        return {}
+    cache = DG0.load_cache()
+    batch = CW.same_batch(uids, cache)
+    words = CW.same_words([{"uid": e.get("uid"), "text": e.get("text")} for e in (edges or [])])
+    return {"batch": batch, "words": words, "lines": CW.lines(batch, words)}
+
+
+def _topup_domains(cli, spread: dict, cap: int = 12) -> dict:
+    """出卡前给**这张卡的转发者**补领域画像（第 1 问的收尾）。
+
+    为什么放在这里：领域画像要逐号翻一页博文（1 请求/号），全局补料任务
+    （`cards_watch --domains-every`）按运气轮转，轮到这张卡可能是三天后；
+    而卡片渲染只读缓存 → §2.6 长期印「没核到」。这里按需补，最多 `cap` 个号。
+    """
+    from src.evidence import domains as DMS
+    from src import domain_profile as DP
+    uids = [str(x.get("uid")) for x in ((spread or {}).get("items") or []) if x.get("uid")]
+    if not uids:
+        print("  领域补料：跳过（这一跑没有转发者样本）")
+        return {"n": 0, "n_total": 0}
+    cache = DMS.load()
+    miss = [u for u in dict.fromkeys(uids) if not (DMS.one(cache, u) or {}).get("domains")]
+    if not miss:
+        print("  领域补料：%d 个转发者都已有领域画像（缺 0）" % len(uids))
+        return {"n": 0, "n_total": len(uids), "hit": 0}
+    # 传的是 get_json，不是 cli 对象：`DP.verify(get_json, …)` 内部 `get_json(url)`
+    # 直接调用，传 cli 会抛 TypeError 被 `_page_texts` 吞掉 → 全部记成 ns=0
+    # （2026-12-01 实测：卡片仍印「0 / 17」，缓存里多出 10 条空记录）。
+    get_json = getattr(getattr(cli, "s", None), "get_json", None) or cli.get_json
+    try:
+        res = DP.verify(get_json, miss[:max(0, cap)], cap=cap)
+    except Exception as e:                               # noqa: BLE001
+        print("  领域补料失败：%s: %s" % (type(e).__name__, e))
+        return {"n": 0, "n_total": len(uids), "err": str(e)[:60]}
+    print("  领域补料：%d / %d 个转发者（缺 %d）" % (res.get("n", 0), len(uids), len(miss)))
+    return res
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="明星/词条营销证据卡")
+    ap.add_argument("--slow", action="store_true",
+                    help="跑全部补料（转发链/评论/属性/注册日/领域），单卡 15 分钟以上")
     ap.add_argument("--word", required=True)
     ap.add_argument("--pages", type=int, default=3)
     ap.add_argument("--no-write", action="store_true")
@@ -305,7 +376,12 @@ def main() -> int:
                     help="不生成 §0.6 对抗性对照段（默认生成，与定时链路一致）")
     ap.add_argument("--layers", action="store_true",
                     help="抓转发链，出「扩散分层 + 转发者画像」（每条帖 1 页 × 3 条）")
-    ap.add_argument("--layer-mids", type=int, default=3, help="抓几条帖的转发链")
+    # 默认 20 条帖（2026-12-02 用户：「扩散分层的抽样帖，能再提高点数量吗？比如 20」）。
+    # 成本：每帖 1 页 ≈ 1 个请求 → 多 17 个请求；但 3 条帖算出来的「分层」样本太薄，
+    # 一层只有个位数转发时，比例（85% 小号之类）完全靠运气。
+    ap.add_argument("--layer-mids", type=int,
+                    default=int(os.environ.get("BUZZ_LAYER_MIDS", "20")),
+                    help="抓几条帖的转发链（默认 20，至少覆盖 50 条转发才谈得上分层）")
     # 代码用 getattr(args, "layer_pages", 1) 兜底却没声明 → 传 --layer-pages 报 unrecognized（2026-11-25）
     ap.add_argument("--layer-pages", type=int, default=1, help="每条帖翻几页转发")
     ap.add_argument("--no-comments", dest="no_comments", action="store_true",
@@ -314,6 +390,10 @@ def main() -> int:
                     help="抓评论区，量「谁在为它花钱」（交易词/意愿词/说话者画像）")
     ap.add_argument("--demand-mids", type=int, default=5, help="抓几条帖的评论区")
     ap.add_argument("--demand-pages", type=int, default=2, help="每条帖翻几页评论")
+    ap.add_argument("--no-domains", action="store_true",
+                    help="不给出卡前的转发者领域补料（默认补，最多 12 个号）")
+    ap.add_argument("--dom-cap", type=int, default=12,
+                    help="出卡前最多补几个转发者的领域画像")
     ap.add_argument("--demog", action="store_true",
                     help="给评论者/转发者采性别与粉丝属性（每号 1.2 秒）")
     ap.add_argument("--demog-cap", type=int, default=30)
@@ -323,6 +403,27 @@ def main() -> int:
     ap.add_argument("--deep", action="store_true",
                     help="深度模式：转发链 3 页×5 帖、评论 4 页×5 帖，并报意愿指数的历史百分位")
     args = ap.parse_args()
+    # 交互式出卡：先给自己补 20 个令牌（见 src/ratelimit.py::burst 的注释）。
+    # 后台（cards_watch 传 WF_DAEMON=1）一律不补，否则每次批量都会抢走别的车道。
+    if os.environ.get("WF_DAEMON") != "1":
+        from src import ratelimit as _RL
+        _RL.burst("card", int(os.environ.get("WF_CARD_BURST", "20")), why="interactive")
+
+    # ── 快速模式（默认）────────────────────────────────────────────
+    # 一张卡跑 15 分钟的原因是尾部串行补料（锚点链/12 个号领域/注册日/属性），
+    # 全走 card 车道约 7 秒/请求；而卡片正文的前三节根本不依赖它们。
+    # 所以默认只出「能出的那部分」，补料交给 `bash mongo.sh fill --uid <卡片编号>`。
+    if not args.slow:
+        for _k in ("layers", "demog", "reg", "demand"):
+            setattr(args, _k, False)
+        args.no_comments = True
+        args.no_domains = True
+        # 这两个是「默认开着」的开关（后面有 `if not args.no_layers: args.layers = True`
+        # 和 `if not args.no_demog: args.demog = True`），只清 args.layers 会被立刻打回去。
+        args.no_layers = True
+        args.no_demog = True
+        print("  快速模式：跳过转发链/评论/属性/注册日/领域补料"
+              "（要全量加 --slow，或出卡后 bash mongo.sh fill --uid <卡片编号>）")
     if args.deep:
         args.layers = args.demand = True
         args.layer_pages = 3
@@ -342,19 +443,25 @@ def main() -> int:
     db = MongoStore(default_uri(), default_db()).db
     # 与案卷用同一份证据：锚点一致 → 两边对账（而不是各说各的，2026-11-28 用户要求）
     try:
-        _anc = _anchor_of(db, args.word, _day)
+        _anc = _anchor_of(db, args.word, _day, cheap=not args.slow)
         if _anc:
             _cli2 = locals().get("cli") or HP._client(_cfg())
-            _rec = _reconcile(_cli2, _anc, db=db)
+            # 对账要抓锚点那条帖的整条转发链（小帖顺序翻页、大帖二分探深页）——
+            # 这是快速模式下最贵的一步（实测一张卡卡在这里几分钟），默认跳过：
+            # 链上有多少边不影响 §0/§1/§2 的判断，只影响「与案卷重合几号」这一行。
+            _rec = _reconcile(_cli2, _anc, db=db) if args.slow else {}
             d.setdefault("link_case", {})["recon"] = _rec
             # 把锚点那一簇补进样本：否则「五个带货号同发同一段」永远不在 buzz 样本里
             _ap = _anchor_posts(db, args.word, _anc.get("mid") or "")
             if _ap:
                 d["anchor_posts"] = _ap
                 print("  锚点周边样本 %d 条（库里同一议题 + 同一条原帖）" % len(_ap))
-            print("  锚点对账：链上 %d 边 / %d 号 · 与案卷 %d 号重合 %d · 最挤一分钟 %d 号" % (
-                _rec["n_edges"], _rec["n_uids"], _rec["case_n"], _rec["overlap"],
-                _rec.get("minute_peak") or 0))
+            if _rec:
+                print("  锚点对账：链上 %d 边 / %d 号 · 与案卷 %d 号重合 %d · 最挤一分钟 %d 号" % (
+                    _rec["n_edges"], _rec["n_uids"], _rec["case_n"], _rec["overlap"],
+                    _rec.get("minute_peak") or 0))
+            else:
+                print("  锚点对账：快速模式跳过（要跑加 --slow）")
     except Exception as _e:                                       # noqa: BLE001
         print("  锚点对账失败：%s: %s" % (type(_e).__name__, _e))
     spread = {}
@@ -372,7 +479,7 @@ def main() -> int:
         args.layers = True
         # 默认 2 帖、1 页：足够填 §2.5 扩散分层与 §2.6 转发者画像，成本 2~6 个请求
         if not getattr(args, "layer_mids", None):
-            args.layer_mids = 2
+            args.layer_mids = int(os.environ.get("BUZZ_LAYER_MIDS", "20"))
         if not getattr(args, "layer_pages", None):
             args.layer_pages = 1
     if args.layers:
@@ -517,9 +624,42 @@ def main() -> int:
 
     # 唯一出口（R23）：对照段/默认开关都由 `pipeline` 决定，本脚本只声明「这次要不要」。
     # 2026-11-29 之前这里自己算 contrast，与定时链路各写一遍默认值 → 同一天两张卡不一样。
-    c["sig"] = SG.signals(_rows)
+    # 2026-12-01：`_rows` 只在「读库」分支里定义过，走「现抓」分支时不存在
+    # （`NameError: name '_rows' is not defined`，非遗卡触发）。样本统一从 c 里取。
+    # 领域画像：转发者优先，缺多少补多少（最多 12 个号），失败不影响出卡。
+    if not getattr(args, "no_domains", False):
+        # 两处都要看：先抓分支的 `spread`、读库分支的 `c["spread"]`；
+        # 只认前者会「跳过」，卡片就一直是「没核到（0 / N）」（2026-12-01 踩过）。
+        _sp = spread or (c.get("spread") or {})
+        _cli3 = locals().get("cli") or HP._client(HP._cfg())
+        c["domains_up"] = _topup_domains(_cli3, _sp, cap=getattr(args, "dom_cap", 12))
+        # "crew" 由 buzz.build 自己算（见该文件注释），脚本不再插手
+        _cw = c.get("crew") or {}
+        _bt, _wd = (_cw.get("batch") or {}), (_cw.get("words") or {})
+        print("  团建：转发者 %d · 注册日已知 %d · 话术骨架簇 %d 个号" % (
+            _cw.get("n_uids") or 0, _bt.get("n_known") or 0, _wd.get("n_uids") or 0))
+
+    # c["sample"] 是 build 里存的全样本（§1.5/§2.5 用的就是它）；
+    # 只认 c["posts"] 会拿到空表 → 总闸印成「样本不足（0 条）」而卡上明明有 23 帖（2026-12-02 实测）。
+    _sig_rows = (c.get("sample") or c.get("posts") or c.get("anchor_posts") or [])
+    c["sig"] = SG.signals(_sig_rows)
     card = PL.build("buzz", args.word, c, verdict, scale,
                     contrast=not getattr(args, "no_contrast", False))
+    # 记一张「卡片边上记录」：这张卡里出现过的号 + 重建命令。
+    # 出卡时画像常常没补齐（15 分钟里有 10 分钟在逐个问主页），事后用
+    # `python -m scripts.card_fill --uid <uid> --rebuild` 补完再重建同一张卡。
+    try:
+        _uids = list(dict.fromkeys(
+            [str(x.get("uid")) for x in ((c.get("spread") or {}).get("items") or []) if x.get("uid")]
+            + [str(x.get("uid")) for x in ((c.get("demand") or {}).get("commenters") or []) if x.get("uid")]
+            + [str(p.get("uid")) for p in (c.get("sample") or c.get("posts") or []) if p.get("uid")]))
+        CID.save(CID.uid_of("buzz", args.word), {
+            "kind": "buzz", "subject": args.word, "uids": _uids,
+            "rebuild": "%s -u -m scripts.evidence_buzz --word \"%s\""
+                       % (sys.executable, args.word),
+        })
+    except Exception as e:                                   # noqa: BLE001
+        safe.skip(__file__, e)
     print("  小号 %.0f%% · 大V %.0f%% · 零赞 %.0f%% · 打榜 %s(%d 号) · 同稿组 %d" % (
         c["small_share"] * 100, c["bigv_share"] * 100, c["zero_share"] * 100,
         "命中" if c["shill"].get("hit") else "未命中", len(c["group"]), len(c["dup_groups"])))

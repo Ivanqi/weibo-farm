@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import os
 import sys
 import time
 
@@ -510,6 +511,11 @@ def main() -> int:
                     help="同词条发帖层抽几个号做基线（回答「低粉 82%% 算不算高」）；默认 0 不采")
     ap.add_argument("--write", action="store_true", help="出卡落盘")
     a = ap.parse_args()
+    # 交互式出卡：补 20 个令牌（后台 WF_DAEMON=1 不补）
+    if os.environ.get("WF_DAEMON") != "1":
+        from src import ratelimit as _RL
+        _RL.burst("card", int(os.environ.get("WF_CARD_BURST", "20")), why="interactive")
+
 
     from src.mongo_store import MongoStore, default_uri
     db = MongoStore(default_uri(), "monitor").client["monitor"]

@@ -48,7 +48,7 @@ def scan(root: Path | None = None, days: int = 0) -> dict:
            "repeat_bad": [], "n_files": 0}
 
     for d in _dirs(root, days):
-        files = sorted(p for p in d.glob("*.md") if p.name != "index.md")
+        files = sorted(p for p in d.rglob("*.md") if p.name != "index.md")
         rep["n_files"] += len(files)
         for p in files:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -64,12 +64,14 @@ def scan(root: Path | None = None, days: int = 0) -> dict:
             body = idx.read_text(encoding="utf-8", errors="replace")
             listed = set()
             for href in RE_ROW.findall(body):
-                # `../20261123/xxx.md` 是「复现」行指向首见日，不在本目录，跳过
-                if href.startswith("..") or "/" in href.strip("./"):
-                    if not href.startswith("./"):
-                        continue
-                listed.add(Path(href).name)
-            actual = {p.name for p in files}
+                # `../20261123/buzz/xxx.md` 是「复现」行指向首见日，不在本目录，跳过
+                if href.strip().startswith(".."):
+                    continue
+                # 2026-12-02 起卡片按类型分目录（buzz/claim/spam/other），
+                # 索引里的链接是「相对当日子目录」的路径，所以比对也要用相对路径，
+                # 只比文件名会把 47 张卡全报成「索引里没有」。
+                listed.add(Path(href.strip()).as_posix().lstrip("./"))
+            actual = {p.relative_to(d).as_posix() for p in files}
             for name in sorted(listed - actual):
                 rep["index_bad"].append(f"{d.name}: 索引里有、磁盘没有 → {name}")
             for name in sorted(actual - listed):
@@ -147,7 +149,7 @@ def fix(root: Path | None = None, days: int = 0) -> list[str]:
     root = Path(root or EVID)
     done = []
     for d in _dirs(root, days):
-        for p in sorted(d.glob("*.md")):
+        for p in sorted(d.rglob("*.md")):
             if p.name == "index.md":
                 continue
             text = p.read_text(encoding="utf-8", errors="replace")

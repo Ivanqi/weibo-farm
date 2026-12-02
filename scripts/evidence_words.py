@@ -492,6 +492,12 @@ def main() -> int:
     ap.add_argument("--layers", type=int, default=0, help="抓几条帖的转发链（0=不抓）")
     ap.add_argument("--demog", type=int, default=0, help="核几个号的性别/年龄/属地（0=不抓）")
     args = ap.parse_args()
+    # 交互式出卡：先给自己补 20 个令牌（见 src/ratelimit.py::burst 的注释）。
+    # 后台（cards_watch 传 WF_DAEMON=1）一律不补，否则每次批量都会抢走别的车道。
+    if os.environ.get("WF_DAEMON") != "1":
+        from src import ratelimit as _RL
+        _RL.burst("card", int(os.environ.get("WF_CARD_BURST", "20")), why="interactive")
+
 
     db = MongoStore(default_uri(), default_db()).db
     words = args.word or [c["word"] for c in candidates(db, args.hours, args.limit)]

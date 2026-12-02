@@ -58,7 +58,23 @@ def load_cache() -> dict:
 
 
 def save_cache(c: dict) -> None:
+    """写缓存。**先读再并，不整份覆盖**（2026-12-02）。
+
+    这条缓存被三个进程同时写：`cards_watch` 的后台轮转、`evidence_buzz` 出卡时的
+    定向补料、`card_fill` 手动补。原来直接 `write_text(json.dumps(c))` ——
+    后写的那份把别人刚补的号整段抹掉（实测：card_fill 补了 3 个号、报表显示
+    「核到 3/3」，两分钟后再查缓存 3 个号全没了，因为 cards_watch 手里攥着
+    10 分钟前读的旧 dict）。改成「读现存 → 合并（新值优先）→ 写」。
+    """
     try:
+        try:
+            _old = json.loads(CACHE.read_text(encoding="utf-8"))
+            if isinstance(_old, dict):
+                _old.update(c or {})
+                c = _old
+        except Exception as e:                     # noqa: BLE001
+            safe.skip(__file__, e)
+
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
     except Exception as e:

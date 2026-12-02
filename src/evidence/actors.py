@@ -116,3 +116,121 @@ def render_lines(a: dict, fmt_time) -> list[str]:
                "不代表平台收了推广费。")
     out.append("")
     return out
+
+
+# ── 谁在受益（按发帖人类型分组） ─────────────────────────────────────────
+# 用户 2026-12-01 的批注：「这张卡是满意的数据报表，但不能给事件定性」。
+# 定性要靠「这批帖子里，谁有动机说这句话」。这里不猜付款方，只按
+# 发帖人类型 × 有没有商业动作 分组，把「对某个品牌有利的帖子占多少」摆出来。
+
+BENEFIT_KINDS = (
+    ("brand", "品牌自宣（官微/旗舰店/店铺号）"),
+    ("media", "媒体通稿（政务/新闻/融媒）"),
+    ("mcn", "MCN 与营销号（带商业动作的个人号）"),
+    ("fan", "粉丝团做数据"),
+    ("person", "个人讨论（无商业动作）"),
+)
+RE_BRAND = re.compile(r"(官方微博|官微|旗舰店|专卖店|官方|店铺|自营|品牌)")
+RE_FAN = re.compile(r"(粉丝|打投|应援|控评|超话|后援会|数据组)")
+
+
+def _benefit_kind(row: dict) -> str:
+    """给一条帖归一个「谁受益」的类。只读正文与昵称，不发请求。"""
+    name = row.get("name") or ""
+    text = row.get("text") or ""
+    rec = (name + " " + text[:40])
+    if RE_BRAND.search(name) or RE_FAN.search(name):
+        return "brand" if RE_BRAND.search(name) else "fan"
+    if RE_FAN.search(text):
+        return "fan"
+    try:
+        from src.account_kind import kind_of as _kind
+        k = _kind(name)
+    except Exception:                                   # noqa: BLE001
+        k = "person"
+    if k in ("gov", "media"):
+        return "media"
+    if any(w in text for w in COMMERCE):
+        return "mcn"
+    return "person"
+
+
+def benefit(posts: list[dict]) -> dict:
+    """按「谁受益」分组统计。返回 {rows, n, commerce_share}。"""
+    agg: dict[str, dict] = {}
+    for p in posts:
+        k = _benefit_kind(p)
+        cur = agg.setdefault(k, {"n": 0, "likes": 0, "commerce": 0})
+        cur["n"] += 1
+        cur["likes"] += int(p.get("likes") or 0)
+        if any(w in (p.get("text") or "") for w in COMMERCE):
+            cur["commerce"] += 1
+    n = max(1, len(posts))
+    rows = []
+    for key, label in BENEFIT_KINDS:
+        v = agg.get(key)
+        if not v:
+            continue
+        rows.append({"kind": key, "label": label, "n": v["n"],
+                     "share": v["n"] / n, "likes": v["likes"],
+                     "commerce_share": v["commerce"] / max(1, v["n"])})
+    return {"rows": rows, "n": len(posts)}
+
+
+def benefit_lines(posts: list[dict]) -> list[str]:
+    b = benefit(posts)
+    if not b["rows"]:
+        return []
+    out = ["**谁受益（按发帖人类型）**：这条词条里的帖子，分成这几拨人 ——", ""]
+    out.append("| 发帖人类型 | 帖数 | 占比 | 赞合计 | 带商业动作 |")
+    out.append("|---|---|---|---|---|")
+    for r in b["rows"]:
+        out.append("| %s | %d | %.0f%% | %d | %.0f%% |" % (
+            r["label"], r["n"], r["share"] * 100, r["likes"], r["commerce_share"] * 100))
+    out.append("")
+    top = max(b["rows"], key=lambda r: r["n"])
+    out.append("> 读法：占比最高的是「%s」（%.0f%%，%d 条）。"
+               "它回答的是「这波讨论主要由谁在说话」，不是「谁付了钱」——"
+               "付款方在我们能看到的数据里仍然不可判定。"
+               % (top["label"], top["share"] * 100, top["n"]))
+    return out
+
+
+# ── 可点开复核的号 ────────────────────────────────────────────────────
+def account_lines(posts: list[dict], cap: int = 8) -> list[str]:
+    """列出「点开就能自己核」的号：粉丝、注册日（有缓存才写）、主页链接。"""
+    seen: dict[str, dict] = {}
+    for p in posts:
+        uid = str(p.get("uid") or "")
+        if not uid or uid in seen:
+            continue
+        seen[uid] = p
+    if not seen:
+        return []
+    try:
+        from src.evidence import demog as DG
+        cache = DG.load_cache()
+    except Exception:                                   # noqa: BLE001
+        cache = {}
+    rows = []
+    for uid, p in seen.items():
+        rec = cache.get(uid) or cache.get("d:" + uid) or {}
+        fans = int(p.get("followers") or 0) or None
+        rows.append({
+            "uid": uid, "name": (p.get("name") or "")[:20], "fans": fans,
+            "created": (rec.get("created_at") or "")[:10],
+            "text": (p.get("text") or "")[:40],
+        })
+    rows.sort(key=lambda r: (r["fans"] is None, r["fans"] or 0))
+    out = ["**可点开复核的号**（按粉丝从少到多，前 %d 个）：" % min(cap, len(rows)), ""]
+    out.append("| 号 | 粉丝 | 注册年 | 他这条说了什么 | 主页 |")
+    out.append("|---|---|---|---|---|")
+    for r in rows[:cap]:
+        out.append("| %s | %s | %s | %s | [点开](https://weibo.com/u/%s) |" % (
+            r["name"] or r["uid"], r["fans"] if r["fans"] else "未知",
+            r["created"] or "未知", (r["text"] or "").replace("|", "/"),
+            r["uid"]))
+    out.append("")
+    out.append("> 这一节是可复核性：上面任何一行都能点开核对，"
+               "不用相信我们的分类，自己去主页看他平时发什么。")
+    return out

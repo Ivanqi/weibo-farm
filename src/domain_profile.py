@@ -86,6 +86,17 @@ def _page_texts(get_json, url_tpl, uid, page: int) -> list[str]:
         txt = own_text(mb.get("text") or "")
         txt = RE_URL.sub(" ", RE_TAG.sub(" ", txt))
         txt = " ".join(txt.split())
+        # 2026-12-01：转发号的主页只有「转发微博」四个字（实测一页 10 条全是），
+        # 只看本人的话这些号永远是 0 条文本 → 领域恒空。退一步看他转的**原帖**：
+        # 转什么就是关注什么，这仍然是「他平时在聊什么」。
+        if len(txt) < MIN_CHARS:
+            rt = mb.get("retweeted_status") or {}
+            if rt:
+                t2 = own_text(rt.get("text") or "")
+                t2 = RE_URL.sub(" ", RE_TAG.sub(" ", t2))
+                t2 = " ".join(t2.split())
+                if len(t2) >= MIN_CHARS:
+                    txt = t2
         if len(txt) >= MIN_CHARS:
             out.append(txt)
     return out
@@ -128,7 +139,9 @@ def profile(get_json, uid, cache: dict | None = None, limit: int = LIMIT) -> dic
     uid = str(uid or "")
     cache = cache if cache is not None else DG.load_cache()
     key = "p:" + uid
-    if key in cache and isinstance(cache[key], dict):
+    # 缓存里 `ns == 0` 的记录是「当时一条文本都没拿到」（转发号只写「转发微博」），
+    # 它不该被当成结论长期复用 —— 否则修好取文本之后永远看到旧的 0（2026-12-01）。
+    if key in cache and isinstance(cache[key], dict) and cache[key].get("ns"):
         return cache[key]
     texts = recent_texts(get_json, uid, limit)
     # likes_texts() 目前返回的是「他的微博」而不是「他赞过的」——见文件头说明。

@@ -256,7 +256,7 @@ def main() -> int:
 
     words = args.words or _hot_words(db, args.top)
     # 哨点词：按半小时槽位轮转，与榜无关（成本 1 请求/词）
-    sent = [] if args.sentinel is None else SENT.pick(args.sentinel)
+    sent = [] if args.sentinel is None else SENT.pick(args.sentinel, db=db)
     src_of = {w: "sentinel" for w in sent}
     if sent:
         words = list(dict.fromkeys(sent + list(words)))

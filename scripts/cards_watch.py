@@ -41,6 +41,8 @@ def _run(args: list[str], timeout: float = 900.0) -> int:
     env.setdefault("PYTHONIOENCODING", "utf-8")
     t0 = time.time()
     try:
+        # WF_DAEMON=1：告诉子进程「你是后台」，别去 RL.burst 抢令牌（2026-12-02）
+        env = {**(env or os.environ), "WF_DAEMON": "1"}
         p = subprocess.run([sys.executable, "-u", "-m", *args], cwd=ROOT, env=env,
                            timeout=timeout, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")
@@ -106,7 +108,7 @@ def drain_queue(max_n: int = 12) -> None:
     _log(f"  队列补卡 {made}/{len(rows)} 张")
 
 
-def harvest_profiles(cap: int = 6) -> int:
+def harvest_profiles(cap: int = int(os.environ.get("CARDS_PROF_CAP", "12"))) -> int:
     """给今天报警议题里的「证据号」补属性（性别/生日/属地/注册日），落 demog 缓存。
 
     为什么放在这个进程：卡每 20 分钟重出一次，现抓会把配额烧在同一议题上；
@@ -142,11 +144,43 @@ def harvest_profiles(cap: int = 6) -> int:
         for c0 in ((d.get("coordination") or {}).get("cross") or []):
             if c0.get("uid"):
                 uids.append(str(c0["uid"]))
-    uids = list(dict.fromkeys(uids))
+    # 2026-12-01：两个改动
+    # ①补上「转发者」——`buzz` 卡的 §2.6/§2.75 印的正是这批号，之前名单里从来没有它们；
+    # ②按议题轮转取号。原来 `uids` 是按 spam 行顺序拼的，cap=6 全被当天最早的议题
+    #   吃掉（芯片卡实测「已核验 0 / 8 个号」），后来的议题永远核不到。
+    try:
+        _edges = db.client["monitor"]["diffusion_edges"].find(
+            {}, {"uid": 1}).sort("at", -1).limit(400)
+        uids += [str(e["uid"]) for e in _edges if e.get("uid")]
+    except Exception as e:                             # noqa: BLE001
+        _log(f"画像补料：读转发边失败 {type(e).__name__}: {e}")
+    _by_topic: dict[str, list[str]] = {}
+    for r in rows:
+        d0 = r.get("detail") or {}
+        if isinstance(d0, str):
+            continue
+        b0 = d0.get("batch") or {}
+        _ks = [str(x) for x in (b0.get("batch_uids") or [])]
+        for g in (b0.get("dup_groups") or []):
+            _ks += [str(x) for x in (g.get("uids") or [])]
+        _by_topic.setdefault(str(r.get("topic") or ""), []).extend(_ks)
+    _round: list[str] = []
+    while True:
+        _added = False
+        for _t, _us in _by_topic.items():
+            if _us:
+                _round.append(_us.pop(0))
+                _added = True
+        if not _added:
+            break
+    uids = list(dict.fromkeys(_round + uids))
     if not uids:
         return 0
     cache = DG.load_cache()
-    todo = [u for u in uids if u not in cache][:cap]
+    # 「在缓存里」不等于「画像有内容」：只有 `p:uid`（领域）没有 `uid`（性别/粉丝）的号，
+    # 原来会被当成已补过 → 卡上「性别 未知 10」（2026-12-02 塞尔达卡）。
+    todo = [u for u in uids
+            if (u not in cache) or not (cache[u].get("gender") or cache[u].get("fans"))][:cap]
     if not todo:
         return 0
     try:
@@ -172,7 +206,7 @@ def harvest_domains(cap: int = 20) -> int:
     try:
         from src.config import load as _load
         from src.mongo_store import MongoStore, as_db, default_db, default_uri
-        from src.evidence import domain_profile as DP
+        from src import domain_profile as DP      # 不是 src.evidence.*（那会 ImportError，补料静默 0 个号）
         from scripts import hot_probe as HP
         import datetime as _dt
     except Exception as e:                             # noqa: BLE001
@@ -221,8 +255,17 @@ def harvest_domains(cap: int = 20) -> int:
     except Exception as e:                             # noqa: BLE001
         _log("领域补料名单（buzz）失败 %s: %s" % (type(e).__name__, e))
 
+    try:
+        _edges = db.client["monitor"]["diffusion_edges"].find(
+            {}, {"uid": 1}).sort("at", -1).limit(400)
+        uids += [str(e["uid"]) for e in _edges if e.get("uid")]
+    except Exception as e:                             # noqa: BLE001
+        _log("领域补料名单（转发边）失败 %s: %s" % (type(e).__name__, e))
     uids = list(dict.fromkeys(uids))
-    cache = DP.load_cache()
+    # 缓存的读写都挂在 demog 上（`DG.load_cache/save_cache`）：
+    # `domain_profile` 只提供 `verify()` 这一个写入动作，自己没有 load/save。
+    from src.evidence import demog as DG0
+    cache = DG0.load_cache()
     todo = [u for u in uids if ("p:" + u) not in cache][:cap]
     if not todo:
         return 0
@@ -269,7 +312,8 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
     # 1. 议题卡：纯读库，几乎不耗时
     # 2026-12-01：不再加 --alarms —— 每个被监测单元每天出一张卡（结论可为「未发现」），
     # 卡数从「报警的 5 个议题」变成「有判定行的全部单元」。--latest 只是防雪崩。
-    _run(["scripts.evidence", "--days", "1", "--latest", "%d" % ALL_CARDS_LIMIT])
+    _run(["scripts.evidence", "--days", "1", "--latest", "%d" % ALL_CARDS_LIMIT,
+                              "--prof", os.environ.get("CARDS_PROF_EACH", "4")])
     # 2. 热度卡：舆情报警的 30 分钟桶，带归因（也是读库）
     if heat:
         _run(["scripts.evidence_heat", "--hours", "2", "--write", "--limit", "3"])
@@ -277,7 +321,7 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
     if vet:
         _run(["scripts.vet_dups", "--hours", "24", "--write"], timeout=1200.0)
         # 3.5 证据号画像补料：每小时最多 6 个号，攒起来给 subject 卡的「批次号画像」用
-        harvest_profiles(6)
+        harvest_profiles(int(os.environ.get("CARDS_PROF_CAP", "12")))
         # 3.6 领域画像：每天最多 6 个号（翻最近 10 条博文分域），回答「这批号平时在哪个领域活动」
         if domains:
             harvest_domains(20)

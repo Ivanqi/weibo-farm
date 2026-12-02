@@ -31,6 +31,7 @@ if str(ROOT) not in sys.path:
 from src import envfile                                        # noqa: E402
 from src import generator as GEN                                # noqa: E402
 from src import material as M                                   # noqa: E402
+from src import material as MT                                  # noqa: E402  （candidates 用 MT.ad_like）
 from src import risktags                                         # noqa: E402
 from src import talk as T                                       # noqa: E402
 from src import topictags as TT                                 # noqa: E402

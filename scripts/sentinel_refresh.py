@@ -260,6 +260,23 @@ def refresh(db=None, dry: bool = False) -> dict:
     payload = {"updated_at": time.time(), "sources": src_at, "words": words}
     if not dry:
         OUT.parent.mkdir(parents=True, exist_ok=True)
+        # 2026-12-01：主数据改为写库（`monitor.watchwords`，kind=sentinel），
+        # 文件只留一份快照给人工看（用户：「哨点词表存到数据里好管理」）。
+        try:
+            from src import watchwords as WW
+            _rows = []
+            for _d, _ws in (payload.get("words") or {}).items():
+                for _w in (_ws or []):
+                    # `_hot_words_of()` 返回 (词, 次数) 对，别把 tuple 直接塞进库
+                    # （`'tuple' object has no attribute 'strip'` 就是这么来的）。
+                    if isinstance(_w, (list, tuple)):
+                        _w = _w[0] if _w else ""
+                    _rows.append({"word": _w, "domain": _d, "kind": "sentinel",
+                                  "source": "sentinel_refresh"})
+            _r = WW.seed(db, _rows, kind="sentinel") if db is not None else {"new": 0, "old": 0}
+            print("  入库 watchwords：新增 %d · 已有 %d" % (_r.get("new", 0), _r.get("old", 0)))
+        except Exception as e:                          # noqa: BLE001
+            print("  入库失败 %s: %s" % (type(e).__name__, e))
         OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
     return payload
 

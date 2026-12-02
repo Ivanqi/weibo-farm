@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 
 from src import claims as CL
+from src import times as T
 from src import generator as SK
 
 RE_AD = re.compile(r"券|优惠|包邮|领券|拍下|立减|补贴|好价|链接|淘宝|京东|拼多多|预售|到手价|满减")
@@ -122,7 +123,11 @@ def cluster(posts: list[dict], thr: float = THR, min_len: int = MIN_LEN,
         for p in members:
             k = kind_of(p.get("text") or "", p.get("name") or "")
             kinds[k] = kinds.get(k, 0) + 1
-        ts = [float(p.get("when") or 0) for p in members if p.get("when")]
+        # `when` 有两种形态：hot_posts 里是微博原始串（"Wed Aug 13 12:01:48 +0800 2025"），
+        # posts 里是 epoch。2026-12-01 这里 `float(p.get("when"))` 直接 ValueError，
+        # 而且卡片上「§1.5 时间跨度」与「§2 首发时序」取的是两个字段 → 时间对不上
+        # （用户问「一个 11-28 12:53、一个 12-01 12:04」）。统一走 times.pub_ts（R6/R27）。
+        ts = [t for t in (T.pub_ts(p) for p in members) if t]
         out.append({
             "rep": rep.get("text") or "",
             "n": len(members),
