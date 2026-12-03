@@ -23,6 +23,8 @@
 """
 from __future__ import annotations
 
+import os
+
 REPOST_API = "https://m.weibo.cn/api/statuses/repostTimeline"
 LAYERS = ((0, 600, "0~10 分钟"), (600, 3600, "10~60 分钟"),
           (3600, 6 * 3600, "1~6 小时"), (6 * 3600, 10 ** 9, "6 小时以上"))
@@ -125,23 +127,51 @@ def audience(items: list[dict]) -> dict:
     }
 
 
-def collect(client, posts: list[dict], pages: int = 1, top: int = 3) -> dict:
+
+# 按转发数决定翻几页（2026-12-02 用户：「按转发数自适应翻」）。
+# 依据：`repostTimeline` 一页 10 条，且给的是**最近**那批 —— 转发 3000 的帖
+# 只翻 1 页等于永远只看得到最新 10 条，「首发先来的是谁」这件事就丢了。
+# 上限 6 页（60 条/帖），总量另设 MAX_REQS 兜底，别把 card 车道抽干。
+PAGES_TIERS = ((50, 1), (500, 3), (5000, 5), (float("inf"), 6))
+MAX_REQS = int(os.environ.get("BUZZ_LAYER_MAX_REQS", "70"))
+
+
+def pages_for(reposts, base: int = 1) -> int:
+    """这条帖该翻几页。base 是显式 `--layer-pages`（>1 则以它为准的下限）。"""
+    n = int(reposts or 0)
+    for lim, pg in PAGES_TIERS:
+        if n < lim:
+            return max(int(base or 1), pg)
+    return max(int(base or 1), 6)
+
+def collect(client, posts: list[dict], pages: int = 1, top: int = 3,
+            adaptive: bool = True) -> dict:
     """对转发最多的 top 条帖各抓一页转发链，合起来算分层与画像。"""
     cand = sorted(posts, key=lambda p: -(int(p.get("reposts") or 0)))[:max(1, top)]
     items: list[dict] = []
     used = []
+    left = MAX_REQS
     for p in cand:
         mid = str(p.get("mid") or "")
-        if not mid:
+        if not mid or left <= 0:
             continue
-        got = reposts_of(client.s.get_json, mid, pages)
+        _pg = pages_for(p.get("reposts"), pages) if adaptive else pages
+        _pg = max(1, min(_pg, left))
+        left -= _pg
+        got = reposts_of(client.s.get_json, mid, _pg)
         used.append({"mid": mid, "name": p.get("name"), "reposts": p.get("reposts"),
-                     "picked": len(got), "origin": p.get("when")})
+                     "pages": _pg, "picked": len(got), "origin": p.get("when")})
         # 原帖发布时刻：probe 给的 when 是 "Sat Nov 21 14:35:45 +0800 2026" 这种
         # 日期串，必须走 parse_when；`_ts()` 只吃 epoch 或 ISO，对它是返回 0，
         # 于是分层窗口全部落空（2026-11-24 踩到：§2.5 整段不出现）。
-        w = p.get("when")
-        origin = (parse_when(w).timestamp() if parse_when(w) else 0.0)             if isinstance(w, str) else float(w or 0)
+        # 统一走 `times.pub_ts`：这里原来调 `parse_when`，而本模块**从没 import 过它** ——
+        # 只要样本里有一条 `when` 是字符串就直接 NameError（2026-12-02 写测试时才发现，
+        # 线上没炸是因为 probe 给的 when 恰好是 epoch）。R4：时间解析只留一处。
+        try:
+            from src.times import pub_ts as _pub
+            origin = float(_pub(p) or 0.0)
+        except Exception:                              # noqa: BLE001
+            origin = 0.0
         for x in got:
             x["origin"] = origin
         items.extend(got)

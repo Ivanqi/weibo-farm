@@ -456,12 +456,16 @@ def main() -> int:
             if _ap:
                 d["anchor_posts"] = _ap
                 print("  锚点周边样本 %d 条（库里同一议题 + 同一条原帖）" % len(_ap))
-            if _rec:
+            if not _rec:
+                print("  锚点对账：快速模式跳过（要跑加 --slow）")
+            elif not _rec.get("n_edges"):
+                # 0 边时印「与案卷 0 号重合 / 最挤一分钟 0 号」只会让人以为「没有协同」，
+                # 真相多半是接口没返回（老帖的转发时间线会关）。分开说。
+                print("  锚点对账：这条锚点帖没取到转发边（接口没给，通常老帖时间线已关闭），跳过对账")
+            else:
                 print("  锚点对账：链上 %d 边 / %d 号 · 与案卷 %d 号重合 %d · 最挤一分钟 %d 号" % (
                     _rec["n_edges"], _rec["n_uids"], _rec["case_n"], _rec["overlap"],
                     _rec.get("minute_peak") or 0))
-            else:
-                print("  锚点对账：快速模式跳过（要跑加 --slow）")
     except Exception as _e:                                       # noqa: BLE001
         print("  锚点对账失败：%s: %s" % (type(_e).__name__, _e))
     spread = {}
@@ -486,7 +490,8 @@ def main() -> int:
         try:
             from src.config import load as _load
             cli = HP._client(HP._cfg())
-            spread = AU.collect(cli, d["posts"], pages=getattr(args, "layer_pages", 1), top=args.layer_mids)
+            spread = AU.collect(cli, d["posts"], pages=getattr(args, "layer_pages", 1),
+                                top=args.layer_mids, adaptive=True)
             print("  转发链：%d 条帖 · %d 次转发" % (
                 len(spread.get("used") or []), (spread.get("audience") or {}).get("n", 0)))
         except Exception as e:                      # noqa: BLE001
@@ -620,7 +625,11 @@ def main() -> int:
     if c["shill"].get("hit"):
         scale = "%d 号 · %s 分钟同栈" % (len(c["group"]), c.get("span_min", "-"))
     else:
-        scale = "0 号"
+        # 2026-12-02 用户看到「未发现协同 · 规模 0 号」以为没采到样本。
+        # 「0 号」说的是齐发组为 0，不是样本为 0 —— 这里改成如实写样本量。
+        _ps = c.get("sample") or c.get("posts") or []
+        _nu = len({str(p.get("uid")) for p in _ps if p.get("uid")})
+        scale = ("%d 帖 / %d 号（无齐发组）" % (len(_ps), _nu)) if _ps else "无样本"
 
     # 唯一出口（R23）：对照段/默认开关都由 `pipeline` 决定，本脚本只声明「这次要不要」。
     # 2026-11-29 之前这里自己算 contrast，与定时链路各写一遍默认值 → 同一天两张卡不一样。

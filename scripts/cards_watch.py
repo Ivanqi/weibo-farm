@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -307,7 +308,15 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
                uids: bool = False, mature: bool = False,
                domains: bool = False, scav: bool = False,
                dcard: bool = False, heat: bool = False) -> None:
-    # 0. 先补 monitor 夜里登记的报警（纯读库 + 写文件）
+    # 0. 交互式出卡让路：`touch data/.cards_pause` 期间本进程整轮跳过。
+    #    为什么需要：card 车道只有 0.136 qps（≈7 秒/令牌），后台每轮要 40~80 个令牌，
+    #    人手动重出一张卡时会被它抽干桶 —— 实测一张 20 条帖的 buzz 卡等了 16 分钟
+    #    （其中大部分时间在排队）。让路比提权重安全：后台晚 10 分钟没人看得出来。
+    _pause = Path(str(ROOT)) / "data" / ".cards_pause"
+    if _pause.exists():
+        _log("检测到 data/.cards_pause —— 本轮让路（rm 掉该文件即可恢复）")
+        return
+    # 0.1 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
     # 1. 议题卡：纯读库，几乎不耗时
     # 2026-12-01：不再加 --alarms —— 每个被监测单元每天出一张卡（结论可为「未发现」），

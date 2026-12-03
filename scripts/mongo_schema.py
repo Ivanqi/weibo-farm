@@ -1334,5 +1334,27 @@ def main(argv=None) -> int:
     return 0
 
 
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.stale_dropped"] = "因发布时间超过窗口被排除的帖数（判定只用近窗内，不是看不到）"
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.windows_posts"] = "判定实际使用的近窗帖数"
+
+for _coll in (("spam", "*"), ("monitor", "verdicts")):
+    FIELD_DOC.setdefault(_coll, {}).update({
+        "detail.max_age_h": "判定窗口上限（小时）",
+        "detail.newest_age_h": "近窗内最新一条的发布龄（小时）",
+        "detail.stale_dropped": "因发布时间超窗被排除的帖数",
+        "detail.windows_posts": "判定实际用到的近窗帖数",
+    })
+
+FIELD_DOC[("monitor", "debunk_items")] = {
+    "_id": "条目主键（汇总帖文案哈希:序号）",
+    "text": "辟谣条目正文（从官方日汇总里拆出的一句话）",
+    "mid": "来源汇总帖 mid",
+    "name": "来源账号名（天津辟谣/全国网络辟谣…）",
+    "when_ts": "来源帖发布时间（epoch 秒）",
+    "day": "解析当时的话题日（YYYYMMDD）",
+    "at": "写入时间（ISO，东八区）",
+}
+COLL_DOC[("monitor", "debunk_items")] = "官方辟谣条目：由 scripts.debunk_scan 从 #联合辟谣# 日汇总拆出，用于和热搜说法配对"
+
 if __name__ == "__main__":
     raise SystemExit(main())

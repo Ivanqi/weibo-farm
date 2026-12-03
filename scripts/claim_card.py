@@ -533,6 +533,20 @@ def main() -> int:
     if not cand:
         print("没有满足条件的说法（试试 --min-uids 3）")
         return 0
+    # 2026-12-02：候选不再按体积排。原来的排序键是 `帖数 × 账号数`，
+    # 而最大的簇几乎总是「媒体发、别的媒体逐字转」的通稿 —— 传得最广、也最没得争，
+    # 于是每张 claim 卡都长成「319 帖 / 226 号 / 未过闸」这种平淡结论。
+    # 现在先算「对抗性」（锚点矛盾 / 正反两派 / 权威与个人同场 / 抽象比例），
+    # 分档排序，并把拆解打出来 —— 用户要的是「能定性的」，不是「最大的」。
+    for _c in cand:
+        _c["_cx"] = CL.contested(_c)
+    cand.sort(key=lambda c: CL.rank_key(c, c["_cx"]))
+    print("候选对抗性（前 5）：")
+    for _c in cand[:5]:
+        _m = _c["_cx"]
+        print("  %s… 帖 %d/号 %d · 对抗 %s（数字分歧 %d · 正反 %d · 权威混场 %d · 抽象 %.0f%%）"
+              % ((_c.get("rep") or "")[:14], _c["n_posts"], _c["n_uids"], _m["score"],
+                 _m["numvar"], _m["dual"], _m["authority"], _m["abstract"] * 100))
 
     from src.evidence.sources import matrix as MX      # 复用媒体名判定
     picked = []
@@ -577,6 +591,37 @@ def main() -> int:
     # 抬头直接印 verdict 原文，英文 key 在卡上像 bug（2026-11-26 修）
     LABEL = {"none": "未见异常结构", "lowfan": "低粉号为主扩散",
              "burst": "少数号重复顶帖"}
+    # 对抗性：同事件的「辟谣/否认」帖有多少条（2026-12-02 用户：卡太平淡、没有对抗性）。
+    # 只统计与本说法 4-gram 重叠 ≥0.25 且带否定词的帖 —— 按词条数会数到整桶的无关内容。
+    try:
+        from src import rebut as _RB
+        # 对抗性要扫「同词条的全部帖」，不是只扫这一簇 —— 辟谣帖本来就不在这簇里。
+        # （第一版只用簇内帖，结果永远 0 条：簇内全是支持方。）
+        _pool = list(a._all_posts or [])
+        try:
+            _words = [w for w in (top.get("words") or []) if w]
+            if _words:
+                _pool += list(db["hot_posts"].find(
+                    {"word": {"$in": _words}, "ts": {"$gte": time.time() - 2 * 86400}},
+                    {"text": 1, "uid": 1, "name": 1, "mid": 1, "when": 1, "likes": 1,
+                     "reposts": 1, "comments": 1, "word": 1}, limit=4000))
+        except Exception as _e2:                  # noqa: BLE001
+            print("  对抗性扩容失败：%s" % _e2)
+        # 辟谣条目（`monitor.debunk_items`，由 scripts.debunk_scan 从官方日汇总里拆出）
+        # 也算「反驳方」——它们是「某说法不实」的一句话，比整条汇总更可比。
+        try:
+            _its = list(db.client["monitor"]["debunk_items"].find(
+                {}, {"text": 1, "name": 1, "mid": 1, "when_ts": 1}).limit(3000))
+            _pool += [{"text": it.get("text"), "name": it.get("name"), "mid": it.get("mid"),
+                       "when_ts": it.get("when_ts")} for it in _its]
+            print("  对抗性：并入辟谣条目 %d 条" % len(_its))
+        except Exception as _e3:                  # noqa: BLE001
+            print("  辟谣条目读取失败：%s" % _e3)
+        data["rebut"] = _RB.reports(_pool)
+        print("  辟谣报道 %s 条（政务 %s / 媒体 %s）· 本词条样本 %s 帖"
+              % (data["rebut"]["n"], data["rebut"].get("n_gov"), data["rebut"].get("n_media"), data["rebut"].get("a")))
+    except Exception as _e:                       # noqa: BLE001
+        print("  对抗性段跳过：%s: %s" % (type(_e).__name__, _e))
     try:
         from src import claims as _CL
         data["trail"] = _CL.trail(db, top.get("rep") or "", days=7)

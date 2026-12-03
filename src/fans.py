@@ -114,3 +114,27 @@ def coverage(rows: list[dict]) -> tuple[int, int]:
     from src.nums import to_int
     k = sum(1 for r in rows if to_int(r.get("followers"), fallback=0) > 0)
     return k, len(rows) - k
+
+
+def account_stats(rows: list[dict]) -> dict:
+    """按**账号**算覆盖，而不是按行算。
+
+    2026-12-02 的教训：19.9% 是「行缺失率」，而同一个号会被抓很多次、每次都可能缺，
+    于是行数被高频账号主导——一个从没抓到过粉丝的号在 300 行里能贡献 300 次缺失。
+    判据依赖的是「这个号的粉丝是多少」，所以真正的分母是**不同 uid**。
+
+    返回 {n_uids, known, unknown, rate, unknown_sample}，unknown 里排除空 uid。
+    """
+    from src.nums import to_int
+    seen: dict[str, bool] = {}
+    for r in rows:
+        uid = str(r.get("uid") or "")
+        if not uid.isdigit():
+            continue
+        ok = to_int(r.get("followers"), fallback=0) > 0 or bool(known(uid))
+        seen[uid] = seen.get(uid, False) or ok
+    n = len(seen)
+    unknown = [u for u, ok in seen.items() if not ok]
+    return {"n_uids": n, "known": n - len(unknown), "unknown": len(unknown),
+            "rate": (len(unknown) / n) if n else 0.0,
+            "unknown_sample": unknown[:10]}

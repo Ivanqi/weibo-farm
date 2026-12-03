@@ -114,6 +114,10 @@ case "$cmd" in
     # 给已出好的卡补画像（领域/性别/属地/注册日），补完可 --rebuild 重建同一张卡
     exec "$PY" -u -m scripts.card_fill "$@"
     ;;
+  article|成文)
+    # 证据卡 -> 「现象+方法+口径」三段式文章草稿（打码、不写昵称/链接）
+    exec "$PY" -u -m scripts.article_from_card "$@"
+    ;;
   pick|二创)
     # 二创素材排序：按「能吐槽的程度」排，不是按好笑程度排（那是 abstract 的口径）
     exec "$PY" -u -m scripts.pick_material "$@"

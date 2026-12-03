@@ -76,6 +76,18 @@ def _client(cfg: dict) -> WeiboClient:
     raise SystemExit("没有可用登录态")
 
 
+def _fans(v):
+    """粉丝数：取不到就返回 None。
+
+    为什么不能用 _int：它把缺失变成 0，而 0 在下游会被算成「真的是 0 粉」，
+    于是「没采到」被当成「发现一批零粉小号」——同一条 uid 抓 20 次就错 20 次。
+    """
+    if v is None or str(v).strip() == "":
+        return None
+    n = _int(v)
+    return n if n > 0 else None
+
+
 def _int(v) -> int:
     try:
         return int(float(str(v).replace(",", "")))
@@ -107,7 +119,7 @@ def _one_word(c: WeiboClient, word: str, pages: int) -> dict:
             posts.append({
                 "mid": mid, "uid": str(u.get("id") or ""),
                 "name": u.get("screen_name") or "",
-                "followers": _int(u.get("followers_count")),
+                "followers": _fans(u.get("followers_count")),
                 "likes": _int(m.get("attitudes_count")),
                 "reposts": _int(m.get("reposts_count")),
                 "comments": _int(m.get("comments_count")),
@@ -296,6 +308,7 @@ def main() -> int:
                      if p["when"] else "", "text": p["text"],
                      "src": "realtime_stream"}
                     for p in r["posts"]])
+                _docs = FS.fill(_docs)
                 if _docs:
                     db.client["monitor"]["hot_posts"].insert_many(_docs)
                     # 粉丝数当**账号属性**存一份主数据：hot_posts 里 54% 的 0 是抓取缺失，

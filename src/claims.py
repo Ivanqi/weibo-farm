@@ -68,6 +68,15 @@ def _cid(rep: str) -> str:
     return hashlib.sha1((rep or "")[:120].encode("utf-8")).hexdigest()[:12]
 
 
+def rank_key(c: dict, meta: dict) -> tuple:
+    """候选排序键：先按对抗性，再按簇大小。
+
+    为什么不用体积当主键：最大的簇几乎总是「媒体发、媒体转」的通稿，
+    它天然最多人传，也天然没得争（2026-12-02 用户：「claim 卡太过于平淡」）。
+    """
+    return (-meta.get("score", 0.0), -(c.get("n_posts") or 0), -(c.get("n_uids") or 0))
+
+
 def cluster(posts: list[dict], key_text: str = "text",
             key_time: str = "ts") -> list[dict]:
     """把帖并成说法簇，按「帖数 × 账号数」降序。"""
@@ -195,3 +204,65 @@ def trail(db, rep: str, days: int = 7, thr: float = 0.72, limit: int = 6000):
             "t0": v["t0"]} for v in out.values()]
     res.sort(key=lambda r: (r["day"], -r["n"]))
     return res
+
+# ── 对抗性（能定性的说法 vs 只会念新闻的说法）────────────────────────────
+# 2026-12-02 用户：「claim 卡太过于平淡了，没有对抗性」。实测原因：候选按
+# 「帖数 × 账号数」排序，而最大的簇几乎总是**新闻通稿**（媒体发、其他媒体逐字转），
+# 它天然最多人「传」，但也天然没有可争的东西。所以要按「能不能被争」排序。
+RE_NEG = re.compile(r"辟谣|并非|不是|假的|否认|失实|反转|打脸|洗白|辟谣贴")
+
+DUAL = (("辟谣", "造谣"), ("真的", "假的"), ("支持", "反对"), ("洗白", "带节奏"),
+        ("官方", "网传"), ("证实", "否认"))
+RE_NUM = re.compile(r"\d+(?:\.\d+)?\s*(?:万|亿|元|岁|年|天|小时|分钟|%|％)?")
+
+
+def contested(c: dict) -> dict:
+    """这条说法「有没有可争的东西」。四个可核的维度，各自记账。
+
+    第一版把「同一簇里数字重复出现」当成「锚点矛盾」，结果新闻通稿排第一 ——
+    319 帖里满屏「12月1日」「1000亿」这种**一致性**数字，被算成矛盾 13 处。
+    现在只看**跨变体**的数字分歧：同一说法被改写成几个版本，数字在版本之间变了才算。
+
+    - `numvar`  跨变体的数字分歧（20万 → 26万 这种改写），最硬
+    - `dual`    正反两派词同现（辟谣/造谣、证实/否认…）
+    - `authority` 媒体号与个人号同场（0.2~0.7），有人像通稿、有人像反驳
+    - `abstract` 抽象/整活比例（用户提议；实测提高可读性，但对「对抗性」贡献有限，
+                 所以权重 1 而不是 2）
+    """
+    from collections import Counter
+    from src.claims import norm as _norm
+    posts = c.get("posts") or []
+    texts = [str(p.get("text") or "") for p in posts]
+    blob = " ".join(texts)
+    dual = sum(1 for a, b in DUAL if a in blob and b in blob)
+    # 数字分歧：按规范化文本分组（同组=同一变体），比较各组数字集合的差集
+    groups: dict[str, set[str]] = {}
+    for t in texts[:120]:
+        groups.setdefault(_norm(t)[:200], set()).update(
+            m.group(0) for m in RE_NUM.finditer(t) if len(m.group(0)) >= 3)
+    variants = [g for g in groups.values() if g]
+    if len(variants) >= 2:
+        common = set.intersection(*variants)
+        union = set().union(*variants)
+        numvar = len(union - common)
+    else:
+        numvar = 0
+    names = [str(p.get("name") or "") for p in posts]
+    media = sum(1 for n in names if any(k in n for k in
+                                        ("新闻", "日报", "晚报", "融媒", "发布", "Video", "视频", "TV")))
+    med_share = media / max(1, len(names))
+    authority = 1 if (0.2 <= med_share <= 0.7) else 0
+    neg = sum(1 for t in texts[:80] if RE_NEG.search(t)) / max(1, len(texts[:80]))
+    ab = 0.0
+    try:
+        from src import abstract as AB
+        hit = sum(1 for t in texts[:60] if AB.score(t).score >= AB.HIT_THR)
+        ab = hit / max(1, len(texts[:60]))
+    except Exception:                                     # noqa: BLE001
+        ab = 0.0
+    score = (1.5 * min(3, numvar) + 1.5 * dual + 1.0 * authority
+             + 1.0 * min(1.0, ab * 2) + 0.5 * min(1.0, neg * 2))
+    return {"score": round(score, 2), "numvar": numvar, "dual": dual,
+            "authority": authority, "abstract": round(ab, 2), "neg": round(neg, 2),
+            "media_share": round(med_share, 2), "variants": len(groups),
+            "n": c.get("n_posts"), "n_uids": c.get("n_uids")}

@@ -144,7 +144,20 @@ def main() -> int:
                                      {"$set": {"followers": fans, "followers_src": "vet"}})
             n_posts += r.modified_count
             n_set += 1
+            # 同时写进**粉丝主数据**（uid→fans）：只修 posts 的话，hot_posts 里
+            # 那 5 万多行缺失照样是 0，下一次出卡还是「未知」。
+            try:
+                from src import fans as FS
+                FS.remember(uid, fans)
+            except Exception as e:                            # noqa: BLE001
+                print("     （写粉丝主数据失败：%s）" % str(e)[:60])
             _upsert_user(db, v)
+
+    try:
+        from src import fans as FS2
+        FS2.save()
+    except Exception:                                         # noqa: BLE001
+        pass
 
     V.save_cache(cache, CACHE)
     total1, miss1 = coverage(db, args.days)

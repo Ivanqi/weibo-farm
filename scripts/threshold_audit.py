@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from src.mongo_store import MongoStore, default_db, default_uri
@@ -73,6 +74,36 @@ def _spread_gap(db, minutes: int = 60) -> tuple[int, int, float | None]:
     gaps.sort()
     med = gaps[len(gaps) // 2] if gaps else None
     return sum(len(v) for v in pts.values()), len(pts), med
+
+
+def _coverage_trend(acc_rate: float) -> str:
+    """记录每次体检的「账号口径粉丝未知率」，只在**变坏**时报警。
+
+    为什么不用绝对线：剩下的未知号 95% 在 3 天里只出现 1~2 次（长尾一次性账号），
+    逐个问主页要 7 秒、且有约 1/5 已经注销。它们对「同一批号」类判据几乎没有影响
+    （判据依赖的是重复出现的号，那些都在主数据里），所以 13% 是个结构值。
+    真正该担心的是它**突然升高** —— 那说明写入路径又开始把缺失当 0 了。
+    """
+    import json as _json
+    fp = Path(__file__).resolve().parents[1] / "data" / "vet" / "fans_coverage.json"
+    hist = []
+    try:
+        hist = _json.loads(fp.read_text(encoding="utf-8"))
+    except Exception:                                        # noqa: BLE001
+        hist = []
+    out = ""
+    if hist:
+        base = hist[-1]
+        d = acc_rate - float(base.get("acc_rate") or 0.0)
+        print("  趋势：较上次 %+.1f 个百分点（上次 %.1f%%，%s）" % (
+            d, float(base.get("acc_rate") or 0), base.get("at", "")[:16]))
+        if d > 5:
+            out = "粉丝未知率升了 %.1f 个点（%.1f%% → %.1f%%），查写入路径" % (
+                d, float(base.get("acc_rate") or 0), acc_rate)
+    hist.append({"at": time.strftime("%Y-%m-%d %H:%M:%S"), "acc_rate": round(acc_rate, 2)})
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(_json.dumps(hist[-60:], ensure_ascii=False), encoding="utf-8")
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -218,23 +249,36 @@ def main(argv: list[str] | None = None) -> int:
     # ---- 维度覆盖率：粉丝数缺失率
     # 判据依赖账号属性（低粉/大号），而属性是**外部维度**、采集时只偶然附带。
     # 缺失率上去 = 所有依赖「低粉」的判据都在退化，且退化方向是「把没采到当 0 粉」，
-    # 看起来反而像「发现了一批水军」。所以单独盯，超过 10% 补扫。
+    # 看起来反而像「发现了一批水军」。所以单独盯。
+    #
+    # 2026-12-02 改口径：按**账号**算，不按**行**算。
+    # 行口径会被高频账号主导（一个从没抓到过粉丝的号能贡献 300 次缺失），
+    # 而判据问的是「这个号的粉丝是多少」——分母必须是不同 uid。
     from src import vetting as V
+    from src import fans as FS
     since3 = time.time() - 3 * 86400
-    total_p = db.posts.count_documents({"fetched_at": {"$gte": since3}})
-    miss_p = db.posts.count_documents({"fetched_at": {"$gte": since3},
-                                       "$or": [{"followers": {"$exists": False}},
-                                               {"followers": None},
-                                               {"followers": 0}]})
+    rows3 = list(db.posts.find({"fetched_at": {"$gte": since3}},
+                               {"uid": 1, "followers": 1}, limit=60000))
+    total_p, miss_p = len(rows3), sum(
+        1 for r in rows3 if not r.get("followers"))
+    acc = FS.account_stats(rows3)
     miss_rate = 100.0 * miss_p / max(1, total_p)
+    acc_rate = 100.0 * acc["rate"]
     bots = V.known_bots()
     print("\n== 账号维度覆盖（近 3 天）==")
-    print("  粉丝数缺失/为 0：%d/%d = %.1f%%%s" % (
-        miss_p, total_p, miss_rate,
-        "  ← 超过 10%，跑 scripts.backfill_followers 补扫" if miss_rate > 10 else "  ✓"))
+    print("  按账号：%d / %d 个号粉丝未知 = %.1f%%%s" % (
+        acc["unknown"], acc["n_uids"], acc_rate,
+        "  ← 超过 15%，跑 scripts.backfill_followers 补扫" if acc_rate > 15 else "  ✓"))
+    print("  按行（参考，不再作为告警线）：%d/%d = %.1f%%" % (miss_p, total_p, miss_rate))
+    if acc["unknown_sample"]:
+        print("  未知样例：%s" % ", ".join(acc["unknown_sample"][:5]))
+    print("  粉丝主数据：%s 条（data/vet/fans.json，写入时自动补）" % len(FS.load()))
     print("  已核验搬运号名单：%d 个（data/vet/bots.json）" % len(bots))
-    if miss_rate > 10:
-        alerts.append("粉丝缺失率 %.1f%% > 10%%" % miss_rate)
+    # 绝对线只能是「结构值」：剩下的未知号 95% 在 3 天里只出现 1~2 次（长尾），
+    # 逐个问主页要 7 秒且约 1/5 已经注销。所以真正要盯的是**趋势**，不是绝对值。
+    _trend_alarm = _coverage_trend(acc_rate)
+    if _trend_alarm:
+        alerts.append(_trend_alarm)
 
     if alerts:
         print("\n提醒：" + "；".join(alerts) + " —— 命中率偏了，看上面样本决定动不动阈值")

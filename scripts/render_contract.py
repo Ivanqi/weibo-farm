@@ -292,6 +292,7 @@ EXTRA.setdefault("buzz", {}).update({
     "spread": "扩散分层与转发者画像（锚点链优先）", "word": "词条名（与 kw 同值，旧代码兼容）",
     "cluster": "簇级定位：过闸且最大的那一簇（scripts/evidence_words.py::_locate），可缺",
 })
+EXTRA.setdefault("claim", {})["rebut"] = "同事件辟谣帖计数（n/a/ratio/samples）"
 EXTRA.setdefault("claim", {}).update({
     "anchor": "锚点（anchor.find 返回）", "reach": "触达三层（§6）", "sample": "抽样与不确定性",
     "contrast": "§0.25 两拨人并排", "trail": "说法轨迹", "peer": "同日分母",
@@ -383,6 +384,9 @@ EXTRA.setdefault("buzz", {})["verdict_raw"] = "结论原文（词表口径的原
 EXTRA.setdefault("buzz", {})["dup_share"] = "同文重复率（4-gram 精确去重，与基线同口径）"
 EXTRA.setdefault("buzz", {})["crew"] = ("转发者之间像不像一伙：注册日同批 / 话术同骨架 / verdict 四档（src/evidence/crew.py）")
 EXTRA.setdefault("buzz", {})["sample"] = "本卡全样本（用于按发帖人类型分组与账号清单）"
+
+EXTRA.setdefault("subject", {})["posts"] = "本卡证据帖（渲染画像/样本清单用）"
+EXTRA.setdefault("subject", {})["uid"] = "卡片编号（可见行与 sidecar 用）"
 EXTRA.setdefault("buzz", {})["cross"] = ("spam 线近 7 天对同一词条的报警（n/checked/day/hit_by/coverage/seg/cross_n/signals），用来交叉核对「未发现协同」是不是分母不够")
 
 def check() -> tuple[dict[str, list[str]], list[str]]:
