@@ -433,9 +433,10 @@ def alarm_from_detail(d: dict) -> bool:
         return True
     if len(sg) >= 2:
         return True
-    fm = d.get("formations") or []
-    if "formation" in sg and any((f.get("score") or 0) >= 0.55 for f in fm):
-        return True
+    # 2026-12-03（R28）：阵型不再单信号报警 —— 它在 227 条议题判定与近 24h 315 个词条里
+    # 命中 0 次，属于「睡着的老判据」。留着它单信号报警，会让 spam 卡写「疑似水军阵型」
+    # 而 buzz 卡同一份数据写「无硬信号」，两张卡自相矛盾（11-27 已修过同类）。
+    # 阵型仍计入 signals（≥2 信号时照常报警），只是不再独占。
     co = d.get("coordination") or {}
     if "cross" in sg and cross_signal(co)[1] >= 0.15:
         return True
@@ -782,6 +783,10 @@ def judge(posts: list[dict]) -> Verdict:
     # 加普通人转发，符合狗哨/热点，不是水军」—— 复核后确认他说得对）。
     # 这与「给别人看的证据」这条路线一致：宁可漏，不可冤。
     hard = bool(bt.get("hit") or bs.get("hit") or best >= 0.40)
+    if v == "疑似水军阵型" and not (bt.get("hit") or bs.get("hit")):
+        # 只有「阵型分高」没有硬证据（连号段/同稿/已核验搬运号）时，不写「阵型」——
+        # 用户 11-27 当面驳过：「结论写疑似水军阵型，点开只有一个号」。
+        v = "有阵型（看不出谁在调度）"
     if bt.get("hit") and v in ("无阵型", "痕迹很弱"):
         # 命中方式是「连号段」（同批注册的号）或主页核验过的搬运号 → 自动化搬运矩阵；
         # 只是「两个号发了同一段话」→ 批次投放（可能是转载/通稿）。

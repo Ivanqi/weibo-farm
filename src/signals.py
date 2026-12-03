@@ -28,9 +28,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import generator as SK
+from . import times as T
+
 # `dup_text` 采信所需的最低「低粉号占比」。0.60 的依据：议题线报警样本里，
 # 真批次投放的低粉占比实测 0.8~1.0（彩礼 0.7、留学生 0.83），而新闻通稿簇
 # 的低粉占比 0.0~0.3（官媒首发、媒体跟进，全是大号）。
+REPEAT_MIN = 0.50          # 同号复读作为独立硬信号的门槛
+REPEAT_MIN_ACCOUNTS = 3    # 且至少三个号在复读（单号反复发是刷屏，不是协同）
 LOW_SHARE_FOR_DUP = 0.60
 # 「低粉」的门槛，与 `mongo_store.fan_bucket()` 的 <100 档一致（R4：口径只写一次；
 # 这里不能 import 它，因为 store 层依赖 mongo，signals 要能在纯内存里跑）。
@@ -87,7 +92,13 @@ def signals(rows: list[dict], skip_kinds: tuple[str, ...] = ()) -> dict[str, Any
     try:
         rps = SP.repeaters(rows)
         out["repeater"] = max([r.score for r in rps] + [0.0])
+        # 注意命名：`repeater_n` 是**那个复读号自己发了多少帖**（n_posts），
+        # 不是「有几个号在复读」。2026-12-03 我把它当成号数用了半天，
+        # 于是「≥2 个号」的条件实际是「同一个号发 ≥2 帖」—— 放过了 12 张
+        # 单账号刷屏的卡（营销号连发同一份好价合集、媒体连发同一篇通稿）。
+        # 号数在这里：`repeater_uids`。
         out["repeater_n"] = max([r.n_posts for r in rps] + [0])
+        out["repeater_uids"] = len([r for r in rps if r.overlap >= 0.70 and r.n_posts >= 3])
     except Exception as e:                                       # noqa: BLE001
         out["repeater"] = None
         out["repeater_err"] = repr(e)
@@ -166,7 +177,14 @@ def signals(rows: list[dict], skip_kinds: tuple[str, ...] = ()) -> dict[str, Any
 
 
 def gate(sig: dict[str, Any]) -> tuple[bool, str]:
-    """总闸：与 `det_spam.Verdict.alarm` 同一套判据（不另立标准）。
+    """总闸。
+
+    字段语义（R29，2026-12-03 混过一次）：
+      repeater      —— 最高相似度（同一号内部比），量「有没有复制粘贴」
+      repeater_n    —— **那个号发了多少帖**（刷屏强度，不是号数）
+      repeater_uids —— 多少个不同号在发同一段（overlap ≥0.70 且 ≥3 帖）= 协同
+    硬信号只认 repeater_uids ≥ REPEAT_MIN_ACCOUNTS。
+    与 `det_spam.Verdict.alarm` 同一套判据（不另立标准）。
 
     只有一条差别：这里**没有**样本门槛（调用方可能只有几十条）。样本 <8 条时
     直接返回「样本不足，不下判断」，而不是给个 False 让读者以为「没问题」。
@@ -189,19 +207,27 @@ def gate(sig: dict[str, Any]) -> tuple[bool, str]:
                 % ("—" if low is None else "%.2f" % low, LOW_SHARE_FOR_DUP))
         else:
             hits.append("批次证据（%s）" % (sig.get("batch_by") or "同稿/连号"))
-    if (sig.get("formation") or 0) >= 0.55:
-        hits.append("阵型 %.2f（%d 号）" % (sig.get("formation"), sig.get("formation_n") or 0))
-    if sig.get("coord"):
-        hits.append("协同簇 %d 个" % (sig.get("coord") or 0))
-    if (sig.get("cross") or 0) >= 3 and (sig.get("cross_share") or 0) >= 0.10:
-        hits.append("跨帖号 %d 个" % (sig.get("cross") or 0))
-    if (sig.get("repeater") or 0) >= 0.55:
-        hits.append("同号复读 %.2f" % (sig.get("repeater"),))
+    # 2026-12-03：阵型 / 协同簇 / 跨帖号在近 24h 的 315 个词条上一次都没命中
+    # （见 docs 记录：8.3% 过闸里 25 次全是 batch）。它们保留成**参考项**参与渲染，
+    # 但不再单独构成报警 —— 让卡上「六信号」看起来在测六件事、实际四件从不发生，
+    # 比少一条判据更糟。
+    for _k, _label in (("formation", "阵型"), ("coord", "协同簇"), ("cross", "跨帖号")):
+        _v = sig.get(_k)
+        if _v and (_v >= 0.55 if _k == "formation" else True):
+            sig.setdefault("ref_only", []).append("%s %s" % (_label, _v))
+    # 同号复读提为独立硬信号：要求「有 ≥2 个号在复读」且最高相似度 ≥0.50。
+    # 依据：315 词条里 20 个 repeater ≥0.5，改动前只有 7 个过闸。
+    if (sig.get("repeater") or 0) >= REPEAT_MIN and (sig.get("repeater_uids") or 0) >= REPEAT_MIN_ACCOUNTS:
+        hits.append("同号复读 %.2f（%d 个号各发 ≥3 帖）"
+                    % (sig.get("repeater"), sig.get("repeater_uids") or 0))
 
     if hits:
         return True, "；".join(hits[:3])
-    msg = "六信号全未命中（同号复读 %.2f / 阵型 %.2f / 协同 0 / 跨帖 %d）" % (
-        sig.get("repeater") or 0.0, sig.get("formation") or 0.0, sig.get("cross") or 0)
+    msg = "无硬信号（同号复读 %.2f / 已核验搬运号 %d / 批次 无）" % (
+        sig.get("repeater") or 0.0, sig.get("bots_n") or 0)
+    ref = sig.get("ref_only") or []
+    if ref:
+        msg += "；参考项未采信：" + "、".join(str(x) for x in ref[:3])
     sup = sig.get("suppressed") or []
     if sup:
         msg += "；" + "；".join(sup[:1])
@@ -214,3 +240,87 @@ def line(sig: dict[str, Any]) -> str:
     tag = "**过闸（疑似水军）**" if ok else "未过闸"
     return "水军总闸：%s —— %s（样本 %d 帖 / %d 号）" % (
         tag, why, sig.get("n_posts") or 0, sig.get("n_uids") or 0)
+
+def ablation(rows: list[dict]) -> dict:
+    """消融：把可疑的那部分内容剔掉，热度还站不站得住。
+
+    为什么要有这一段（2026-12-03）：`n_posts` 是「有多少条帖」，不是「有多少人在说话」。
+    一个号连发 8 条同一段、两个号复制同一段，就能把 281 帖的数字撑起来，
+    而读者从数字里看不出这件事。这里按三种方式逐层剔除，只报**剩多少独立作者**。
+
+    三层（每层在上一层基础上再剔）：
+      1. 同号复读  —— 同一 uid 发同一段（骨架相同）只留第一条
+      2. 跨号同稿  —— 不同 uid 但骨架相同（复制粘贴）只留最早一条
+      3. 低粉号    —— 粉丝 <500（只算**已知粉丝**的号，缺失的不当低粉，R7）
+
+    返回 `{n, n_uids, dedup_n, dedup_uids, uniq_n, uniq_uids, low_n, low_uids,
+           dup_share, drop_share, low_share}`，算不出来的给 None 而不是 0。
+    """
+    def _fans(r):
+        v = r.get("followers")
+        try:
+            return int(v) if v is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
+    def _uid(r):
+        return str(r.get("uid") or "")
+
+    n, n_uids = len(rows), len({_uid(r) for r in rows})
+    if not rows:
+        return {"n": 0, "n_uids": 0}
+
+    # 1. 同号复读：同一 uid 的同一段只留一条
+    seen: set[tuple[str, str]] = set()
+    step1 = []
+    for r in rows:
+        key = (_uid(r), SK.skeleton(r.get("text") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        step1.append(r)
+
+    # 2. 跨号同稿：同一骨架只留最早的一条
+    order = sorted(step1, key=lambda r: T.pub_ts(r) or 0)
+    seen_sk: set[str] = set()
+    step2 = []
+    for r in order:
+        sk = SK.skeleton(r.get("text") or "")
+        if sk and sk in seen_sk:
+            continue
+        seen_sk.add(sk)
+        step2.append(r)
+
+    # 3. 低粉号：只从**已知粉丝**的号里剔（未知不当 0）
+    known = [r for r in step2 if _fans(r) > 0]
+    step3 = [r for r in known if _fans(r) >= 500]
+
+    d_uids = len({_uid(r) for r in step1})
+    u_uids = len({_uid(r) for r in step2})
+    l_uids = len({_uid(r) for r in step3})
+    return {
+        "n": n, "n_uids": n_uids,
+        "dedup_n": len(step1), "dedup_uids": d_uids,
+        "uniq_n": len(step2), "uniq_uids": u_uids,
+        "low_n": len(step3), "low_uids": l_uids,
+        "dup_share": None if not n else round(1 - len(step2) / n, 3),
+        "drop_share": None if not n else round(1 - len(step3) / n, 3),
+        "low_share": None if not step2 else round(1 - l_uids / max(1, u_uids), 3),
+    }
+
+
+def ablation_line(a: dict) -> str:
+    """卡片上用的一行（没有数据时给空串，调用方自行决定要不要印）。"""
+    if not a or not a.get("n"):
+        return ""
+    n, u = a["n"], a["n_uids"]
+    rest = a.get("uniq_uids")
+    if rest is None:
+        return ""
+    s = "消融：%d 帖 / %d 个号 → 剔掉同号复读与跨号同稿后 **%d 个独立作者**（%d 帖）" % (
+        n, u, rest, a.get("uniq_n") or 0)
+    if a.get("dup_share") is not None:
+        s += "；重复内容占 %.0f%%" % (100 * a["dup_share"])
+    if a.get("low_uids") is not None:
+        s += "；再剔 <500 粉后剩 **%d 个号**" % a["low_uids"]
+    return s

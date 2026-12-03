@@ -49,6 +49,24 @@ def subdir_of(kind: str) -> str:
     return SUBDIR.get(kind, "other")
 
 
+
+def _find_case(name: str):
+    """案卷模型：同一个对象（文件名相同）跨天也只有一份卡。
+
+    2026-12-03 用户定：卡的身份是「这件事」，不是「这件事在今天的状态」。
+    所以后续更新写回同一份文件（`rev` 递增、顶部加「本次新增」），
+    不再在每天目录里各留一张近似的卡（实测 11-24~12-03 积了 13 组重复卡）。
+    """
+    try:
+        from pathlib import Path as _P
+        best = None
+        for f in _P(__file__).resolve().parents[2].joinpath("article", "evidence").rglob(name):
+            if best is None or f.stat().st_mtime > best.stat().st_mtime:
+                best = f
+        return best
+    except Exception:
+        return None
+
 def day_dir(day: str, kind: str = "") -> Path:
     """`article/evidence/<day>` 或 `.../<day>/<子目录>`。"""
     base = EVID / day
@@ -253,6 +271,8 @@ class Card:
            窗口/时刻行（`_claim`），跨天命中同一 key 就**不再新建文件**，
            只在当天 index 里登记一行「复现」，指向首见那张卡。
         """
+        if getattr(self, "no_write", False):
+            return self.path or Path("")     # 卡型已停用（pipeline.ALLOWED_KINDS）
         day = self.at.strftime("%Y%m%d")
         out = day_dir(day, self.kind)
         out.mkdir(parents=True, exist_ok=True)
@@ -319,14 +339,31 @@ class Card:
             self.index()
             return self.path
 
-        # 跨天去重：找同一对象在**别的日期目录**里的卡，结论与证据正文一致就不再新建
-        earlier = _find_earlier(name, day, self._claim(), self.evidence_key)
-        if earlier is not None:
-            self.path = earlier
-            self.unchanged = True
-            self.repeat_of = earlier.parent.name
+        # 案卷模型（2026-12-03）：同一对象跨天只有一份卡，后续更新写回那一份。
+        case = _find_case(name)
+        if case is not None:
+            self.path = case
+            old = case.read_text(encoding="utf-8", errors="replace")
+            body = self.render()
+            if old.strip() == body.strip():
+                self.unchanged = True
+                self.index()
+                return self.path
+            m_r = _REVMARK.search(old)
+            rev = (int(m_r.group(1)) + 1) if m_r else 2
+            self.rev = rev
+            try:
+                note = diff_note(old, body, self.at.strftime("%m-%d %H:%M"), rev)
+                if note:
+                    _i = body.find("\n")
+                    body = (body[:_i + 1] + "\n" + note + body[_i + 1:]
+                            if _i > 0 else note + "\n" + body)
+            except Exception as e:
+                safe.skip(__file__, e)
+            case.write_text(body, encoding="utf-8")
             _note_repeat(out, self)
             rebuild_index(day)
+            rebuild_index(case.parent.parent.name)
             return self.path
 
         self.rev = rev

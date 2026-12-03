@@ -221,7 +221,7 @@ def debunk_of(cluster: dict, rows: list[dict], min_overlap: float = 0.25,
     own = {str(p.get("mid")) for p in (cluster.get("posts") or []) if p.get("mid")}
     hits = []
     for r in rows:
-        t = str(r.get("text") or "")
+        t = (str(r.get("text") or "") + " " + str(r.get("ocr_text") or "")).strip()
         if not t or not RE_NEG.search(t):
             continue
         if own and str(r.get("mid")) in own:
@@ -260,7 +260,7 @@ def reports(rows: list[dict], limit: int = 5) -> dict:
 
     hits = []
     for r in rows or []:
-        t = str(r.get("text") or "")
+        t = (str(r.get("text") or "") + " " + str(r.get("ocr_text") or "")).strip()
         if not any(w in t for w in DENY_WORDS):
             continue
         k = AK.kind_of(str(r.get("name") or ""))

@@ -46,6 +46,8 @@ body = PL.render("buzz", data)                                      # 只要正�
 """
 from __future__ import annotations
 
+import os
+
 import importlib
 from typing import Any
 
@@ -178,6 +180,11 @@ def validate(kind: str, data: dict) -> None:
 
 
 # 正文在脚本里拼装、没有独立渲染模块的老卡型（不参与 render 分发，只参与 raw 出口校验）
+# 2026-12-03 用户定：对外只出三种卡（buzz 热搜 / spam 议题 / claim 说法）。
+# 其余卡型（heat/event/actor/uids/dup/reg/tagstuff/…）代码保留，但默认不再落盘，
+# 用 CARD_KINDS 环境变量可临时放开（调试用）。
+ALLOWED_KINDS = {k.strip() for k in os.environ.get("CARD_KINDS", "buzz,spam,claim").split(",") if k.strip()}
+
 LEGACY_KINDS = {"dup", "reg", "tagstuff", "uids", "gen", "matrix", "boost",
                 # 2026-11-30：事件线（词条级判定，正负结论都出卡）。正文由
                 # scripts/event_cards.py 拼（六信号表来自 src/signals.py），
@@ -289,6 +296,9 @@ def raw(
         raise KeyError("未登记的卡型 %r（加进 KINDS 或 LEGACY_KINDS）" % kind)
     body, uid = _stamp_uid(kind, subject, body)
     card = Card(kind, subject, verdict or "", scale or "", body)
+    if kind not in ALLOWED_KINDS:
+        card.no_write = True          # 只出 buzz/spam/claim，其余卡型不落盘
+        print("  卡型 %s 已停用（只出 buzz/spam/claim）—— 本次不写文件" % kind)
     card.uid = uid  # type: ignore[attr-defined]
     if mids is not None:
         card.mids = [str(m) for m in mids if m]  # type: ignore[attr-defined]

@@ -54,7 +54,15 @@ def _run(mod: str, args: list[str], timeout: float) -> int:
         print("  [%s] 超时 %.0fs，跳过" % (mod, timeout))
         return 1
     out = ((r.stdout or "") + (r.stderr or "")).strip()
-    for line in out.splitlines()[-4:]:
+    # 2026-12-03：原来只打印最后 4 行，导致「出榜续跟」「额度重分配」这类**中间行**
+    # 永远进不了日志 —— 我在 daemons/hot.log 里找它找了半小时，明明跑了却查不到
+    # （不是缓冲问题：cmd 本来就带 -u，是这里把行丢了）。
+    # 规则：含关键标记的行一律保留，再补最后 4 行。
+    _KEY = ("出榜续跟", "热榜取词", "额度重分配", "去重", "失败", "Traceback", "Error", "跳过")
+    lines = out.splitlines()
+    keep = [ln for ln in lines if any(k in ln for k in _KEY)]
+    tail = [ln for ln in lines[-4:] if ln not in keep]
+    for line in keep + tail:
         print("  " + line)
     return r.returncode
 

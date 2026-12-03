@@ -541,6 +541,15 @@ def render(c: dict, contrast: str = "") -> str:
                 int(cl.get("hours") or 0) or "?", cl.get("rep") or ""))
     except Exception as e:                                   # noqa: BLE001
         print("  [buzz] 水军总闸渲染失败：%r" % (e,))
+    # 消融（2026-12-03）：帖数 ≠ 独立作者数。把「同号复读 + 跨号同稿 + 低粉号」
+    # 逐层剔掉之后还剩多少人，比「未发现协同」更能回答「这条热度是怎么起来的」。
+    try:
+        from src import signals as _SG
+        _ab = _SG.ablation_line(_SG.ablation(c.get("sample") or c.get("posts") or []))
+        if _ab:
+            A("> %s" % _ab)
+    except Exception as e:                                   # noqa: BLE001
+        print("  [buzz] 消融渲染失败：%r" % (e,))
     A("")
     A("- **%s**" % verdict)
     if group:

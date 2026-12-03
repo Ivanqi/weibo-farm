@@ -23,8 +23,12 @@ def test_debunk_beats_boilerplate():
     debunk = ("网传湖南常德石门桔子含致癌物，经核实不实：检测报告里根本没有这项指标，"
               "当地农业局已辟谣。")
     a = CL.contested(_c([(boiler, "央视新闻"), (boiler, "中国日报")]))
-    b = CL.contested(_c([(debunk, "某网友"), (debunk.replace("不实", "是假的"), "另一网友")]))
+    # 2026-12-03 换判据：对抗性不再数「正反词同现」（实测恒 0，因为「不实」本身
+    # 就是这类说法的一部分），改由调用方传入 deny_n = 同词条含辟谣字样的帖数。
+    b = CL.contested(_c([(debunk, "某网友"), (debunk.replace("不实", "是假的"), "另一网友")]),
+                     deny_n=3)
     assert b["score"] > a["score"], (a, b)
+    assert CL.contested(_c([(debunk, "某网友")]))["score"] <= a["score"], "没有辟谣报道就不加分"
 
 
 def test_rank_key_prefers_contested():

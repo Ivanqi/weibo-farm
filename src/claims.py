@@ -216,7 +216,7 @@ DUAL = (("辟谣", "造谣"), ("真的", "假的"), ("支持", "反对"), ("洗�
 RE_NUM = re.compile(r"\d+(?:\.\d+)?\s*(?:万|亿|元|岁|年|天|小时|分钟|%|％)?")
 
 
-def contested(c: dict) -> dict:
+def contested(c: dict, deny_n: int = 0) -> dict:
     """这条说法「有没有可争的东西」。四个可核的维度，各自记账。
 
     第一版把「同一簇里数字重复出现」当成「锚点矛盾」，结果新闻通稿排第一 ——
@@ -224,7 +224,11 @@ def contested(c: dict) -> dict:
     现在只看**跨变体**的数字分歧：同一说法被改写成几个版本，数字在版本之间变了才算。
 
     - `numvar`  跨变体的数字分歧（20万 → 26万 这种改写），最硬
-    - `dual`    正反两派词同现（辟谣/造谣、证实/否认…）
+    - `dual`    **已换判据（2026-12-03）**：同词条里有没有「辟谣报道」。
+      旧版用 RE_NEG（不/没/别/并非）数「正反词同现」，实测恒为 0 ——
+      因为「不实」「不」本身就是这类说法的组成部分（「桔子含致癌物不实」），
+      词在句子里不代表立场相反。现在改由调用方传入 `deny_n`
+      （同词条含辟谣字样的帖数），它才是「有人在反驳」的可核证据。
     - `authority` 媒体号与个人号同场（0.2~0.7），有人像通稿、有人像反驳
     - `abstract` 抽象/整活比例（用户提议；实测提高可读性，但对「对抗性」贡献有限，
                  所以权重 1 而不是 2）
@@ -260,9 +264,10 @@ def contested(c: dict) -> dict:
         ab = hit / max(1, len(texts[:60]))
     except Exception:                                     # noqa: BLE001
         ab = 0.0
-    score = (1.5 * min(3, numvar) + 1.5 * dual + 1.0 * authority
-             + 1.0 * min(1.0, ab * 2) + 0.5 * min(1.0, neg * 2))
-    return {"score": round(score, 2), "numvar": numvar, "dual": dual,
+    deny = 1.5 * min(1.0, deny_n / 3.0) if deny_n else 0.0
+    score = (1.5 * min(3, numvar) + deny + 1.0 * authority
+             + 1.0 * min(1.0, ab * 2))
+    return {"score": round(score, 2), "numvar": numvar, "dual": dual, "deny_n": deny_n,
             "authority": authority, "abstract": round(ab, 2), "neg": round(neg, 2),
             "media_share": round(med_share, 2), "variants": len(groups),
             "n": c.get("n_posts"), "n_uids": c.get("n_uids")}

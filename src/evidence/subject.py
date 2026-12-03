@@ -886,6 +886,20 @@ def _n(v) -> int:
         return 0
 
 
+def _ablation_line(c: dict) -> str:
+    """消融一行（R29 之后新增）：帖数 → 独立作者数。
+
+    数据源用卡自己的证据帖（`posts` / `anchor_posts`），不额外抓取。
+    """
+    try:
+        from src import signals as _SG
+        rows = c.get("posts") or c.get("anchor_posts") or []
+        return _SG.ablation_line(_SG.ablation(rows))
+    except Exception as e:                                   # noqa: BLE001
+        safe.skip(__file__, e)
+        return ""
+
+
 def _judge_table(c: dict) -> str:
     """依据表：判据 / 含义 / 本次 / 是否命中。两个渲染函数共用。
 
@@ -1029,6 +1043,10 @@ def render_case(c: dict) -> str:
     w("## 2. 判断依据（哪条判据把它叫醒的）")
     w("")
     w(_judge_table(c))
+    _abl = _ablation_line(c)
+    if _abl:
+        w("> %s" % _abl)
+        w("")
     w("")
     w("> 「有迹象」= 这条判据自己看得到东西，**不是报警**；报警要求多条同时成立。")
     w("")
@@ -1344,6 +1362,10 @@ def render_ledger(c: dict) -> str:
     w("## 2. 依据")
     w("")
     w(_judge_table(c))
+    _abl = _ablation_line(c)
+    if _abl:
+        w("> %s" % _abl)
+        w("")
     w("")
     w("> 上表「有迹象」= 这条判据自身看得到东西；**它不是报警**。"
       "报警要求多条同时成立（见 `src/det_spam.py::alarm_from_detail`）。")

@@ -224,6 +224,44 @@ def _hot_words(db, top: int, board_top: int = 3) -> list[str]:
                 len(dead), "、".join(dead[:3]) or "-", len(fill[:spare]), PR.line(table, keep)))
     except Exception as e:                    # noqa: BLE001
         print("  额度重分配跳过（%s: %s）" % (type(e).__name__, e))
+    # 出榜后继续跟（2026-12-03 用户定）：词条生命周期常只有几小时，一掉榜就再也
+    # 采不到。今天实测 302 个词「近 24 小时没有新帖」被跳过，里面就有前一天的
+    # 华为见非凡、VOGUE 叠穿 —— 不是没人说，是我们不看了。
+    # 取「近 HOT_FOLLOW_H 小时还上过榜、但已不在当前词表」的词，按最后出现时间
+    # 倒序补 HOT_FOLLOW_N 个；名额从尾部挤掉等量，**总请求数不变**。
+    try:
+        import datetime as _dt
+        from os import environ as _env
+        _fh = float(_env.get("HOT_FOLLOW_H", "6"))
+        _fn = int(_env.get("HOT_FOLLOW_N", "6"))
+        if _fh > 0 and _fn > 0:
+            # hot_items.ts 是 **epoch 浮点**（实测 1796300065.219），不是 datetime：
+            # 用 datetime 作边界时 count=0 且迭代 0 条，异常也不抛 → 分支静默什么都不做
+            # （2026-12-03 就这样白跑一轮）。这里必须按数字比。
+            _cut = float(ts) - _fh * 3600.0
+            _seen: dict[str, float] = {}
+            for _r in db.client["monitor"]["hot_items"].find(
+                    {"ts": {"$gte": _cut}}, {"word": 1, "ts": 1}):
+                _w = _r.get("word")
+                if _w and _w not in out:
+                    _seen[_w] = max(_seen.get(_w, 0.0), float(_r["ts"]))
+            # 只补「确实还在被人说」的掉榜词：近 24 小时有 ≥2 帖、且不再上榜。
+            # 纯名人在榜词（万项妈妈发文）常在一分钟内又回来，补它等于浪费名额。
+            _follow = []
+            for _w, _ in sorted(_seen.items(), key=lambda kv: -kv[1]):
+                _n = db.client["monitor"]["hot_posts"].count_documents({"word": _w})
+                if _n >= 2:
+                    _follow.append(_w)
+                if len(_follow) >= _fn:
+                    break
+            if not _seen:
+                print("  出榜续跟：窗口内没有候选（hot_items 近 %g 小时 0 行）" % _fh)
+            if _follow:
+                out = out[:max(0, len(out) - len(_follow))] + _follow
+                print("  出榜续跟：%s（近 %g 小时上过榜、已掉榜）" % (
+                    "、".join(_follow[:4]), _fh))
+    except Exception as e:                    # noqa: BLE001
+        print("  出榜续跟跳过（%s: %s）" % (type(e).__name__, e))
     return list(dict.fromkeys(out))
 
 

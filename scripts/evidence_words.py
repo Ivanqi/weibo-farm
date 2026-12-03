@@ -176,6 +176,64 @@ def _fresh_map(db, hours: float) -> dict:
     return out
 
 
+CATEGORY_WORDS = {
+    "控评", "领券", "好价", "百亿补贴", "补贴", "优惠", "促销", "券", "折扣", "免单", "上新",
+    "预售", "开票", "票房", "收视", "收视率", "豆瓣", "豆瓣评分", "超话", "打榜", "冲榜",
+    "热搜", "探店", "测评", "开箱", "带货", "直播间", "路演", "首映", "开播", "定档",
+    "官宣", "代言", "联名", "加盟", "文旅", "文物", "非遗", "国潮", "种草", "拔草",
+}
+DD_MIN_POSTS = 8
+DD_PROBE = 40
+
+
+def _data_driven(db, hours: float = 24.0, top: int = 3) -> list[dict]:
+    """数据驱动的候选（2026-12-03）：直接看 hot_posts 里「够格 + 过闸」的词。
+
+    词表驱动只覆盖 watchwords 52 单元 + 哨点 70 词，近 24 小时 hot_posts 里够格的
+    词条有 **313 个** → 覆盖率 1%，这就是「商业/影视永远没有卡」的真因。
+    过滤三条：意图/品类词（不是一件事）、游戏域不采信「同号复读」、连号段须有佐证。
+    """
+    try:
+        import collections
+        from src import watchwords as WW
+        from src import signals as SG
+        hp = db["hot_posts"] if hasattr(db, "__getitem__") else db
+        cut = time.time() - hours * 3600
+        agg = collections.Counter()
+        uids = collections.defaultdict(set)
+        for r in hp.find({"ts": {"$gte": cut}}, {"word": 1, "uid": 1}):
+            w = r.get("word") or ""
+            if not w:
+                continue
+            agg[w] += 1
+            uids[w].add(r.get("uid"))
+        cand = [{"word": w, "n": n, "n_uids": len(uids[w])}
+                for w, n in agg.items()
+                if n >= DD_MIN_POSTS and WW.role_of(w) != "filter" and w not in CATEGORY_WORDS]
+        cand.sort(key=lambda x: -(x["n"] / max(1, x["n_uids"])))
+        out = []
+        for w in cand[:DD_PROBE]:
+            rows = list(hp.find({"word": w["word"], "ts": {"$gte": cut}}).limit(400))
+            sig = SG.signals(rows)
+            ok, why = SG.gate(sig)
+            ratio = w["n"] / max(1, w["n_uids"])
+            cross = (sig.get("cross") or 0) if isinstance(sig, dict) else 0
+            if ok and "uid_segment" in (why or "") and "dup_text" not in (why or ""):
+                if ratio < 2.0 and (cross or 0) < 3:
+                    ok, why = False, "痕迹很弱（只有连号段；帖/号 %.1f，跨帖号 %s）" % (ratio, cross)
+            w.update(ok=ok, why=why, domain=_domain(w["word"]), ratio=ratio)
+            out.append(w)
+        gated = [w for w in out if w["ok"]]
+        gated.sort(key=lambda x: -(2.0 + min(x["n"], 50) / 50.0 + min(x["ratio"], 6) / 3.0))
+        return [{"kind": "hot", "word": w["word"], "n_posts": w["n"],
+                 "n_uids": w["n_uids"], "domain": w["domain"],
+                 "gate_why": w["why"], "data_driven": True} for w in gated[:top]]
+    except Exception as e:                       # noqa: BLE001
+        import sys
+        print("  数据驱动候选跳过：%s: %s" % (type(e).__name__, e), file=sys.stderr)
+        return []
+
+
 def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
     """从 hot_signal 里挑「值得看一眼」的词（按领域轮转，不按吵架热度）。"""
     since = time.time() - hours * 3600
@@ -326,10 +384,31 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
     if out and _want and not any(c.get("dom") in ("影视控评", "游戏营销") for c in out):
         _want.sort(key=lambda x: (-x["score"], -x["n_posts"]))
         out[-1] = _want[0]
-    return out
-
-    out = sorted(best.values(), key=lambda x: -x["score"])
-    return out[:limit]
+    # 2026-12-03：词表驱动覆盖不到的「够格 + 过闸」词条，按需补进来
+    if os.environ.get("BUZZ_DATA_DRIVEN", "1") == "1":
+        _seen = {c.get("word") for c in out}
+        _top = int(os.environ.get("BUZZ_DD_TOP", "13"))     # 2026-12-03：3 → 13
+        for _d in _data_driven(db, hours, top=max(1, _top)):
+            if _d["word"] not in _seen:
+                out.append(_d)
+                _seen.add(_d["word"])
+    # 2026-12-03：统一过滤（只管数据驱动那条路时，词表/哨点来源会漏进来：
+    # 「代言」「民国」「文物」这类品类词、以及只有 1~4 帖的词条）。
+    from src import watchwords as _WW
+    _keep, _drop = [], []
+    for _c in out:
+        _w = _c.get("word") or ""
+        if _WW.role_of(_w) == "filter" or _w in CATEGORY_WORDS:
+            _drop.append("%s(品类词)" % _w)
+            continue
+        _n = _c.get("n_posts")
+        if isinstance(_n, int) and _n < DD_MIN_POSTS:
+            _drop.append("%s(%d帖)" % (_w, _n))
+            continue
+        _keep.append(_c)
+    if _drop:
+        print("  候选统一过滤：剔除 %d 个 —— %s" % (len(_drop), " / ".join(_drop[:6])))
+    return _keep
 
 
 def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,

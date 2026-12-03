@@ -54,15 +54,24 @@ def decide(db, key: str, rows, min_new: int = MIN_NEW) -> tuple:
             "n_new": len(fresh), "min_new": min_new, "n_rows": len(rows or [])}
     if not cur or not last:
         return True, "第一次见到这个词（%d 条）" % len(rows or []), info
-    if len(fresh) >= min_new:
-        return True, "自上一张卡（%s）以来新增 %d 条" % (T.fmt(last), len(fresh)), info
+    # 2026-12-03：前两张卡放宽到 1 条新帖。
+    # 起因：数据驱动候选（如「巴菲特 A股」）第一次被看见时常只有 1~2 条增量，
+    # 卡在 min_new=3 上一张都出不来；而「这个词值不值得跟」恰恰要看头两张。
+    _rev = int(cur.get("n_cards") or 0)      # 用 n_cards 当「第几次」
+    # 2026-12-03 用户定：首次看见就出首卡，不设新增门槛（半天热的词等不到 3 条新帖）；
+    # 头两张 1 条即可，第三张起才回到 min_new，避免同一词反复出新卡。
+    _min = 0 if _rev == 0 else (1 if _rev < 2 else min_new)
+    info["min_new"] = _min
+    if len(fresh) >= _min:
+        return True, "自上一张卡（%s）以来新增 %d 条（门槛 %d）" % (
+            T.fmt(last), len(fresh), _min), info
     silent_days = T.age_h(last) / 24.0
     info["silent_days"] = round(silent_days, 1)
     if silent_days >= MAX_SILENT_DAYS:
         return True, "连续 %.1f 天没有新帖（上一次 %s）—— 出一次「无新增」台账" % (
             silent_days, T.fmt(last)), info
     return False, "自上一张卡（%s）以来只有 %d 条新帖（< %d），不出卡" % (
-        T.fmt(last), len(fresh), min_new), info
+        T.fmt(last), len(fresh), _min), info
 
 
 def set_(db, key: str, rows, path: str = "", day: str = "") -> dict:

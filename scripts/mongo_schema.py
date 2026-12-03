@@ -753,6 +753,7 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "extra.*": "心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome）",
         "detail.formations[].*": "阵型元素字段（score/accounts/coverage/span_h/tag…），结构见 spam 段",
         # 锚点：一条判定必须能指出「指的是哪一件事」（2026-11-27 加）。
+        "detail.anchor_offtopic": "锚点与本议题不相关（true 表示这批号转的原帖与本议题无关，该行降级为「同批号转发与本议题无关」，hit=False）。",
         "detail.anchor": "**这条判定指的是哪一件事**。空 {} = 没有共同锚点，卡里只能写单点证据。",
         "detail.anchor.kind": "锚点种类：`seed`=这批号共同转发的原帖；`text`=同一个号反复发的那段话。",
         "detail.anchor.seed": "kind=seed 时的原帖 mid。",

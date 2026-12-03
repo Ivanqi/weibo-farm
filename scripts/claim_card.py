@@ -538,15 +538,30 @@ def main() -> int:
     # 于是每张 claim 卡都长成「319 帖 / 226 号 / 未过闸」这种平淡结论。
     # 现在先算「对抗性」（锚点矛盾 / 正反两派 / 权威与个人同场 / 抽象比例），
     # 分档排序，并把拆解打出来 —— 用户要的是「能定性的」，不是「最大的」。
+    # 2026-12-03：`deny_n` = 同词条里含「辟谣/不实/造谣」字样的帖数（含 OCR 文本），
+    # 用它替换原来那套恒为 0 的「正反词同现」。
+    from src import rebut as _RB2
+    # 分母必须是「这条说法自己的样本」，不能是全部热搜帖：
+    # 2026-12-03 第一次跑出「辟谣报道 503 条 / 样本 51908 帖」——那是整库两天，
+    # 与这条说法毫无关系。这里只取「本簇的帖 + （给了 --word 时）该词条下的帖」。
+    _w = (a.word or "").strip()
+    _scope = [r for r in posts if _w and _w in str(r.get("word") or "")]
+    _scope += list(cand[0].get("posts") or [])          # 没有 --word 时至少有本簇
+    _deny = _RB2.reports(list(_scope))
+    a._rebut = _deny                      # §1.9 与对抗性打分用同一份分母（R4）
+    _dn = int(_deny.get("n") or 0)
+    if _dn:
+        print("同词条辟谣报道：%d 条（政务 %d / 媒体 %d）→ 计入对抗性"
+              % (_dn, _deny.get("n_gov", 0), _deny.get("n_media", 0)))
     for _c in cand:
-        _c["_cx"] = CL.contested(_c)
+        _c["_cx"] = CL.contested(_c, deny_n=_dn)
     cand.sort(key=lambda c: CL.rank_key(c, c["_cx"]))
     print("候选对抗性（前 5）：")
     for _c in cand[:5]:
         _m = _c["_cx"]
-        print("  %s… 帖 %d/号 %d · 对抗 %s（数字分歧 %d · 正反 %d · 权威混场 %d · 抽象 %.0f%%）"
+        print("  %s… 帖 %d/号 %d · 对抗 %s（数字分歧 %d · 辟谣 %d · 权威混场 %d · 抽象 %.0f%%）"
               % ((_c.get("rep") or "")[:14], _c["n_posts"], _c["n_uids"], _m["score"],
-                 _m["numvar"], _m["dual"], _m["authority"], _m["abstract"] * 100))
+                 _m["numvar"], _m.get("deny_n", 0), _m["authority"], _m["abstract"] * 100))
 
     from src.evidence.sources import matrix as MX      # 复用媒体名判定
     picked = []
@@ -617,7 +632,7 @@ def main() -> int:
             print("  对抗性：并入辟谣条目 %d 条" % len(_its))
         except Exception as _e3:                  # noqa: BLE001
             print("  辟谣条目读取失败：%s" % _e3)
-        data["rebut"] = _RB.reports(_pool)
+        data["rebut"] = getattr(a, "_rebut", None) or _RB.reports(_pool)
         print("  辟谣报道 %s 条（政务 %s / 媒体 %s）· 本词条样本 %s 帖"
               % (data["rebut"]["n"], data["rebut"].get("n_gov"), data["rebut"].get("n_media"), data["rebut"].get("a")))
     except Exception as _e:                       # noqa: BLE001
