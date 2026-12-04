@@ -158,6 +158,10 @@ case "$cmd" in
     # 说法卡：谁在推、用哪些号、推什么（转发链落库到 monitor.diffusion_edges）
     exec "$PY" -u -m scripts.claim_card "$@"
     ;;
+  promo|推广)
+    # 推广占比：哪几个议题的广告成分最重（promo 检测器写的议题级判定）
+    exec "$PY" -u -m scripts.promo_view "$@"
+    ;;
   uidtime|号线|时间线)
     # 账号时间线：一个号在哪些议题/词条上出现过（跨 7 天）。
     # 「自重复率高 + 跨词条多 + 非媒体名」这批号，是单议题窗口里永远看不到的一层（P1）

@@ -311,6 +311,7 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
     },
     # ============================ monitor.posts
     ("monitor", "posts"): {
+        "intent_src": "意图标签由谁给的：model（roberta 7 类）/ rule（词表版）",
         "mid": "博文 id（字符串，19 位）。全库唯一键，去重就是靠它。",
         "topic": "议题名。注意**不是搜索词** —— 一个议题可能有多个关键词（见 posts.kw）。",
         "kw": "这条帖是哪个搜索词搜来的。转发链带进来的帖这个字段为空。",
@@ -320,6 +321,9 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "has_video": "是否视频（`page_info.type == video` 或带 media_info）。",
         "abstract_score": "**逐帖抽象度**：模型（v6 roberta-large）判「是整活」的概率 0~1。"
                           "检测时回写 + `scripts/backfill_abstract` 补存量帖。",
+        "intent": "说话意图（规则版 src/intent.py）：flex/self_moralize/victim_credit/seek_validation/accuse/mock/assert/promo；只作排序，不定性",
+        "intent_score": "意图得分 0~1（<0.45 不写 intent）",
+        "intent_tags": "命中的词与结构标记（可复核）",
         "abstract_hit": "该帖是否 ≥ 阈值（默认 0.20）。**双通道**：正文分或截图分过一个就算。"
                         "**并且要过点赞门槛 `ABSTRACT_MIN_LIKES`(100)** —— 见 `abstract_lex`。",
         "detail.min_likes": "抽象判据的点赞门槛（词表命中要达此赞数才算 hit）",
@@ -718,6 +722,12 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "left_days": "估计还剩多少天（15 − age_days，负数表示超期但还活着）。",
         "crawl": "这个号是否承担抓取。",
         "act": "这个号是否承担互动。",
+    },
+    ("monitor", "cascade_slots"): {
+        "first": "开始跟踪的时刻（epoch 秒）",
+        "last": "最近一次成功采样的时刻（epoch 秒）",
+        "n": "已经采到几个点（决定下次间隔，>24 退役）",
+        "next_due": "下次必采的时刻（epoch 秒；0 = 已退役）。到点的帖在 _due 里排最前",
     },
     ("monitor", "heartbeat"): {
         "name": "任务名（也作为 `_id`）：monitor / cascade / hot_watch / cards / comments / stream / event / threads。",
@@ -1337,6 +1347,11 @@ def main(argv=None) -> int:
 
 FIELD_DOC.setdefault(("spam", "*"), {})["detail.stale_dropped"] = "因发布时间超过窗口被排除的帖数（判定只用近窗内，不是看不到）"
 FIELD_DOC.setdefault(("spam", "*"), {})["detail.windows_posts"] = "判定实际使用的近窗帖数"
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.n_promo"] = "推广形态帖数（单帖 ≥3 分算，见 src/promo.py::per_post）"
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.thr"] = "推广占比阈值（≥ 判『有推广痕迹』）"
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.dense_thr"] = "高度商业化阈值（≥ 判『推广话术密集』）"
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.min_posts"] = "最少帖数（不足只写『样本不足』）"
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.note"] = "口径提醒（软广判不出，需账号侧齐发证据）"
 
 for _coll in (("spam", "*"), ("monitor", "verdicts")):
     FIELD_DOC.setdefault(_coll, {}).update({

@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import hot_probe as HP                                # noqa: E402
 from src import signals as SG
 from src.cohort import shill_signal                                # noqa: E402
+from src import promo as _PR                                        # noqa: E402
 
 from src.evidence import demog as DG
 from src.evidence import regday as RD
@@ -215,6 +216,51 @@ def _drift_section(A, c: dict) -> None:
     A("口径：骨架相同（实体被抹成 ⟨N⟩⟨E⟩⟨U⟩ 后 4-gram 相似）的帖算同一版，只记一次；"
       "「加了什么/删了什么」是相邻两版的实词差集，不是因果。")
     A("")
+
+def _shapes(db, rows, cap: int = 6) -> list[dict]:
+    """样本里能判形状的帖 → 每帖一条（2026-12-03）。
+
+    只读 `post_stats`（我们已经跟过的序列），零额外请求。
+    首采晚于发布 0.5 小时的帖标 `censored`，卡上照实写「峰可能没看到」。
+    """
+    out: list[dict] = []
+    if db is None:
+        return out
+    from src import shapes as SH
+    from src import times as T
+    try:
+        ps = dbref(db)["post_stats"]
+    except Exception as e:                                   # noqa: BLE001
+        safe.skip(__file__, e)
+        return out
+    mids = []
+    for r in rows:
+        m = str(r.get("mid") or "")
+        if m and m not in mids:
+            mids.append(m)
+    seen = 0
+    for m in mids[: cap * 3]:
+        try:
+            pts = [(d["at"].timestamp() if hasattr(d["at"], "timestamp") else float(d["at"]),
+                    int(d.get("reposts") or 0))
+                   for d in ps.find({"meta.mid": m}, {"at": 1, "reposts": 1})]
+        except Exception as e:                               # noqa: BLE001
+            safe.skip(__file__, e)
+            continue
+        if len(pts) < SH.MIN_POINTS:
+            continue
+        row = next((r for r in rows if str(r.get("mid")) == m), None)
+        s = SH.classify(pts, T.pub_ts(row) if row else None)
+        st = SH.state(pts)
+        out.append({"mid": m, "line": SH.line(s, m), "shape": s["shape"],
+                    "state": st["state"],
+                    "state_line": SH.state_line(st),
+                    "censored": bool(s.get("censored")), "lag_h": s.get("lag_h", 0.0)})
+        seen += 1
+        if seen >= cap:
+            break
+    return out
+
 
 def _cross(db, word: str, days: int = 7) -> dict:
     """同一词条在 **spam 线**（议题窗口）近 N 天有没有报过批次。
@@ -421,6 +467,7 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "gap_small_bigv_h": round((d["t_bigv"] - d["t_small"]) / 3600, 1)
         if d["t_small"] and d["t_bigv"] else None,
         "shill": sh, "group": group, "span_min": round(span, 1),
+        "promo_shape": _PR.shape(posts),
         # 这两个是样本口径：没有它们，「首发时差 19860 小时」这种坏数字无法被读者识别
         "span_h": d.get("span_h") or 0.0, "dropped_old": d.get("dropped_old") or 0,
         "link_case": d.get("link_case") or {},
@@ -445,6 +492,7 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "stuffed": stuffed or {},
         "base": BL.read(dbref(db), d["kw"]) if db is not None else {},
         "cross": _cross(db, d["kw"]) if db is not None else {},
+        "shapes": _shapes(db, d.get("sample") or []) if db is not None else [],
         "spread": spread or {},
         # 需求侧（评论区）：谁被推到了「要花钱」那一步。转发链不算受众——
         # 转发是零成本动作，买家只会在评论区露出「票价/几号厅/抢不到」。
@@ -527,6 +575,17 @@ def render(c: dict, contrast: str = "") -> str:
         # 议题线交叉核对：buzz 的样本是「当天这个词的 top 帖」（20 帖 / 20 号），
         # batch 判据要 ≥8 帖才立 —— 20 个各发一条的号凑不出连号段，所以「未发现协同」
         # 常是分母不够，不是这个词干净。这里把 spam 线（7 天窗口）的结论如实引一行。
+        _shp = c.get("shapes") or []
+        if _shp:
+            A("")
+            A("### 曲线形状（这批帖被跟过的转发序列）")
+            A("")
+            for it in _shp:
+                A("- %s" % it.get("state_line", ""))
+                A("- %s" % it["line"])
+            A("")
+            A("> 形状只用我们跟到的点算：「齐发式」= 前 15 分钟吃掉六成以上；"
+              "标了「峰可能没看到」的帖是首采太晚，别拿它的形状下结论。")
         _cl = cross_line(c)
         if _cl:
             A("> %s" % _cl)
@@ -949,10 +1008,13 @@ def render(c: dict, contrast: str = "") -> str:
     for line in RD.lines(rg.get("groups") or [], rg.get("checked") or 0, rg.get("total") or 0):
         A(line)
 
-    # ── 3 打榜信号
-    A("## 3. 打榜/控评信号（买榜看不到，这个看得见）")
-    A("")
+    # ── 3 打榜信号（只在命中时印）
+    # 2026-12-03 实测：52 张 buzz 卡里 **0 张**命中过「同标签栈齐发」，但每张卡都印了
+    # 一行「未命中」——永不命中却永远占一行，是最坏的产品形态（也违反 R28：
+    # 信号必须能被数据证明会响，否则降为参考项）。所以未命中时整节不印。
     if group:
+        A("## 3. 打榜/控评信号（买榜看不到，这个看得见）")
+        A("")
         A("判据：同一套「前两个标签」的号 ≥3 个、粉丝 <500 或未知、赞中位 ≤2、发布时间落在"
           "**滑动 %d 分钟窗**内。命中 **%d 个号**，跨度 **%s 分钟**。"
           % (WINDOW_MIN, len(group), c["span_min"]))
@@ -967,11 +1029,6 @@ def render(c: dict, contrast: str = "") -> str:
         A("")
         A("**这批号的时间跨度只有 %s 分钟**——人做不到「各自独立地」在 %s 分钟内发同一套标签栈。"
           % (c["span_min"], c["span_min"]))
-    else:
-        A("未命中。这个样本里没有 ≥3 个低粉号在同一套标签栈下 5 分钟内齐发。")
-        A("")
-        A("注意：打榜是流式的，一次抓取抓不到不代表不存在；`scripts/hot_stream.py` 每 4 分钟"
-          "采一次热榜前 8 个词，就是为补这个缺口。")
     A("")
 
     # ── 4 同稿

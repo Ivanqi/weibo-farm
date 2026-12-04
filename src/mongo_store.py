@@ -83,6 +83,7 @@ LINES = {"whistle": "whistle", "presup": "whistle", "irony": "whistle", "attitud
          # 它量的是「这条议题里多少帖在整活」，属于话语质量，不是另一条检测线。
          # 不登记的话 line_of() 会让它自成一线 → 凭空冒出一个 `abstract` 库（踩过）。
          "abstract": "whistle",
+    "promo": "spam",
          "rumor": "rumor", "early": "rumor", "spam": "spam"}
 
 
@@ -418,6 +419,33 @@ class MongoStore:
                 doc["text_raw"] = str(r["text_raw"])
             if r.get("text_truncated"):
                 doc["text_truncated"] = True
+            # 说话意图：模型优先（`src/intent_model.py`），模型不可用退回规则版。
+            # `intent` 只写模型可信的三档（assert/accuse/flex）；其余七类的候选一律
+            # 进 `intent_tags`，不参与任何判定（2026-12-04 人标集 178 条实测：
+            # promo R 0.12、mock R 0.24 —— 文本层判不了，promo 交 cohort、mock 交 irony）。
+            # 纯函数/模型推理、无网络；失败只跳过，不影响采集。
+            try:
+                from src import intent as _IT
+                _mj = {}
+                try:
+                    from src import intent_model as _IM
+                    if _IM.enabled():
+                        _mj = _IM.judge(doc["text"])
+                except Exception as e:                  # noqa: BLE001
+                    safe.skip(__file__, e)
+                _it = _mj or _IT.judge(doc["text"])
+                if _it.get("intent"):
+                    doc["intent"] = _it["intent"]
+                    doc["intent_score"] = float(_it["score"])
+                if _mj:
+                    doc["intent_src"] = "model"
+                    if _it.get("tags"):
+                        doc["intent_tags"] = [str(t) for t in _it["tags"]][:8]
+                elif _it.get("tags"):
+                    doc["intent_src"] = "rule"
+                    doc["intent_tags"] = list(_it["tags"])[:8]
+            except Exception as e:                      # noqa: BLE001
+                safe.skip(__file__, e)
             raw_text = str(r.get("text") or "")
             if raw_text and raw_text != doc["text"]:
                 doc["text_raw"] = raw_text

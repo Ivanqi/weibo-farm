@@ -284,6 +284,7 @@ for _k, _v in _EXTRA_MERGE.items():
     EXTRA.setdefault(_k, {}).update(_v)
 
 EXTRA.setdefault("buzz", {}).update({
+    "shapes": "曲线形状（每帖一条；来自 post_stats，没跟过的帖不会出现）",
     "posts": "证据帖列表（消融用；没给就退回 sample/anchor_posts）",
     "demog": "互动者画像（§2.75）", "domain": "领域（决定 §0.5 侧重）",
     "dropped_old": "时间窗剔除的旧帖数", "ev_sum": "events.summary() 汇总行",

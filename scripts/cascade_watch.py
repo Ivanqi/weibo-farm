@@ -38,6 +38,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
 import sys
 import time
@@ -99,6 +100,128 @@ def _pub_age_h(r: dict, now: float) -> float:
     if not w:
         return 1e6            # 没有发布时间就不当新帖
     return max(0.0, (now - w.timestamp()) / 3600)
+
+
+def _card_rows(db, days: int = 1, cap: int = 2) -> list[dict]:
+    """今天出过卡的 buzz/claim 样本 mid（2026-12-03）。
+
+    为什么要有这条来源：卡上「曲线形状 / 首发时序」都读 `post_stats`，而
+    `_due()` 一直只按热度挑帖 —— 卡样本里的帖几乎从不被跟踪，于是卡上这些
+    段落永远是空的（实测 400 条被跟踪的帖里只有 5 条出自卡样本）。
+    这里按「今天出过卡的 mid」补最多 `cap` 条，直接从 `evidence_cards` 读，零请求。
+    """
+    out: list[dict] = []
+    try:
+        cards = db.client["monitor"]["evidence_cards"]
+        today = time.strftime("%Y%m%d")
+        rows = list(cards.find({"day": today}, {"mids": 1, "kind": 1}).limit(80))
+        seen: set[str] = set()
+        for c in rows:
+            for m in (c.get("mids") or []):
+                m = str(m)
+                if not m or m in seen:
+                    continue
+                seen.add(m)
+                d = db.db["hot_posts"].find_one({"mid": m}, {"mid": 1, "text": 1, "when": 1,
+                                                              "when_ts": 1, "uid": 1,
+                                                              "likes": 1, "reposts": 1})
+                if not d:
+                    d = db.db["posts"].find_one({"mid": m}, {"mid": 1, "text": 1, "when": 1,
+                                                              "when_ts": 1, "uid": 1})
+                if d:
+                    out.append(d)
+                if len(out) >= cap:
+                    return out
+    except Exception as e:                                   # noqa: BLE001
+        safe.skip(__file__, e)
+    return out
+
+
+def _dwell(db, mids: list[str], hours: float = 2.0, need_points: int = 12) -> dict[str, int]:
+    """哪些帖「还没看够」——已开跟、点数不足、且开跟不到 `hours` 小时。
+
+    为什么要这个（2026-12-03）：状态判定要「最近 30 分钟 ≥2 点 + 前 30 分钟 ≥1 点」，
+    而实测 11,706 条被跟踪的帖里 5,886 条只有 1~2 个点 —— 每轮换人，没有一条被连续
+    看满 2 小时，于是回溯脚本只能判出 1 条样本。这里给「没看够」的帖降门槛，
+    让它们在攒够 `need_points` 或超过 `hours` 之前一直留在队列里。
+    """
+    out: dict[str, int] = {}
+    if not mids:
+        return out
+    now = time.time()
+    agg = db.client["monitor"]["post_stats"].aggregate([
+        {"$match": {"meta.mid": {"$in": mids}}},
+        {"$group": {"_id": "$meta.mid", "n": {"$sum": 1}, "first": {"$min": "$at"}}},
+    ])
+    for d in agg:
+        mid = str(d.get("_id") or "")
+        n = int(d.get("n") or 0)
+        f = d.get("first")
+        if not mid or n >= need_points:
+            continue
+        try:
+            f_ts = (f.replace(tzinfo=datetime.timezone.utc) if getattr(f, "tzinfo", None) is None
+                    else f).timestamp() if hasattr(f, "timestamp") else float(f)
+        except Exception as e:                               # noqa: BLE001
+            safe.skip(__file__, e)
+            continue
+        if now - f_ts <= hours * 3600:
+            out[mid] = n
+    return out
+
+
+SLOT_N = int(os.environ.get("CASCADE_SLOT_N", "3"))
+# 采样节奏：前 6 次每 2 分钟（看爆发）、7~14 次每 10 分钟（看衰减）、之后每 30 分钟
+SLOT_STEPS = ((6, 120), (14, 600), (24, 1800))
+
+
+def _slot_next(n: int, now: float) -> float:
+    for limit, step in SLOT_STEPS:
+        if n <= limit:
+            return now + step
+    return 0.0                                  # 0 = 退役
+
+
+def _slot_coll(db):
+    return db.client["monitor"]["cascade_slots"]
+
+
+def slot_pick(db, now: float, k: int) -> list[dict]:
+    """到点的槽位帖（连续跟踪用）。返回帖子文档，按 next_due 升序。"""
+    out: list[dict] = []
+    try:
+        rows = list(_slot_coll(db).find({"next_due": {"$gt": 0, "$lte": now}})
+                    .sort("next_due", 1).limit(max(1, k)))
+    except Exception as e:                                   # noqa: BLE001
+        safe.skip(__file__, e)
+        return out
+    for r in rows:
+        mid = str(r.get("_id") or "")
+        d = db.db["hot_posts"].find_one({"mid": mid}) or db.db["posts"].find_one({"mid": mid})
+        if d:
+            out.append(d)
+        else:                                                # 帖子已查不到，退役
+            try:
+                _slot_coll(db).update_one({"_id": mid}, {"$set": {"next_due": 0}})
+            except Exception as e:                           # noqa: BLE001
+                safe.skip(__file__, e)
+    return out
+
+
+def slot_book(db, mids: list[str], now: float) -> None:
+    """记一次采样：点数 +1，按节奏排下一次必采时刻。"""
+    for m in mids:
+        try:
+            cur = _slot_coll(db).find_one({"_id": str(m)}) or {}
+            n = int(cur.get("n") or 0) + 1
+            _slot_coll(db).update_one(
+                {"_id": str(m)},
+                {"$set": {"n": n, "last": now,
+                          "next_due": _slot_next(n, now),
+                          "first": cur.get("first") or now}},
+                upsert=True)
+        except Exception as e:                               # noqa: BLE001
+            safe.skip(__file__, e)
 
 
 def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
@@ -180,6 +303,7 @@ def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
     # 起因（实测）：6 小时内候选 688 条议题帖 + 9,471 条热搜帖，一轮 25 条 →
     # 每帖每小时只有 1 个点（近 1h：300 点 / 290 帖）。Hawkes 要的是「少而密」，
     # 撒胡椒面采出来的还是老帖尾巴。现在改成盯住 8 条，5~7 分钟一个点。
+    CARD_SLOTS = int(os.environ.get("CASCADE_CARD_SLOTS", "2"))
     if focus > 0:
         pool = []
         for r in rows:
@@ -190,7 +314,24 @@ def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
                     + int(r.get("likes") or 0))
             pool.append((heat, age, r))
         pool.sort(key=lambda x: (-x[0], x[1]))
+        # 卡样本优先（2026-12-03）：这个分支在下面那条 return 之前就返回，
+        # 所以「卡样本优先」必须在这里也接一次，否则 --focus 一开整条逻辑失效。
         keep, seen_mid = [], set()
+        for r in slot_pick(db, now, SLOT_N):            # ① 到点的槽位帖最先
+            _m = str(r.get("mid") or "")
+            if _m and _m not in seen_mid:
+                seen_mid.add(_m)
+                keep.append(r)
+        for r in _card_rows(db, cap=CARD_SLOTS):
+            _m = str(r.get("mid") or "")
+            if _m in seen_mid:
+                continue
+            if now - last.get(_m, 0) < gap_s / 2:
+                continue
+            seen_mid.add(_m)
+            keep.append(r)
+        _dw = _dwell(db, [str(r["mid"]) for r in rows])
+        pool.sort(key=lambda x: (0 if str(x[2].get("mid")) in _dw else 1, -x[0], x[1]))
         for heat, age, r in pool:
             if len(keep) >= focus:
                 break
@@ -201,16 +342,35 @@ def _due(db, window_h: float, min_heat: int, gap_s: float, n: int,
             keep.append(r)
         return keep
 
+    CARD_SLOTS = int(os.environ.get("CASCADE_CARD_SLOTS", "2"))
     STARVE_S = max(1800.0, gap_s * 4)
     cand = fresh + old
+    # 卡样本里的帖优先跟：它们才是卡上要展示的对象。
+    # 注意：不能只 insert(0) —— 下面那轮 sort 会按 (饥饿, age, last) 重排，
+    # age=0 的卡样本会被「发布 ≤3h 的新帖」挤到后面（2026-12-03 实测：插了 3 条，
+    # 排完一条不剩）。所以这里单独存一份，最后直接拼到 keep 前面。
+    _card = []
+    _have = {str(r["mid"]) for _, r in cand if r.get("mid")}
+    for r in _card_rows(db, cap=CARD_SLOTS):
+        _m = str(r.get("mid") or "")
+        if _m and _m not in _have:
+            _card.append(r)
+            _have.add(_m)
     cand.sort(key=lambda x: (0 if (now - last.get(str(x[1]["mid"]), 0)) >= STARVE_S else 1,
                              x[0],
                              last.get(str(x[1]["mid"]), 0)))
 
     keep: list[dict] = []
+    for r in _card:                                  # 卡样本先占位（受 gap 约束）
+        if len(keep) >= n:
+            break
+        if now - last.get(str(r["mid"]), 0) >= gap_s / 2:
+            keep.append(r)
     for age, r in cand:
         if len(keep) >= n:
             break
+        if str(r.get("mid") or "") in {str(x.get("mid")) for x in keep}:
+            continue
         need = gap_s / 2 if age <= 1.0 else gap_s      # 一小时内的用一半间隔
         if now - last.get(str(r["mid"]), 0) >= need:
             keep.append(r)
@@ -237,6 +397,9 @@ def one_cycle(db, cli, window_h: float, min_heat: int, gap_s: float,
                 "likes": j.get("attitudes_count"),
             })
             got += 1
+            # 槽位记账（2026-12-03）：采到一次就按节奏排下一次必采时刻，
+            # 让同一条帖在 6 小时内被分散采到 6~24 次（连续性是状态判定的前提）。
+            slot_book(db, [mid], time.time())
         except Exception as e:                            # noqa: BLE001
             failed += 1
             print(f"  {mid} 失败 {type(e).__name__}: {e}"[:120], flush=True)

@@ -561,5 +561,9 @@ def build(enabled: list[str] | None = None) -> list[BaseDetector]:
     for cls in (WhistleDetector, PresupDetector, IronyDetector, AttitudeDetector,
                 RumorDetector, EarlyDetector, SpamDetector, AbstractDetector):
         register(cls())
+    try:                                   # promo 检测器单独成文件，注册即生效
+        from src import det_promo          # noqa: F401
+    except Exception:                      # noqa: BLE001
+        pass
     want = set(enabled) if enabled else set(REGISTRY)
     return [d for n, d in REGISTRY.items() if n in want]
