@@ -254,3 +254,23 @@ def ad_like(text: str) -> tuple[int, str]:
         n += 2
     why = "券码/链接/价格锚" if n >= 2 else ""
     return n, why
+
+
+# ── 反讽加成（2026-12-04）
+# 反讽模型在两批人标上只有 P 0.50 / R 0.59，**不足以上卡或报警**；
+# 唯一站得住的用法是当排序信号：一句带反讽的话更容易被二创、也更容易被读者接话。
+# 所以权重故意压得很小（0.10），且只影响候选顺序，不影响任何判据。
+MOCK_W = 0.10
+
+
+def with_mock(rows: list[dict], probs: dict[str, float], w: float = MOCK_W) -> list[dict]:
+    """给候选行加 mock 概率并按新总分重排。
+
+    probs: {mid: mock_prob}（缺失按 0 处理，缺失≠反讽）。
+    """
+    for r in rows:
+        p = float(probs.get(str(r.get("mid")), 0.0) or 0.0)
+        r["mock"] = round(p, 2)
+        r["total"] = round(float(r.get("total") or 0.0) + w * p, 3)
+    rows.sort(key=lambda r: (-r["total"], -int(r.get("likes") or 0)))
+    return rows

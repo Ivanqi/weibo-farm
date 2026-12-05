@@ -81,6 +81,17 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     slopes = _slopes(db, [str(p.get("mid")) for p in posts])
     rows = M.rank(posts, slopes, top=0)
+    # 反讽加成：只影响排序，不进判据（模型 P .50/R .59，见 docs/rules.md R30）
+    try:
+        from src import intent_model as _IM
+        _pr = _IM.predict([str(r.get("text") or "") for r in rows])
+        _map = {}
+        for _r, (_lab, _p) in zip(rows, _pr):
+            if _lab == "mock":
+                _map[str(_r.get("mid"))] = _p
+        rows = M.with_mock(rows, _map)
+    except Exception as _e:
+        print("反讽加成跳过：%s" % _e)
     rows = [r for r in rows if r["total"] >= args.min][: args.n]
 
     print("近 %g 天 · 命中 %d 条 · 下面是按「能吐槽的程度」排的前 %d 条"

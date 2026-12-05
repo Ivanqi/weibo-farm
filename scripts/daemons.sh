@@ -152,7 +152,9 @@ start_hot() {
   HOT_SLEEP="${HOT_SLEEP:-900}"
   HOT_STREAM_EVERY="${HOT_STREAM_EVERY:-300}"
   HOT_MIN_GAP="${HOT_MIN_GAP:-900}"
-  HOT_MIN_STORE_GAP="${HOT_MIN_STORE_GAP:-840}"
+  # 2026-12-05：拍榜周期 HOT_SLEEP=900，而存库门槛原来设 840 —— 只差 60 秒余量，
+# 某轮触发稍早就被 skip、白等 15 分钟（当天实测空窗 42 分钟）。门槛必须显著小于周期。
+HOT_MIN_STORE_GAP="${HOT_MIN_STORE_GAP:-720}"
   export HOT_SLEEP HOT_STREAM_EVERY HOT_MIN_GAP HOT_MIN_STORE_GAP
   WF_LANE=hot nohup "$PY" -u -m scripts.hot_all >> "$HOT_LOG" 2>&1 < /dev/null &
   echo $! > "$(pidfile hot)"

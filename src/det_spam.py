@@ -471,6 +471,19 @@ def _anchor_of(v) -> dict:
                 "n_uids": int(bt.get("top_seed_n") or 0),
                 "uids": list(bt.get("top_seed_uids") or []),
                 "bucket_at": bt.get("bucket_at", 0)}
+    # 同稿组：一批号发同一段（不靠文本相似判归属，靠"逐字/近逐字同段"）。
+    # 2026-12-05 之前漏了这一支：报警时 batch.hit_by=uid_segment、dup_groups 里明明有
+    # 4 个号发同一段通稿，anchor 却是空的 → 卡片只能降级成台账，读者看到"报警了没案卷"。
+    _dg = [g for g in (bt.get("dup_groups") or []) if int(g.get("n_uids") or 0) >= 2]
+    if bt.get("hit") and _dg:
+        g = max(_dg, key=lambda x: (int(x.get("n_uids") or 0), int(x.get("n_posts") or 0)))
+        return {"kind": "dup",
+                "text": (g.get("text") or "").strip(),
+                "uids": [str(u) for u in (g.get("uids") or [])],
+                "names": list(g.get("names") or []),
+                "n_uids": int(g.get("n_uids") or 0),
+                "n_posts": int(g.get("n_posts") or 0)}
+
     # 重复发同一段的号（按帖子数排序，取第一个够格的）
     for r in (v.repeaters or []):
         if r.overlap >= 0.70 and r.n_posts >= 6:
@@ -616,6 +629,7 @@ class Verdict:
                 "dup_accounts": self.batch.get("dup_accounts", 0),
                 "dup_share": self.batch.get("dup_share", 0.0),
                 "dup_groups": (self.batch.get("dup_groups") or [])[:2],
+                "dispatch_groups": (self.batch.get("dispatch_groups") or [])[:3],
                 "batch_names": (self.batch.get("batch_names") or [])[:8],
                 # 证据卡要按 uid 把「这批号实际发的帖」取出来给读者点开核对，
                 # 所以 uid 必须落库（原来只存了名字，卡片退化成按粉丝捞热帖）。

@@ -20,7 +20,10 @@ from __future__ import annotations
 import os
 import threading
 
-USABLE = ("assert", "accuse", "flex")
+# 2026-12-04 人标核验（178 条）：加入结构特征前缀重训后，flex 的精确率
+# 从 1.00（n=3）掉到 0.14（12 条 assert 被误判成 flex），assert/accuse 基本持平。
+# 所以线上只挂这两类；flex 等样本够了再开（R28：信号必须能被证明会响）。
+USABLE = ("assert", "accuse")
 THR = float(os.environ.get("INTENT_THR", "0.50"))
 LABELS = ("assert", "mock", "accuse", "promo", "seek_validation", "flex", "moral_credit")
 
@@ -70,7 +73,9 @@ def predict(texts: list[str]) -> list[tuple[str, float]]:
     out: list[tuple[str, float]] = []
     with torch.no_grad():
         for i in range(0, len(texts), 32):
-            batch = [t[:400] for t in texts[i:i + 32]]
+            # 与训练同款结构特征前缀（R4：训练/推理必须同一个函数）
+            from src.intent import feature_prefix as _fp
+            batch = [_fp(str(t)) + str(t)[:400] for t in texts[i:i + 32]]
             enc = tok(batch, truncation=True, max_length=160, padding=True, return_tensors="pt")
             pr = m(**enc).logits.softmax(dim=-1)
             for row in pr:

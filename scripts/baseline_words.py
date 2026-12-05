@@ -25,6 +25,7 @@ from src import nums as NU                                         # noqa: E402
 from src.evidence import baseline_words as BW                      # noqa: E402
 
 CST = timezone(timedelta(hours=8))
+MIN_KNOWN = 20          # 算比例的最小分母（号数），低于它不发布比例
 PROJ = {
     "word": 1, "uid": 1, "text": 1, "likes": 1, "followers": 1,
     "when_ts": 1, "when": 1, "ts": 1,
@@ -40,7 +41,11 @@ def compute(db, days: float = 30.0, min_posts: int = 20) -> dict:
 
     cut = _cut(days)
     groups: dict[str, dict] = {}
-    cur = db["hot_posts"].find({"word": {"$exists": True, "$ne": ""}}, PROJ, batch_size=2000)
+    # 统一口径（2026-12-06 起与 src/hp_words.py 一致）：
+    # ①排除合成词条（回采·…，synthetic=True）②n 用不同 mid 数，不是行数。
+    cur = db["hot_posts"].find(
+        {"word": {"$exists": True, "$ne": "", "$not": __import__("re").compile(r"^回采·")},
+         "synthetic": {"$ne": True}}, PROJ, batch_size=2000)
     for r in cur:
         w = (r.get("word") or "").strip()
         if not w:
@@ -48,9 +53,10 @@ def compute(db, days: float = 30.0, min_posts: int = 20) -> dict:
         t = pub_ts(r) or 0.0
         if t and t < cut:
             continue
-        g = groups.setdefault(w, {"n": 0, "known": 0, "small": 0, "bigv": 0,
-                                  "zero": 0, "texts": set()})
-        g["n"] += 1
+        g = groups.setdefault(w, {"rows": 0, "known": 0, "small": 0, "bigv": 0,
+                                  "zero": 0, "texts": set(), "mids": set()})
+        g["rows"] += 1
+        g["mids"].add(r.get("mid"))
         # followers 在流里常是 "8万" / "56.9万" 这种字符串，int() 直接抛 → 全算成 0，
         # 第一版就是这么把「大V率」算成恒 0 的（2026-12-02，同一个坑第 N 次）。
         f = NU.to_int(r.get("followers"), 0) or 0
@@ -61,19 +67,22 @@ def compute(db, days: float = 30.0, min_posts: int = 20) -> dict:
             elif f >= 50000:
                 g["bigv"] += 1
         if int(r.get("likes") or 0) == 0:
-            g["zero"] += 1
+            g["zero"] += 1        # 零赞按行算（同一帖多行各记一次，与旧口径一致）
         t2 = " ".join((r.get("text") or "").split())
         if t2:
             g["texts"].add(t2[:120])
 
     rows = []
     for w, g in groups.items():
+        g["n"] = len([m for m in g["mids"] if m]) or g["rows"]
         if g["n"] < min_posts:
             continue
         rows.append({
-            "word": w, "n_posts": g["n"],
-            "small_share": round(g["small"] / g["known"], 3) if g["known"] >= 5 else None,
-            "bigv_share": round(g["bigv"] / g["known"], 3) if g["known"] >= 5 else None,
+            "word": w, "n_posts": g["n"], "n_rows": g["rows"],
+            # 分母门槛 5 → **20**：5 个已知号里 2 个大V 就是 0.40，
+            # 这类小分母词条会把 p90 抬到 0.43（2026-12-06 实测旧值与新值差 6 倍就是这个）。
+            "small_share": round(g["small"] / g["known"], 3) if g["known"] >= MIN_KNOWN else None,
+            "bigv_share": round(g["bigv"] / g["known"], 3) if g["known"] >= MIN_KNOWN else None,
             "zero_share": round(g["zero"] / g["n"], 3),
             "dup_share": round(1 - len(g["texts"]) / g["n"], 3),
             "n_known": g["known"],

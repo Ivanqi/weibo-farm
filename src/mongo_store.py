@@ -244,6 +244,19 @@ def dedup_post_docs(coll, docs: list[dict], bucket_s: float = 1800.0) -> list[di
     return out
 
 
+def stamp_synth(docs: list[dict]) -> list[dict]:
+    """给回采子事件词条打 synthetic 标记（写在入口，别让下游各自判断）。"""
+    for d in docs or []:
+        if _is_synth_word(d.get("word")):
+            d["synthetic"] = True
+    return docs
+
+
+def _is_synth_word(word: str) -> bool:
+    """回采子事件词条（我们自己造的）→ 写入时就打 synthetic，别等下游判断。"""
+    return str(word or "").startswith("回采·")
+
+
 def plain_text(s: str) -> str:
     """HTML → 纯文本：删标签、解实体、压空白。**长度不变的意思也保住了**（不做截断）。
 

@@ -254,7 +254,8 @@ class Cluster:
     n_material: int = 0                   # 给了材料的帖数
     n_hedge: int = 0                      # 自己打了折扣的帖数
     n_stance: int = 0                     # 表态帖（反问/假设/祈使）：不算独立来源
-    cohesion: float = 0.0                 # 簇内平均 Jaccard
+    cohesion: float = 0.0                 # 簇内平均包含度（旧口径，保留对照）
+    center: float = 0.0                   # 簇内断言中心度（新口径，判定用它）
     n_anchor: int = 0                     # 带可核查锚点（时间/金额/机构/转述）的断言数
 
     @property
@@ -330,6 +331,35 @@ def _star_refine(groups: dict[int, list[int]],
             out[root] = keep
     return out
 
+
+
+def centroid_cohesion(keys: list[set], majority: float = 0.5) -> float:
+    """簇内「断言中心度」：先取多数帖都提到的名词当共识集，再看每条帖覆盖了多少。
+
+    **为什么换掉两两平均**：两两包含度奖励「逐字复读」——同一个说法换三种讲法，
+    两两相似度会被拉低到 0.3 以下，可它们明明是同一件事。中心度衡量的是
+    「大家是否围绕同一组核心词」，与措辞无关。
+
+    跨领域同一思路：主题模型的 topic coherence（C_v）、生物信息学的 consensus
+    sequence / motif coverage、图论的 degree centrality（对着共识节点的连边）、
+    社会选择里的 Fleiss' kappa（对同一「共同选项」的一致度）。
+
+    返回 0~1；`keys` 是每条帖的名词集合。
+    """
+    keys = [k for k in keys if k]
+    if not keys:
+        return 0.0
+    if len(keys) == 1:
+        return 1.0
+    cnt: dict[str, int] = {}
+    for k in keys:
+        for w in k:
+            cnt[w] = cnt.get(w, 0) + 1
+    need = max(1, int(len(keys) * majority) + (1 if len(keys) * majority % 1 else 0))
+    core = {w for w, c in cnt.items() if c >= need}
+    if not core:
+        return 0.0
+    return round(sum(len(k & core) / len(core) for k in keys) / len(keys), 3)
 
 def clusters(posts: list[dict], thr: float = CLUSTER_THR,
              min_chars: int = MIN_CHARS,
@@ -470,6 +500,7 @@ def clusters(posts: list[dict], thr: float = CLUSTER_THR,
             n_hedge=sum(1 for p in rows if is_hedged(p.get("text") or "")),
             n_stance=n_stance,
             cohesion=round(sum(sims) / len(sims), 3) if sims else 1.0,
+            center=centroid_cohesion([items[i][3] for i in idxs]),
             n_anchor=sum(1 for i in idxs if items[i][4]),
         )
         out.append(c)
@@ -519,7 +550,10 @@ class Verdict:
             "clusters": [
                 {"claim": c.claim[:120], "spread": c.spread, "posts": c.n_posts,
                  "material": c.n_material, "hedge": c.n_hedge,
-                 "cohesion": c.cohesion, "score": c.score}
+                 "cohesion": c.cohesion, "center": c.center, "score": c.score,
+                 # 2026-12-05：以前 detail 里没有 mid，审计表里「未核实」行的 mid
+                 # 一直是空数组——结论指不回原帖，读者无法复核。这里补上。
+                 "mids": [m for m in c.mids if m][:10]}
                 for c in self.clusters[:5]
             ],
         }
@@ -557,7 +591,11 @@ def tier(c: "Cluster", n_posts: int = 0) -> tuple[str, bool]:
     # 折中：弱断言可以进候选（claim_sentence_weak），但**单条弱断言永不单独成案** ——
     # 至少要两个人各自陈述，且其中一个人给了时间/金额/机构/转述来源之一。
     ok_claim = c.n_anchor >= 1 and c.n_posts >= 2
-    if c.spread >= need_s and c.cohesion >= SUSPECT_COH and ok_claim:
+    # 2026-12-05：加「可复核」硬条件 —— 簇里必须有 ≥2 条带 mid 的帖，
+    # 否则结论指不回原帖（审计表里那 7 条 mid 全空就是这么来的）。
+    _mids = [m for m in c.mids if m]
+    ok_evidence = len(_mids) >= 2
+    if c.spread >= need_s and c.cohesion >= SUSPECT_COH and ok_claim and ok_evidence:
         return VERDICT_HIT, True
     if c.spread >= need_c and c.cohesion >= CHECK_COH:
         return "需核查", False

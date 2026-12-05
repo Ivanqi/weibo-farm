@@ -426,6 +426,31 @@ def _dup_text_groups(rows: list[dict], min_shared: int = 3,
     out.sort(key=lambda g: (-g["low_n"], -g["n_uids"]))
     return out
 
+DISPATCH_ORG_SHARE = 0.50      # 同稿组里「政务+媒体+机构」占到这个比例 = 通稿分发，不是投放
+
+
+def split_dispatch(groups: list[dict]) -> tuple[list[dict], list[dict]]:
+    """把同稿组分成「通稿分发」与「其余」。
+
+    2026-12-05：鸿蒙那条例警的「批次」来自 4 个号发同一段政务通稿
+    （湘潭公安 / 吉林省总工会 / 天水发布 / 里的港湾）——这是通稿同步，
+    不是投放。判据不改的话，任何一次政务通稿都会被当成水军批次。
+    返回 (dispatch, rest)；组内 `org_share` 会写进组里供卡片引用。
+    """
+    try:
+        from src.account_kind import kind_of as _k
+    except Exception:                     # noqa: BLE001
+        _k = lambda n: "person"           # noqa: E731
+    dispatch, rest = [], []
+    for g in groups or []:
+        names = list(g.get("names") or [])
+        orgs = [n for n in names if _k(n) in ("gov", "media", "org")]
+        share = (len(orgs) / len(names)) if names else 0.0
+        g = dict(g, org_share=round(share, 2), org_n=len(orgs))
+        (dispatch if share >= DISPATCH_ORG_SHARE and len(names) >= 2 else rest).append(g)
+    return dispatch, rest
+
+
 def batch_signal(posts: list[dict], gap: int = UID_GAP, min_seg: int = MIN_SEG,
                  min_coverage: float = MIN_COVERAGE,
                  min_posts: int = MIN_POSTS) -> dict:
@@ -500,7 +525,10 @@ def batch_signal(posts: list[dict], gap: int = UID_GAP, min_seg: int = MIN_SEG,
                and (cov >= min_coverage or len(big[0]) >= min_seg))
     # 第二条路：没有连号段，但一批低粉号在发同一份文案。
     # 这条会抓到「号不是一批买的，但稿是一份发的」——同样属于投放。
-    hit_dup = bool(len(rows) >= min_posts and dup_low and n_dup_accounts >= 3
+    # 先剔掉「通稿分发」组（政务/媒体/机构占多数）——它们不是投放。
+    dispatch, dup_real = split_dispatch(dup_low)
+    n_dup_real = sum(int(g.get("n_uids") or 0) for g in dup_real)
+    hit_dup = bool(len(rows) >= min_posts and dup_real and n_dup_real >= 3
                    and dup_share >= 0.10)
     return {
         "n_posts": len(rows),
@@ -511,8 +539,10 @@ def batch_signal(posts: list[dict], gap: int = UID_GAP, min_seg: int = MIN_SEG,
         "batch_names": [str(p.get("name") or "")[:12] for p in batch_rows[:8]],
         "batch_kinds": b_kinds,
         "kinds": kinds,
-        "dup_groups": dup_low[:3],
-        "dup_accounts": n_dup_accounts,
+        "dup_groups": dup_real[:3],
+        "dup_accounts": n_dup_real,
+        # 通稿分发：同步是真的，但不是投放（2026-12-05）。卡上作为背景段列出。
+        "dispatch_groups": dispatch[:3],
         "dup_share": round(dup_share, 3),
         # 锚点：这批号共同转发的那条原帖（没有 seed 字段的老数据为空）
         "top_seed": top_seed,

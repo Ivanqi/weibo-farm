@@ -344,6 +344,17 @@ def render(c: dict, contrast: str = "") -> str:
             add("> %s" % SG.line(c["sig"]))
     except Exception as e:                                   # noqa: BLE001
         print("  [claim] 水军总闸渲染失败：%r" % (e,))
+    # 说法传记（用户 2026-12-05：卡太单调，要有「变化」与「对立面」）
+    try:
+        from src.evidence import biography as BG
+        A.extend(BG.lines(c.get("bio") or {}))
+        from src.evidence import pushers as PU
+        A.append("")
+        A.append("### 谁在推（可点开复核）")
+        A.append("")
+        A.extend(PU.lines(c.get("pushers") or {}))
+    except Exception as e:                                   # noqa: BLE001
+        print("  [claim] 传记渲染失败：%r" % (e,))
     add("")
     add("- **结构**：%s（强度 **%s**）" % (vd, level))
     first3 = d.get("first3") or []

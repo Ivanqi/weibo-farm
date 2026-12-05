@@ -348,7 +348,8 @@ def main() -> int:
                     for p in r["posts"]])
                 _docs = FS.fill(_docs)
                 if _docs:
-                    db.client["monitor"]["hot_posts"].insert_many(_docs)
+                    from src.mongo_store import stamp_synth
+                    db.client["monitor"]["hot_posts"].insert_many(stamp_synth(_docs))
                     # 粉丝数当**账号属性**存一份主数据：hot_posts 里 54% 的 0 是抓取缺失，
                     # 同一条 uid 只要有一次读到正数，之后所有缺失行都能补上。
                     for _d in _docs:

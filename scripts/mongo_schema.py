@@ -765,6 +765,12 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         # 锚点：一条判定必须能指出「指的是哪一件事」（2026-11-27 加）。
         "detail.anchor_offtopic": "锚点与本议题不相关（true 表示这批号转的原帖与本议题无关，该行降级为「同批号转发与本议题无关」，hit=False）。",
         "detail.anchor": "**这条判定指的是哪一件事**。空 {} = 没有共同锚点，卡里只能写单点证据。",
+        # promo 检测器（src/det_promo.py，2026-12-04）：kinds 的键是信号名，
+        # samples 的元素带命中的信号标签，两者都是动态键，必须用 `*` 通配。
+        "detail.ratio": "推广形态帖占比（0~1）：命中至少 3 个信号（动作/品牌/零赞/标签墙）的帖数 ÷ 样本帖数。",
+        "detail.kinds.*": "按信号类型分的帖数（动作 / 品牌 / 零赞 / 标签墙）。",
+        "detail.samples[]": "被判为推广形态的样帖（含 text/tags/uid）。",
+        "detail.samples[].tags": "该帖命中的信号列表（动作 / 品牌 / 零赞 / 标签墙）。",
         "detail.anchor.kind": "锚点种类：`seed`=这批号共同转发的原帖；`text`=同一个号反复发的那段话。",
         "detail.anchor.seed": "kind=seed 时的原帖 mid。",
         "detail.anchor.text": "kind=text 时被复读的那段正文（剥过 `//@`）。",
@@ -1372,5 +1378,162 @@ FIELD_DOC[("monitor", "debunk_items")] = {
 }
 COLL_DOC[("monitor", "debunk_items")] = "官方辟谣条目：由 scripts.debunk_scan 从 #联合辟谣# 日汇总拆出，用于和热搜说法配对"
 
+# ── monitor.events（事件族台账，2026-12-05 建）────────────────────────────
+FIELD_DOC.setdefault(("monitor", "events"), {}).update({
+    "key": "事件键（实体词或骨架指纹）",
+    "first_seen": "该事件第一次出现在库里（UTC datetime）",
+    "last_seen": "最近一次出现（UTC datetime）",
+    "updated_at": "这条记录被刷新时刻（UTC datetime）",
+    "n_posts": "累计帖数",
+    "n_uids": "累计不同账号数",
+    "n_words": "关联词条数（同一事件被切成几个热搜词）",
+    "words": "关联词条列表（按帖数降序）",
+    "per_day.*": "按天帖数（键是 MM-DD）",
+    "low_share": "低粉号（<500 或未知）占比",
+    "batch_share": "批次信号命中帖占比",
+    "formation_share": "阵型信号命中帖占比",
+    "repeater_share": "同号复读命中帖占比",
+    "sig": "六信号原始读数（嵌套，见 src/signals.py）",
+    "sig.n_posts": "样本帖数",
+    "sig.n_uids": "样本账号数",
+    "sig.repeater": "同号复读信号（True/False/None）",
+    "sig.repeater_n": "同号复读：同号发帖数",
+    "sig.repeater_uids": "同号复读：账号数",
+    "sig.formation": "阵型信号值",
+    "sig.formation_n": "阵型信号涉及的账号数",
+    "sig.coord": "共转簇信号",
+    "sig.coord_seeds": "共转簇涉及的原帖数",
+    "sig.cross": "跨帖号信号",
+    "sig.cross_share": "跨帖号占低粉号比例",
+    "sig.batch": "批次信号（True/False/None）",
+    "sig.batch_by": "批次判据来源（uid_segment / dup_text 等）",
+    "sig.batch_groups": "批次分组数",
+    "sig.batch_seed": "批次命中的锚点 mid",
+    "sig.batch_seed_n": "锚点下命中的帖数",
+    "sig.bots": "已核验自动化号信号",
+    "sig.bots_n": "名单内命中帖数",
+    "sig.bots_uids": "名单内命中账号数",
+    "sig.low_share": "低粉号占比（分母只算已知粉丝的号）",
+    "sig.low_n": "低粉号个数",
+    "sig.low_known": "粉丝已知的号个数",
+    "sig.low_share_src": "低粉占比的来源（cohort / fans_master / unknown）",
+    "sig.suppressed": "被抑制的信号及理由（如 dup_text 低粉不足）",
+})
+
+COLL_DOC[("monitor", "events")] = "事件档：一条事件 = 一批词条的集合（2026-12-05 建）"
+FIELD_DOC.setdefault(("monitor", "events"), {}).update({
+    "_id": "事件键（实体名，如 厉娜 / 黄仁勋）",
+    "key": "同上，便于按字段查",
+    "words": "这个事件下面的词条列表（词条是切片）",
+    "n_words": "词条数",
+    "n_posts": "合并去重后的帖数",
+    "n_uids": "去重后的账号数",
+    "first_seen": "事件最早一条帖的发布时间（epoch 秒）",
+    "last_seen": "事件最新一条帖的发布时间（epoch 秒）",
+    "per_day": "按日帖数 {mm-dd: n}",
+    "repeater_share": "复读账号数 / 总账号数（与规模无关，事件级只用比值）",
+    "batch_share": "连号段组数 / 总账号数",
+    "low_share": "低粉号（<500）占已知粉丝号的比例；未知不当 0",
+    "formation_share": "阵型账号数 / 总账号数",
+    "sig": "六信号的原始读数快照（与 signals() 同源）",
+    "updated_at": "本行重算时间（UTC）",
+})
+
+# `sig` 是六信号快照（嵌套 dict），字段名与 src/signals.py 一一对应。
+# 2026-12-05：不逐条手写，按同一份清单一起登记，避免以后加信号又漏。
+_SIG_KEYS = ("n_posts", "n_uids", "repeater", "repeater_n", "repeater_uids",
+             "formation", "formation_n", "coord", "coord_seeds", "cross",
+             "cross_share", "low_n", "low_known", "low_share", "low_share_src",
+             "batch", "batch_by", "batch_seed", "batch_seed_n", "batch_groups",
+             "bots", "bots_n", "bots_uids")
+for _k in _SIG_KEYS:
+    FIELD_DOC.setdefault(("monitor", "events"), {})["sig." + _k] = (
+        "六信号快照：%s（含义见 src/signals.py 同名键）" % _k)
+
+# `sig` 是六信号快照（嵌套 dict），字段名与 src/signals.py 一一对应。
+# 2026-12-05：按同一份清单一起登记，避免以后加信号又漏（此前手工登记 15 个顶层键，
+# 嵌套的 sig.* 全漏，preflight 因此红了两次）。
+_SIG_KEYS = ("n_posts", "n_uids", "repeater", "repeater_n", "repeater_uids",
+             "formation", "formation_n", "coord", "coord_seeds", "cross",
+             "cross_share", "low_n", "low_known", "low_share", "low_share_src",
+             "batch", "batch_by", "batch_seed", "batch_seed_n", "batch_groups",
+             "bots", "bots_n", "bots_uids")
+for _k in _SIG_KEYS:
+    FIELD_DOC.setdefault(("monitor", "events"), {})["sig." + _k] = (
+        "六信号快照：%s（含义见 src/signals.py 同名键）" % _k)
+
+
+FIELD_DOC.setdefault(("monitor", "family_pool"), {}).update({
+    "family": "族键（如 厉娜）", "mid": "微博 mid", "text": "正文（截 600 字）",
+    "when_ts": "发布时间（epoch 秒）", "name": "发帖人昵称",
+    "shared": "与同族正文的最高 4-gram 相似度", "beacons": "命中的同族实体词",
+    "added": "入池时刻", "consumed": "是否已并入子事件词条", "word": "子事件词条名",
+})
+
+FIELD_DOC.setdefault(("spam", "*"), {}).update({
+    "detail.anchor.names": "锚点那批号的昵称（与 detail.anchor.uids 对应）",
+    "detail.batch.dispatch_groups": "被判为通稿分发的同稿组（机构号占比 ≥50%，不计入批次判据）",
+    "detail.batch.dispatch_groups[].text": "这一组共用的话术片段",
+    "detail.batch.dispatch_groups[].uids": "组内账号 uid",
+    "detail.batch.dispatch_groups[].names": "组内账号昵称",
+    "detail.batch.dispatch_groups[].n_uids": "组内账号数",
+    "detail.batch.dispatch_groups[].n_posts": "组内帖数",
+    "detail.batch.dispatch_groups[].low_n": "组内低粉号数（粉丝 <100）",
+    "detail.batch.dispatch_groups[].org_n": "组内机构/政务/媒体号数",
+    "detail.batch.dispatch_groups[].org_share": "组内机构号占比（≥0.5 判分发）",
+    "detail.batch.dup_groups[].org_n": "同稿组内机构号数",
+    "detail.batch.dup_groups[].org_share": "同稿组内机构号占比",
+    "detail.batch.near_cases[].dup_groups[].org_n": "近邻案件同稿组的机构号数",
+    "detail.batch.near_cases[].dup_groups[].org_share": "近邻案件同稿组的机构号占比",
+})
+
+FIELD_DOC.setdefault(("spam", "*"), {}).update({
+    "detail.batch.dispatch_groups": "被判通稿分发（机构占比 ≥50%）的同稿组，不计入批次判据",
+    "detail.batch.near_cases[].dup_groups[].org_n": "近邻案件同稿组里的机构号数",
+    "detail.batch.near_cases[].dup_groups[].org_share": "近邻案件同稿组机构号占比",
+    "detail.clusters[].center": "簇代表句（簇内最常见的那句话）",
+    "detail.clusters[].mids": "簇内帖 mid 列表",
+})
+
+FIELD_DOC.setdefault(("rumor", "*"), {}).update({
+    "detail.clusters[].center": "簇代表句（谣言线：簇内最常见的说法）",
+    "detail.clusters[].mids": "簇内帖 mid 列表",
+    "detail.clusters[].n_anchor": "簇内带锚点（数字/机构/引语）的断言句数",
+})
+
+FIELD_DOC.setdefault(("monitor", "verdicts"), {}).update({
+    "detail.batch.dispatch_groups": "被判通稿分发（机构占比 ≥50%）的同稿组，不计入批次判据",
+    "detail.batch.near_cases[].dup_groups[].org_n": "近邻案件同稿组里的机构号数",
+    "detail.batch.near_cases[].dup_groups[].org_share": "近邻案件同稿组机构号占比",
+})
+
+# 共用 detail 键：多条线都会写这些嵌套字段（cluster / batch / anchor），
+# 一次登记所有出现的 (db, coll) 组合，避免「补一处又漏一处」(2026-12-06)。
+_COMMON_DETAIL = {
+    "detail.clusters[].center": "簇代表句",
+    "detail.clusters[].mids": "簇内帖 mid 列表",
+    "detail.clusters[].n_anchor": "簇内带锚点的断言句数",
+    "detail.batch.dispatch_groups": "被判通稿分发的同稿组（不计入批次判据）",
+    "detail.batch.near_cases[].dup_groups[].org_n": "近邻同稿组的机构号数",
+    "detail.batch.near_cases[].dup_groups[].org_share": "近邻同稿组机构号占比",
+}
+for _k in (("spam", "*"), ("rumor", "*"), ("whistle", "*"),
+           ("monitor", "verdicts")):
+    FIELD_DOC.setdefault(_k, {}).update(_COMMON_DETAIL)
+
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# 2026-12-06：补登 家族回采池（family_pool）与新加的 dispatch/anchor 字段
+
+FIELD_DOC.setdefault(("spam", "*"), {}).update({
+    "detail.anchor.names": "锚点那批号的昵称",
+    "detail.batch.dispatch_groups": "被判为通稿分发的同稿组（不计入批次判据）",
+    "detail.batch.dispatch_groups[].low_n": "组内低粉号数",
+    "detail.batch.dispatch_groups[].n_posts": "组内帖数",
+    "detail.batch.dispatch_groups[].n_uids": "组内账号数",
+    "detail.batch.dispatch_groups[].names": "组内账号昵称",
+    "detail.batch.dispatch_groups[].org_n": "组内机构号数",
+    "detail.batch.dispatch_groups[].org_share": "组内机构号占比",
+})

@@ -183,7 +183,15 @@ def validate(kind: str, data: dict) -> None:
 # 2026-12-03 用户定：对外只出三种卡（buzz 热搜 / spam 议题 / claim 说法）。
 # 其余卡型（heat/event/actor/uids/dup/reg/tagstuff/…）代码保留，但默认不再落盘，
 # 用 CARD_KINDS 环境变量可临时放开（调试用）。
-ALLOWED_KINDS = {k.strip() for k in os.environ.get("CARD_KINDS", "buzz,spam,claim").split(",") if k.strip()}
+# 2026-12-04 修：spam 线的议题卡**卡型叫 `subject`**（渲染成「议题案卷 / 议题台账」），
+# 不是 `spam`。上一版把 kind 当成线名写进白名单，结果 `scripts.evidence` 每天照旧跑、
+# 照旧打印「scripts.evidence 完成 · 72s」，但每张议题卡都命中「卡型 subject 已停用」
+# 并静默不写文件 —— 一整天 0 张 spam 卡、日志全绿、退出码 0（B 类：安静地给出错误结果）。
+# 现在白名单按**卡型**列：buzz（词条卡）/ claim（说法卡）/ subject（议题案卷或台账）。
+# tagstuff（模板化贴标号）是用户每天定时要的账号级卡，不在收敛范围内，故留在白名单。
+ALLOWED_KINDS = {k.strip() for k in
+                 os.environ.get("CARD_KINDS", "buzz,subject,claim,tagstuff").split(",")
+                 if k.strip()}
 
 LEGACY_KINDS = {"dup", "reg", "tagstuff", "uids", "gen", "matrix", "boost",
                 # 2026-11-30：事件线（词条级判定，正负结论都出卡）。正文由
@@ -298,7 +306,7 @@ def raw(
     card = Card(kind, subject, verdict or "", scale or "", body)
     if kind not in ALLOWED_KINDS:
         card.no_write = True          # 只出 buzz/spam/claim，其余卡型不落盘
-        print("  卡型 %s 已停用（只出 buzz/spam/claim）—— 本次不写文件" % kind)
+        print("  卡型 %s 已停用（只出 buzz/subject/claim）—— 本次不写文件" % kind)
     card.uid = uid  # type: ignore[attr-defined]
     if mids is not None:
         card.mids = [str(m) for m in mids if m]  # type: ignore[attr-defined]
@@ -321,11 +329,19 @@ def build(
         raise KeyError("未登记的卡型 %r（加进 pipeline.KINDS）" % kind)
     # 契约先过再渲染：缺键/类型错一次报全，不要等到渲染到一半才 KeyError（R22）
     validate(kind, data)
+    # `at` / `evidence_key` 属于**卡片身份**，不属于渲染数据：以前它们被塞进
+    # `**over` 一起传给 render()，render 有 `**kw` 就悄悄吞掉，卡片日期因此
+    # 一直取「现在」或取证据帖日期 —— 2026-12-04 的 buzz 卡落到 3 天前目录
+    # 就是这个原因（`at=` 传了、但根本没人接）。这里先摘出来。
+    at = over.pop("at", None)
+    ev_key = over.pop("evidence_key", None)
     body = render(kind, data, **over)
     # 卡片身份证（2026-12-02）：uid 只由「卡型 + 被观察对象」决定（R1）。
     body, uid = _stamp_uid(kind, subject, body)
-    card = Card(kind, subject, verdict or "", scale or "", body)
+    card = Card(kind, subject, verdict or "", scale or "", body, at=at)
     card.uid = uid  # type: ignore[attr-defined]
+    if ev_key:
+        card.evidence_key = ev_key  # type: ignore[attr-defined]
     if mids is not None:
         card.mids = [str(m) for m in mids if m]  # type: ignore[attr-defined]
     return card

@@ -454,7 +454,34 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     except Exception as e:                               # noqa: BLE001
         safe.skip(__file__, e)
 
+    # 事件族（2026-12-05）：词条是切片，一条事件会被切成几十个词条
+    _fam = None
+    try:
+        from src import eventfamily as EF
+        if db is not None:
+            _f = EF.family_of(db, d.get("kw") or "")
+            if _f:
+                _fam = {"lines": EF.lines(_f, d.get("kw") or ""), "key": _f[0],
+                        "idx": _f[1], "total": _f[2]}
+    except Exception as e:                     # noqa: BLE001
+        print("  [buzz] 事件族失败：%r" % (e,))
+
+
+    # 因果假设账本（零请求，只用本卡全样本）：把"有人在说的因果"按假设分组，
+    # 并单列"官方有没有给原因"。**不推断因果**，见 src/causal.py 的 docstring。
+    _causal = None
+    try:
+        from src import causal as CL
+        _led = CL.ledger(posts, limit=400)
+        _cl = CL.lines(_led)
+        if _cl:
+            _causal = {"lines": _cl, "n_conn": _led.get("n_conn", 0)}
+    except Exception as e:
+        print("  [buzz] 因果账本失败：%r" % (e,))
+
     return {
+        "family": _fam,
+        "causal": _causal,
         "kw": d["kw"], "at": d["at"], "n": d["n"], "name_gram": gram, "hist": hist,
         "buckets": buckets,
         # 同文重复率：与基线同口径（4-gram 精确去重，不聚类）
@@ -476,6 +503,11 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         # 全样本：§1.5 的「谁受益」与「可点开复核的号」要按整批算，
         # 只给前 20 条会把占比算偏（2026-12-01 加）。
         "sample": posts,
+        # 同栈号画像（2026-12-04）：按每帖正文里的 #话题# 前两个分组，
+        # 看有没有一拨号挂同一对标签（粉丝团/任务号的典型形态）。
+        # 零请求，只读本卡样本。
+        "stacks": _PR.stacks([dict(x, fans=x.get("followers") or x.get("fans"))
+                              for x in posts]),
         # 词条是个「话题桶」，里面混着广告/新闻/牢骚。首发时序只能对**同一件事**谈，
         # 所以先把桶拆成说法簇（复用 src.claims 的 4-gram + 并查集），
         # 卡片只对最大那一簇排时间线，其余簇单列（2026-11-28 用户提问：
@@ -552,7 +584,26 @@ def render(c: dict, contrast: str = "") -> str:
     A("")
 
     # ── 0 结论
+    # 注意：事件族两行必须放在 `## 0. 结论` **之后**——`Card.strip_head()` 会剥掉
+    # 「第一个 H1 到首个 `## `」之间的全部内容，放前面会被无声吞掉（2026-12-05 踩过）。
     A("## 0. 结论")
+    _fam = c.get("family") or {}
+    for _ln in (_fam.get("lines") or []):
+        A(_ln)
+    if _fam.get("lines"):
+        A("")
+    elif not _fam.get("key"):
+        # 拿不到族有两种情况：①库里只有这 1 个相关词条 ②它接的那件事我们根本没采到。
+        # 两者都必须说出来——以前什么都不印，读者分不清「没有前情」与「我们没看见」。
+        A("> 事件族：**未建立** —— 库里没有可接的前情词条。可能是这件事只上过一次热搜，"
+          "也可能是前情事件没进我们的采集面（我们只看热搜榜 + 16 个议题 + 哨点直搜词）。")
+        A("")
+    # 因果假设账本（2026-12-05）：把语料里"有人在说的因果"抽出来按假设分组，
+    # 并单列"官方有没有给原因"这个结构事实。**不推断因果**，理由写在模块 docstring。
+    for _ln in (c.get("causal") or {}).get("lines") or []:
+        A(_ln)
+    if (c.get("causal") or {}).get("lines"):
+        A("")
     for _ln in bluf_lines(c):
         A(_ln)
     _bl = baseline_lines(c)
@@ -1030,6 +1081,22 @@ def render(c: dict, contrast: str = "") -> str:
         A("**这批号的时间跨度只有 %s 分钟**——人做不到「各自独立地」在 %s 分钟内发同一套标签栈。"
           % (c["span_min"], c["span_min"]))
     A("")
+
+    # ── 3.5 同栈号画像
+    # 2026-12-04：以前「没栈」就整节不印，读者无法区分「没有这回事」与
+    # 「这次样本没抓到」——同一词条隔一小时跑，有没有这一节会不一样。
+    # 所以没栈时也印一行，把「没有」说清楚。
+    _st = c.get("stacks") or []
+    if _st:
+        A(_PR.stack_lines(_st))
+        A("")
+    else:
+        A("### 同栈号画像")
+        A("")
+        A("本次样本里**没有 ≥3 个号共用同一对话题标签**——这一节只在有栈时才给出号码明细。")
+        A("注意：这说的是「这批帖里没有」，不是「这件事没有粉丝团在带」；换一小时抓，"
+          "样本变了结论可能变。")
+        A("")
 
     # ── 4 同稿
     A("## 4. 同稿（4-gram 包含率 ≥0.5 的号）")

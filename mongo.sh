@@ -158,6 +158,7 @@ case "$cmd" in
     # 说法卡：谁在推、用哪些号、推什么（转发链落库到 monitor.diffusion_edges）
     exec "$PY" -u -m scripts.claim_card "$@"
     ;;
+  ev|event|事件)      exec "$PY" -u -m scripts.event_list "$@" ;;
   promo|推广)
     # 推广占比：哪几个议题的广告成分最重（promo 检测器写的议题级判定）
     exec "$PY" -u -m scripts.promo_view "$@"

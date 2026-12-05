@@ -72,6 +72,50 @@ SYSTEM = """你在模仿一个普通微博用户留评论。他的特点：话�
 只输出 JSON：{"gist": "这条微博到底在说什么（一句话，20 字内）", "comment": "评论", "anchor": "你抓住的正文里的那个点（10 字内）", "stance": "你的判断（一句话）"}""" % "\n".join(
     "- %s（%s）" % (s, why) for s, why in SHOTS)
 
+# ── 人物属性（2026-12-05：养号号加「串子」属性）──────────────────────────
+# 「串子」= 用对方的逻辑一路推到荒谬处，把话递回去，让对方自己接不住；
+# 不靠骂人、不靠编事实，靠归谬 + 反问 + 半真半假的认真。
+# 边界：不骂人、不人身攻击、不造谣编数字、不冒充对方阵营陈述假事实、不涉政治。
+PERSONAS = {
+    "normal": [],
+    "chuanzi": [
+        "用对方的逻辑往下推一步，推到他自己也不认的地方（归谬，不点名不骂人）",
+        "先顺着夸一句，紧接着把那个夸奖变成反问，让人回味过来是在戳",
+        "假装认真求解，问一个对方答不上来的具体细节",
+        "用一句「那照这么说」把对方观点接过去，接出一个更极端的结论",
+    ],
+}
+
+PERSONA_HINT = """这一条要带「串子」味：**用对方自己的逻辑推到荒谬处，再把话递回去**。
+先认可他的前半句，再用「那照这么说」推到一个他也不会认的结论；
+或者假装很认真地问一个他答不上来的细节。语气可以欠一点，但不许骂人、
+不许编数字、不许冒充对方阵营去陈述假事实——串子靠逻辑让人接不住，不靠脏话。"""
+
+
+def persona() -> str:
+    """当前人物属性：COMMENT_PERSONA 优先，其次 config 的 comment.persona。"""
+    v = (os.environ.get("COMMENT_PERSONA") or "").strip()
+    if v:
+        return v
+    try:
+        from src.config import load as _load
+        cfg = _load() or {}
+        v = ((cfg.get("comment") or {}).get("persona") or "").strip()
+    except Exception:                                  # noqa: BLE001
+        from src.safe import skip as _skip
+        _skip(__file__, None)
+        v = ""
+    return v or "normal"
+
+
+def _styles_for(p: str) -> list[str]:
+    return STYLES + (PERSONAS.get(p) or [])
+
+
+def _system() -> str:
+    return SYSTEM + "\n\n" + PERSONA_HINT if persona() == "chuanzi" else SYSTEM
+
+
 STYLES = [
     "温和地反驳主流看法，说清你为什么不同意",
     "指出一个别人都没说的点，带一点刺",
@@ -87,6 +131,9 @@ _DUAL_Q = re.compile(r"是.{1,12}还是.{1,12}[?？]")
 # 「和稀泥」型：看着像观点，其实谁都没得罪，没人会点赞
 _WISHY = re.compile(r"值得思考|见仁见智|不好说|因人而异|各有各|理性看待|多一份理解|都比较难|都有道理")
 # 有立场/说理的痕迹，用来在多个候选里挑「更像人说的那句」
+# 串子最容易越界的两件事：编来历、编数字（等于造谣）
+_TROLL_BAD = re.compile(r"我朋友|我同学|我同事|内部消息|据说|听说.{0,6}\d")
+
 _OPINION = re.compile(r"我倒|说白了|问题是|不就|说句|有一说一|我觉得|讲真|老实说|凭啥|凭什么|"
                       r"毕竟|不然|否则|才|就是|哪|谁|敢|别")
 
@@ -171,7 +218,7 @@ def _ask(body: str, author: str, style: str, timeout: int) -> tuple[str, str, st
         headers={"Authorization": f"Bearer {_key()}",
                  "Content-Type": "application/json"},
         json={"model": MODEL,
-              "messages": [{"role": "system", "content": SYSTEM},
+              "messages": [{"role": "system", "content": _system()},
                            {"role": "user", "content": user}],
               "temperature": 1.0,
               "response_format": {"type": "json_object"}},
@@ -203,13 +250,14 @@ def compose(post_text: str, author: str = "", retries: int = 3,
     except Exception as e:  # noqa: BLE001
         return None, f"requests 不可用: {e}"
 
+    _persona = persona()
     body = text[:600]
     best: tuple[int, str, str, str] | None = None
     last = ""
     tries = 0
     while tries < max(1, retries) and (best is None or tries < pick):
         tries += 1
-        style = random.choice(STYLES)
+        style = random.choice(_styles_for(_persona))
         try:
             c, anchor, stance, gist = _ask(body, author, style, timeout)
         except Exception as e:  # noqa: BLE001
@@ -222,6 +270,8 @@ def compose(post_text: str, author: str = "", retries: int = 3,
             log.info("  %s", last[:60])
             continue
         why = _reject(c, text)
+        if not why and _persona == "chuanzi" and _TROLL_BAD.search(c):
+            why = "串子不许编来历/数字（会变成造谣）"
         if why:
             last = f"{why}: {c}"
             log.info("  评论不合规（%s），重写", last[:60])

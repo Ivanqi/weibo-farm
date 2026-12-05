@@ -176,6 +176,13 @@ def _fresh_map(db, hours: float) -> dict:
     return out
 
 
+# 2026-12-04：游戏代肝/卖号/陪玩/组队这类「商业服务词」不是舆论协同，
+# 原神卡 138 帖里锚点其实是同一个号连发 7 条代肝广告（相似度 1.00）。
+SERVICE_WORDS = {
+    "代肝", "代练", "陪玩", "接单", "蹲蹲", "收号", "出号", "卖号", "账号", "开黑",
+    "组队", "上分", "冲榜", "托管", "包出", "闪卡", "卡池", "抽卡", "养成",
+}
+
 CATEGORY_WORDS = {
     "控评", "领券", "好价", "百亿补贴", "补贴", "优惠", "促销", "券", "折扣", "免单", "上新",
     "预售", "开票", "票房", "收视", "收视率", "豆瓣", "豆瓣评分", "超话", "打榜", "冲榜",
@@ -413,7 +420,11 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
 
 def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
              reg: bool = False, reg_budget: int = 0, reg_cache=None,
-             layers: int = 0, demog: int = 0) -> dict:
+             layers: int = 0, demog: int = 0, force: bool = False) -> dict:
+    # 品类词/意图词不是「一件事」：一张卡里会混进互不相关的主体（见 --force 说明）。
+    # 定时链路已在 candidates() 过滤，这里拦**手工 --word**。
+    if word in CATEGORY_WORDS and not force:
+        return {"word": word, "skipped": "品类词/意图词不是一件事（要出卡加 --force）"}
     d = HP.probe(word, pages=pages)
     # 出卡口径改由游标决定（2026-12-01）：墙钟阈值分不清「采样稀疏」与「事件已结束」，
     # 而游标问的是「自上一张卡以来有没有新东西」。见 src/cardcursors.py。
@@ -524,7 +535,11 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
     _line_cursor = CC.line(_cinfo)
     if _line_cursor:
         c["cursor_line"] = _line_cursor
-    card = PL.build("buzz", word, c, verdict, scale, contrast=True)
+    # 卡片日期钉在今天：正文里的时间全是证据帖的，若让卡片自己推断日期，
+    # 一条关于 3 天前事件的词条会落到 3 天前的目录（2026-12-04 实测）。
+    import datetime as _dt
+    _at = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8)))
+    card = PL.build("buzz", word, c, verdict, scale, contrast=True, at=_at)
     if db is not None:
         CC.set_(db, _ek, _all, path=str(getattr(card, "path", "") or ""),
                 day=str(getattr(card, "day", "") or ""))
@@ -566,6 +581,10 @@ def main() -> int:
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--reg", action="store_true", help="核验账号注册日（同注册日成群）")
     ap.add_argument("--reg-budget", type=int, default=0, help="本轮最多核几个号")
+    ap.add_argument("--force", action="store_true",
+                    help="强制为品类词/意图词（代言、好价、控评…）出卡：这类词不是一件事，"
+                         "卡里会混进互不相关的主体（2026-12-04 代言卡同时出现麦特影业与"
+                         "周深云南白药），默认拒绝。")
     # 转发链与画像：不定时抓，卡片上「转发者画像 / 互动者画像」永远是 0 号。
     # 每条词 2 条帖 × 1 页转发 ≈ 2~4 个请求，画像 <= 12 个号（命中缓存就不发请求）。
     ap.add_argument("--layers", type=int, default=0, help="抓几条帖的转发链（0=不抓）")
@@ -598,7 +617,7 @@ def main() -> int:
             left = per_word if args.reg else 0
             info = one_word(w, args.pages, not args.no_write, db,
                             reg=args.reg, reg_budget=left, reg_cache=reg_cache,
-                            layers=args.layers, demog=args.demog)
+                            layers=args.layers, demog=args.demog, force=args.force)
             if args.reg and reg_cache is not None:
                 used = len(reg_cache)
         except Exception as e:                        # noqa: BLE001

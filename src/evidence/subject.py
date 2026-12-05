@@ -48,6 +48,7 @@ from src.mongo_store import parse_when
 from src.evidence.card import dbref  # 统一 MongoStore / Database
 from src import safe
 from src import times as T
+from src import claims as CL
 
 def _s(v, nd: int = 3) -> str:
     if isinstance(v, float):
@@ -394,6 +395,28 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
         }
     # 文本锚点：没有共同原帖，但有一个号在反复发同一段（推广号）。
     # 这时锚点是那段文本，证据帖取「发过这段的号」在本窗口里的帖。
+    # 同稿组锚点：一批号发同一段话（常见于通稿搬运与荐股话术）。
+    # 这类案子**没有原始帖**，所以「锚点」是一段文本 + 那批号；证据帖取「发过这段的那批号」。
+    if not seed_mid and a_kind == "dup" and anc_raw.get("text"):
+        _txt = str(anc_raw.get("text") or "").strip()
+        _uids = {str(u) for u in (anc_raw.get("uids") or [])}
+        _sh = CL.shingles(CL.norm(_txt))
+        def _sim(p):                       # 同一段话的判据：4-gram Jaccard ≥0.45
+            a = CL.shingles(CL.norm(str(p.get("text") or "")))
+            return bool(a and _sh) and len(a & _sh) / max(1, len(a | _sh)) >= 0.45
+        _hit = [p for p in batch_posts
+                if str(p.get("uid") or "") in _uids or _sim(p)]
+        anchor = {
+            "kind": "dup", "seed": "", "text": _txt,
+            "uids": [str(u) for u in (anc_raw.get("uids") or [])],
+            "names": list(anc_raw.get("names") or []),
+            "n_uids": int(anc_raw.get("n_uids") or 0),
+            "n_posts": int(anc_raw.get("n_posts") or 0),
+            "name": (list(anc_raw.get("names") or [""]) or [""])[0],
+            "url": "", "known": bool(_hit),
+        }
+        anchor_posts = _hit
+
     if not seed_mid and a_kind == "text" and anc_raw.get("text"):
         _uids = {str(anc_raw.get("uid") or "")}
         _hit = [p for p in batch_posts if str(p.get("uid") or "") in _uids]
@@ -1051,6 +1074,22 @@ def render_case(c: dict) -> str:
     w("> 「有迹象」= 这条判据自己看得到东西，**不是报警**；报警要求多条同时成立。")
     w("")
 
+    # ── 2.5 通稿分发（同步是真的，但不是投放）
+    _dgs = (c.get("detail") or {}).get("dispatch_groups") or []
+    if _dgs:
+        w("### 通稿分发（同步是真的，但不是投放）")
+        w("")
+        w("这批号的正文**逐字相同**，但成员是政务号 / 媒体 / 机构 ——"
+          "同一份通稿各自转发，是发布流程，不是投放。它们**不计入批次判据**。")
+        w("")
+        w("| 号 | 机构占比 | 同一段话 |")
+        w("|---|---|---|")
+        for g in _dgs[:3]:
+            _nm = "、".join((g.get("names") or [])[:4]) or "-"
+            _tx = (g.get("text") or "").replace("|", "/")[:60]
+            w("| %s | %d%% | %s |" % (_nm, int(round(100 * float(g.get("org_share") or 0))), _tx))
+        w("")
+
     w("## 3. 这些号是谁")
     w("")
     ks = c.get("kinds") or {}
@@ -1392,6 +1431,6 @@ def render(c: dict) -> str:
     if not c.get("ok"):
         return "（没有这条判定：%s）" % c.get("why")
     anc = c.get("anchor") or {}
-    if anc.get("seed") or anc.get("kind") == "text":
+    if anc.get("seed") or anc.get("kind") in ("text", "dup"):
         return render_case(c)
     return render_ledger(c)

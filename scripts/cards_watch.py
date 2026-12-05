@@ -307,7 +307,8 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
                young: bool = False, outcome: bool = False,
                uids: bool = False, mature: bool = False,
                domains: bool = False, scav: bool = False,
-               dcard: bool = False, heat: bool = False) -> None:
+               dcard: bool = False, heat: bool = False,
+               units: bool = False) -> None:
     # 0. 交互式出卡让路：`touch data/.cards_pause` 期间本进程整轮跳过。
     #    为什么需要：card 车道只有 0.136 qps（≈7 秒/令牌），后台每轮要 40~80 个令牌，
     #    人手动重出一张卡时会被它抽干桶 —— 实测一张 20 条帖的 buzz 卡等了 16 分钟
@@ -318,6 +319,10 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
         return
     # 0.1 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
+    # 0.5 词条级判定扫描：零网络请求，只写 spam 判定行（不出卡，卡由第 1 步统一出）
+    if units:
+        _run(["scripts.unit_scan", "--limit", os.environ.get("CARDS_UNITS", "30"),
+              "--hours", "24", "--no-card"], timeout=1800.0)
     # 1. 议题卡：纯读库，几乎不耗时
     # 2026-12-01：不再加 --alarms —— 每个被监测单元每天出一张卡（结论可为「未发现」），
     # 卡数从「报警的 5 个议题」变成「有判定行的全部单元」。--latest 只是防雪崩。
@@ -427,6 +432,8 @@ def main() -> int:
                     help="热搜抽象帖成熟度回填间隔秒（0=不做）；默认 6 小时 40 条")
     ap.add_argument("--domcard-every", type=float, default=0,
                     help="领域打法卡间隔秒（每轮 1 张，零请求，0=不做）")
+    ap.add_argument("--units-every", type=float, default=21600,
+                    help="词条级判定扫描间隔秒（0=不做）：只写判定行，不出卡")
     ap.add_argument("--scavenge-every", type=float, default=21600,
                     help="按券词/福利词搜一轮的间隔秒（0=不做）；6 个词约 20 秒")
     ap.add_argument("--domains-every", type=float, default=86400,
@@ -445,6 +452,7 @@ def main() -> int:
     last_domains = 0.0
     last_scav = 0.0
     last_dcard = 0.0
+    last_units = 0.0
     while True:
         if os.path.exists(STOP_FILE):
             _log("看到 data/.cards_stop → 退出")
@@ -460,7 +468,10 @@ def main() -> int:
         # 会把 card 车道塞满（实测出现过桶里长期 39/40 的积压），
         # 后面轮次排队、超时的子任务还被 timeout 掐断 → 产出一张卡都记不上。
         # 所以按优先级只放一件过去，其余保持「未跑」状态（last_* 不动），下一轮再来。
-        PRIORITY = ("cl", "yg", "oc", "mt", "ud", "dc", "vet")
+        # "us" = 词条级判定扫描（scripts/unit_scan --no-card）：零网络请求，
+        # 只写 spam 判定行。2026-12-05 事故：它一直没接定时，昨天 372 行判定
+        # 是手工跑的，今天只有 monitor 那 6 个对象 → spam 卡从 30 张掉到 8 张。
+        PRIORITY = ("cl", "yg", "oc", "mt", "ud", "us", "dc", "vet")
         due = {
             "vet": a.vet_every > 0 and (now - last_vet) >= a.vet_every,
             "words": False,          # 已废弃：词条卡搬到 scripts/words_watch.py
@@ -472,6 +483,7 @@ def main() -> int:
             "sc": a.scavenge_every > 0 and (now - last_scav) >= a.scavenge_every,
             "dm": a.domains_every > 0 and (now - last_domains) >= a.domains_every,
             "dc": a.domcard_every > 0 and (now - last_dcard) >= a.domcard_every,
+            "us": a.units_every > 0 and (now - last_units) >= a.units_every,
         }
         # 领域打法卡是零请求的（只读库，~10 秒），不该和「说法卡/补料」抢那一个名额：
         # 它在 PRIORITY 里排第 6，实测一晚上都被 cl/yg 压着永远轮不到。先把它捞出来。
@@ -484,6 +496,7 @@ def main() -> int:
         dm = bool(due.get("dm"))
         sc = bool(due.get("sc"))
         dc = bool(due.get("dc")) or _dc_keep
+        us = bool(due.get("us")) and not any((cl, yg, oc, mt, ud))
         heat_due = a.heat_every > 0 and (now - last_heat) >= a.heat_every
         if heat_due:
             last_heat = now
@@ -505,9 +518,11 @@ def main() -> int:
             last_scav = now
         if dc:
             last_dcard = now
+        if us:
+            last_units = now
         t0 = time.time()
         round_once(vet, words, cl, yg, oc, ud, mt, dm, sc, dc,
-                   heat=heat_due)
+                   heat=heat_due, units=us)
         try:
             from src import heartbeat as HB
             HB.beat("cards", items_out=int(CARDS_MADE.get("n", 0)),

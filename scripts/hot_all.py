@@ -106,11 +106,15 @@ def main() -> int:
             if rc == 0:
                 n_stream = 1
         if once or now - last_snap >= SNAP_EVERY:
+            # 2026-12-05：timeout 300 秒不够 —— 带 --collect 时拍榜+采集会超过 5 分钟，
+            # 子进程被杀后 rc≠0、又不打日志，表现成「一小时没拍过快照」且无人发现。
             rc = _run("scripts.hot_watch",
-                      ["--limit", SNAP_LIMIT, "--collect", SNAP_COLLECT], timeout=300)
+                      ["--limit", SNAP_LIMIT, "--collect", SNAP_COLLECT], timeout=900)
             last_snap = time.time()
             if rc == 0:
                 n_snap = 1
+            else:
+                print("拍榜失败 rc=%s（超时或异常，下一轮 %ds 后重试）" % (rc, SNAP_EVERY))
         # items_out 用「跑成的子任务数」而不是条文数：节流跳过与去重跳过都算跑成。
         # 2026-11-29：**两个子任务都还没到点**时不写条目数（items=None），
         # 否则这个 20 秒一圈的轮询每轮都记「0 产出」，zero_streak 立刻到 3，

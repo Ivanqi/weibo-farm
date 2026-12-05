@@ -47,6 +47,13 @@ def new_rows(rows, last_max_pub: float) -> list:
 
 def decide(db, key: str, rows, min_new: int = MIN_NEW) -> tuple:
     """(要不要出卡, 理由, 游标信息)。理由字符串直接印在日志/卡上给人看。"""
+    # CARD_MIN_NEW=0 → 任何有样本的词都放行（手工重出卡用；默认走各自门槛）
+    _env_min = __import__("os").environ.get("CARD_MIN_NEW")
+    if _env_min is not None:
+        try:
+            min_new = int(_env_min)
+        except ValueError as e:   # 环境变量写错就当没写
+            safe.skip(__file__, e)
     cur = get(db, key)
     last = float(cur.get("last_max_pub") or 0.0)
     fresh = new_rows(rows, last)

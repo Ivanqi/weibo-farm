@@ -51,6 +51,13 @@ def render(s: dict, hours: float) -> str:
     return "\n".join(L)
 
 
+def _now():
+    """出卡时刻（东八区）——卡按「什么时候生成的」归档，不按证据帖的日期。"""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    return _dt.datetime.now(ZoneInfo("Asia/Shanghai"))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--hours", type=float, default=24)
@@ -73,7 +80,8 @@ def main() -> int:
         if a.write and s["n_flagged"]:
             c = PL.raw("tagstuff", "热榜贴标号（近 %g 小时）" % a.hours, render(s, a.hours),
                        "tagstuff",
-                       "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]))
+                       "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]),
+                       at=_now())
             c.write(db, [])
         return 0
     print("去重帖 %d · 唯一号 %d · 贴标号 %d 个 · 它们占 %.1f%% 的帖" % (
@@ -89,7 +97,8 @@ def main() -> int:
     if a.write and s["n_flagged"]:
         c = PL.raw("tagstuff", "热榜贴标号（近 %g 小时）" % a.hours, render(s, a.hours),
                    "tagstuff",
-                   "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]))
+                   "贴标号 %d 个 · 占 %.0f%% 帖量" % (s["n_flagged"], 100 * s["posts_share"]),
+                   at=_now())
         print("写入 " + str(c.write(db, [])))
     return 0
 

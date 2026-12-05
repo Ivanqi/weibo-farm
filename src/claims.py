@@ -27,7 +27,7 @@ import time
 from collections import defaultdict
 
 N = 4
-JACCARD = 0.55
+JACCARD = float(__import__('os').environ.get('CLAIM_JACCARD', '0.45'))
 CONTAIN = 0.80
 MIN_CHARS = 10          # 太短的（「+1」「支持」）不进簇，它们没有可辨的说法
 MIN_SHARED = 2          # 倒排索引的候选门槛

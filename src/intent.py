@@ -60,6 +60,9 @@ PROMO = ("券", "领券", "拍下", "凑单", "包邮", "到手价", "补贴", "
          "shop_sc", "百亿补贴", "好价")
 # 选择题式反讽（小红书那条评论的形态：A/B/C/D 里塞一个真话）
 RE_CHOICE = re.compile(r"[A-D][、.．]\s*\S{2,20}")
+# 中文里选项常直接跟字：「A语言上感恩 B用行动补偿」（没有顿号也不带空格）。
+# 2026-12-04 实测漏判就是这条：截图评论四个选项一个都没被认出。
+RE_CHOICE2 = re.compile(r"[A-D](?=[一-龥])")
 
 
 def _clean(text: str) -> str:
@@ -71,6 +74,90 @@ def _clean(text: str) -> str:
 
 def _hits(text: str, words) -> list[str]:
     return [w for w in words if w in text]
+
+
+# ── mock 的结构特征（2026-12-04）──────────────────────────────────
+# 背景：mock（阴阳怪气）在文本层与 accuse 同形，模型 P 0.33 / R 0.24，
+# ironic 模型人际 Kappa 只有 0.470 —— 语义判不动。能判的是**修辞结构**：
+#   1) 选择题体：把事实塞进某个荒谬选项（A 感恩 / B 补偿 / D 上网吹老公）；
+#   2) 反问 + 引用对方原话（把对方论点原样丢回来）；
+#   3) 「建议」排比递进（我建议不要买 500 以下的羽绒服…我还建议…）；
+#   4) 结尾标记：`.jpg` / `狗头` / `doge` / `[微笑]` / `[二哈]` / `白眼`。
+# 这些都不依赖语义判断，靠自己或对照就能验（用户标过的 17 条 mock）。
+RE_RHET_Q = re.compile(r"[？?]\s*$")
+RE_QUOTE = re.compile(r"[「『“\"]([^」』”\"]{4,40})[」』”\"]")
+RE_ADVISE = re.compile(r"(我)?建议[^。！？]{2,40}")
+RE_DIALOGUE = re.compile(r"[一-龥A-Za-z0-9]{1,8}[：:]")
+RE_SHORT_ECHO = re.compile(r"[：:]\s*[一-龥]{1,6}\s*[。！？!?]?\s*$")
+RE_RHET2 = re.compile(r"[？?][^？?]{0,40}[？?]|不是[^。！？]{2,20}吗|有什么区别")
+RE_MARK = re.compile(r"(\.jpg|狗头|doge|\[微笑\]|\[二哈\]|白眼|笑死|绷不住|摆烂)", re.I)
+
+
+# 2026-12-04 按 20 条分歧样本补的结构特征
+RE_ASK2 = re.compile(r"(不是.{0,12}吗|难道|凭什么|怎么会|有什么(资格|区别|用)|"
+                     r"正常人(会|能)|正常人谁|谁规定|这也叫|这也算|不是应该|"
+                     r"(正常|合理|像话|过分)吗|凭什么说|哪来的)")
+RE_ACT = re.compile(r"[（(](指指点点|笑|狗头|doge|扶额|摊手|吃瓜|鼓掌|白眼|无语|嘘)[）)]", re.I)
+RE_ADV = re.compile(r"(不如|建议你|还是.{0,8}吧|别买|别去|买前)")
+RE_SWEAR = re.compile(r"(尼玛|他妈的|特么|操|傻逼|煞笔|草|md|tmd)", re.I)
+RE_TELL2 = re.compile(r"^(//@|【?转】?|「|\"|“)")
+
+
+def struct_mock(text: str) -> tuple[float, list[str]]:
+    """结构层面的 mock 证据。返回 (加分, 证据标签)。只看形状，不看语义。"""
+    t = _clean(text)
+    add, tags = 0.0, []
+    # 选择题体：至少两个选项 + 有一个选项明显是「不合常理的那种」
+    opts = RE_CHOICE.findall(t) or RE_CHOICE2.findall(t)
+    if len(opts) >= 2:
+        add += 0.25 + 0.05 * min(len(opts) - 2, 3)
+        tags.append("结构:选择题×%d" % len(opts))
+    # 反问收尾
+    if t and RE_RHET_Q.search(t):
+        add += 0.15
+        tags.append("结构:反问收尾")
+    # 引用对方原话（4~40 字）再回击
+    qs = RE_QUOTE.findall(t)
+    if qs and t.endswith(("？", "?")):
+        add += 0.10
+        tags.append("结构:引用+反问")
+    # 排比式「建议」：两处以上
+    adv = RE_ADVISE.findall(t)
+    if len(adv) >= 2:
+        add += 0.25
+        tags.append("结构:建议排比×%d" % len(adv))
+    # 结尾标记
+    _dl = RE_DIALOGUE.findall(t)
+    if len(_dl) >= 2 and RE_SHORT_ECHO.search(t):
+        add += 0.25
+        tags.append("结构:对话体×%d" % len(_dl))
+    if RE_RHET2.search(t):
+        add += 0.20
+        tags.append("结构:反问框架")
+    mk = RE_MARK.findall(t)
+    if mk:
+        add += 0.12
+        tags.append("结构:标记:" + mk[0])
+    # 2026-12-04 按 20 条分歧样本补的特征
+    if RE_ASK2.search(t):
+        add += 0.30
+        tags.append("结构:反问自带答案")
+    if RE_ACT.search(t):
+        add += 0.25
+        tags.append("结构:括号动作")
+    if RE_TELL2.search(t.strip()):
+        add *= 0.5
+        tags.append("打折:转述")
+    if RE_ADV.search(t):
+        add *= 0.5
+        tags.append("打折:建议句")
+    if RE_SWEAR.search(t) and RE_ASK2.search(t):
+        add *= 0.5
+        tags.append("打折:脏话质问")
+    # 结构证据叠加：单个结构可能是巧合（「真的吗？」），两个以上就很难是巧合
+    if len(tags) >= 2:
+        add += 0.15
+    return min(add, 0.60), tags
 
 
 def judge(text: str) -> dict:
@@ -122,6 +209,21 @@ def judge(text: str) -> dict:
         s["victim_credit"] += 0.20
         tags.append("结构:受害+升华")
 
+    # 结构证据（选择题/反问/引用/建议排比/结尾标记）→ 只给 mock 加分。
+    # 放在「什么都没有」之前：纯结构也能判出 mock（模型判不动的那一档）。
+    _add, _stags = struct_mock(t)
+    if _add > 0:
+        s["mock"] = s.get("mock", 0.0) + _add
+        tags += _stags
+        # 选择题 ≥3 个选项时，修辞形式本身就是主张：
+        # 它把「该感恩」与「上网吹老公」放进同一张选项表，读者一眼知道作者在讽刺。
+        # 这种情况让 mock 压过 victim_credit —— 后者只是被讽刺的**材料**，
+        # 不是说话人的意图（screenshot 里主贴是 victim，评论是 mock，别混）。
+        _opts = RE_CHOICE.findall(t) or RE_CHOICE2.findall(t)
+        if len(_opts) >= 3:
+            s["mock"] = max(s["mock"], s.get("victim_credit", 0.0) + 0.05,
+                            s.get("assert", 0.0) + 0.05)
+
     if not s:
         return {"intent": "assert", "score": 0.20, "tags": [], "scores": {"assert": 0.20}}
 
@@ -139,3 +241,25 @@ def line(r: dict) -> str:
     return "意图：**%s**（%.2f）%s" % (
         r["intent"], float(r.get("score") or 0),
         (" · " + "、".join(r.get("tags") or [])[:60]) if r.get("tags") else "")
+
+
+def feature_prefix(text: str) -> str:
+    """把结构特征变成可读前缀，喂给模型当输入（2026-12-04）。
+
+    规则分类对 mock 召回 1/17（人标核验集），说明这些特征单靠 if 分不开；
+    但它们是**确定性可观测量**，作为 token 前置能让模型自己在训练里学怎么用。
+    训练与推理必须用同一个函数，否则特征错位（R4）。
+    """
+    t = text or ""
+    tags = []
+    if len(RE_CHOICE.findall(t)) >= 2 or len(RE_CHOICE2.findall(t)) >= 3:
+        tags.append("选项")
+    if len(RE_ADVISE.findall(t)) >= 2:
+        tags.append("排比")
+    if len(RE_DIALOGUE.findall(t)) >= 2 and RE_SHORT_ECHO.search(t):
+        tags.append("对话")
+    if RE_RHET2.search(t):
+        tags.append("反问")
+    if RE_MARK.search(t):
+        tags.append("梗标")
+    return ("[" + "][".join(tags) + "] ") if tags else ""

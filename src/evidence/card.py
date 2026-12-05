@@ -304,6 +304,18 @@ class Card:
                 safe.skip(__file__, e)
                 pass
         self.path = out / name
+
+        # 2026-12-04：**台账卡按天落盘**，不参与跨天「同一条结论只留一张」。
+        # 一天的 195 行 spam 判定全都是「有阵型（看不出谁在调度）」，
+        # 与昨天的台账逐字相同 → 同一份 repeats.jsonl 里刷出十几条「复现」，
+        # 今天的 article/evidence/<day>/spam/ 目录干脆是空的，
+        # 用户看到的就是「今天怎么没有 spam 卡」。
+        # 案卷卡（有 ## 1. 这一分钟发生了什么）仍然按证据去重：
+        # 那才是「同一件事又写了一遍」，才该合并。
+        _body0 = self.render()
+        if self.kind == "subject" and "## 1. 这一分钟发生了什么" not in _body0:
+            _prev = {"ev": "", "unchanged": False}
+            _earlier = None
         rev = 1
         if self.path.exists():
             old = self.path.read_text(encoding="utf-8", errors="replace")
@@ -339,8 +351,38 @@ class Card:
             self.index()
             return self.path
 
+        # 首次建今天的卡：与**上一份**（更早日期目录里的同名卡）比一次，
+        # 卡头印「与上一版相比」。按天落盘之后这一步才有意义。
+        _prev = _prev_card(name, day)
+        if _prev is not None:
+            try:
+                _old = _prev.read_text(encoding="utf-8", errors="replace")
+                _note = diff_note(_old, self.render(), self.at.strftime("%m-%d %H:%M"), 1)
+                if _note:
+                    _b = self.render()
+                    _i = _b.find("\n")
+                    _nl = "\n"
+                    self.body = (_b[:_i + 1] + _nl + _note + _b[_i + 1:]
+                                 if _i > 0 else _note + _nl + _b)
+            except Exception as e:
+                safe.skip(__file__, e)
+
         # 案卷模型（2026-12-03）：同一对象跨天只有一份卡，后续更新写回那一份。
-        case = _find_case(name)
+        # 例外（2026-12-04）：**台账卡按天落盘**。台账是「当天这 195 行判定长什么样」的
+        # 快照，不是「同一件事的新证据」；把它也并进昨天的文件，结果就是
+        # article/evidence/<今天>/spam/ 永远空着、repeats.jsonl 里刷出十几条「复现」，
+        # 用户看到的是「今天怎么没有 spam 卡」。
+        # 2026-12-04：议题卡（subject）**一律按天落盘**，不与昨天合并。
+        # 依据是 cards_watch 的产品口径（2026-12-01 改的）：每个被监测单元
+        # 每天出一张卡，结论可以是「未发现」。跨天合并会把今天的卡并进昨天，
+        # 今天的目录留空 —— 用户看到的就是「今天怎么没有 spam 卡」。
+        # 今天 195 行判定全被并到 20261203，就是这个原因。
+        _is_ledger = (self.kind == "subject")
+        # 2026-12-04 第三次修：`_find_case` 会把**同名**的更早文件当成「案卷」并写回去，
+        # 于是今天的 buzz-代言 又被写进 20261203 目录（同一天两张卡一张落今天、
+        # 一张落昨天，就是它）。三类产品卡一律不跨天合并，各天各一份。
+        case = (None if (self.kind in ("subject", "buzz", "claim") or _is_ledger)
+                else _find_case(name))
         if case is not None:
             self.path = case
             old = case.read_text(encoding="utf-8", errors="replace")
@@ -480,6 +522,24 @@ def _diff_line(old: str, new: str, n: int = 54) -> str:
                 return (t[:n] + "…") if len(t) > n else t
             return "旧「%s」→ 新「%s」" % (_c(_x) or "（空）", _c(_y) or "（空）")
     return ""
+
+
+def _prev_card(name: str, day: str):
+    """找同一对象**上一份**卡（更早日期目录里的同名文件），用于「与上一版相比」。
+
+    2026-12-04 起因：议题卡与 buzz 卡改成「按天落盘」后，`diff_note` 只和
+    **同一天**的旧文件比，第二天路径是新的 → 永远没有「本版与上一版相比」，
+    读者看到的是两份几乎一样、却不知道差在哪的卡。
+    """
+    try:
+        for d in sorted(EVID.glob("*/"), reverse=True):
+            if not d.is_dir() or not d.name.isdigit() or d.name >= day:
+                continue
+            for f in d.rglob(name):
+                return f
+    except Exception as e:
+        safe.skip(__file__, e)
+    return None
 
 
 def diff_note(old_md: str, new_md: str, when: str = "", rev: int = 0) -> str:

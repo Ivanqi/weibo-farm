@@ -493,14 +493,14 @@ def _title(rep: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="说法卡：谁在推、用哪些号、推什么")
-    ap.add_argument("--days", type=float, default=1.0)
+    ap.add_argument("--days", type=float, default=2.0)
     ap.add_argument("--word", help="只看某个热搜词")
     ap.add_argument("--claim", help="直接给说法 cid（从已有卡/边表里取）")
     ap.add_argument("--seeds", type=int, default=2, help="抓几条原帖的转发链")
     ap.add_argument("--seed-max-reposts", type=int, default=200,
                     help="优先选转发数 ≤ 这个值的帖（能翻到底、覆盖率 100%）；0=不设限")
     ap.add_argument("--pages", type=int, default=10, help="每条链最多抓几页（20 条/页）")
-    ap.add_argument("--min-uids", type=int, default=6, help="说法至少几个账号才算数")
+    ap.add_argument("--min-uids", type=int, default=3, help="说法至少几个账号才算数")
     ap.add_argument("--demog", type=int, default=0, help="核几个转发者的主页（0=不核）")
     ap.add_argument("--comments", type=int, default=1,
                     help="抓几条帖的评论（默认 1；0=不抓，§5 互动者画像会是空的）")
@@ -646,6 +646,21 @@ def main() -> int:
     # 唯一出口（R23）：对照段由 pipeline 统一算（unit="claim"），本脚本不再自己拼。
     data["posts"] = top.get("posts") or []
     data["sig"] = SG.signals(data["posts"])
+    # 说法传记（五段：最早 / 演化 / 放大 / 反驳 / 阶段）——零额外请求，只用簇内帖
+    try:
+        from src.evidence import biography as BG
+        data["bio"] = BG.build(data["posts"])
+        from src.evidence import pushers as PU2
+        try:
+            data["pushers"] = PU2.build(db, data["posts"])
+        except Exception as _e:            # 观测段不许阻断出卡
+            print("  pushers 跳过：%s" % _e)
+        print("  传记：%s 帖 · 版本 %s · 阶段 %s" % (
+            (data["bio"] or {}).get("n_posts"),
+            len((data["bio"] or {}).get("versions") or []),
+            ((data["bio"] or {}).get("phase") or {}).get("phase")))
+    except Exception as _e:                       # noqa: BLE001
+        print("  传记段跳过：%s: %s" % (type(_e).__name__, _e))
     card = PL.build("claim", _title(top["rep"]), data,
                     verdict=LABEL.get(key, key),
                     scale="%d 帖 / %d 号 / 转发边 %d" % (top["n_posts"], top["n_uids"],

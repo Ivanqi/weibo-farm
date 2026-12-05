@@ -296,6 +296,8 @@ EXTRA.setdefault("buzz", {}).update({
 })
 EXTRA.setdefault("claim", {})["rebut"] = "同事件辟谣帖计数（n/a/ratio/samples）"
 EXTRA.setdefault("claim", {}).update({
+    "pushers": "「谁在推」名单：账号/粉丝/类型/帖数/首发/跨议题数（src/evidence/pushers.py）",
+    "bio": "说法传记五段（biography.build）",
     "anchor": "锚点（anchor.find 返回）", "reach": "触达三层（§6）", "sample": "抽样与不确定性",
     "contrast": "§0.25 两拨人并排", "trail": "说法轨迹", "peer": "同日分母",
     "hist": "同类卡历史兑现率", "joint": "联合特征", "dem": "互动者意愿",
@@ -384,6 +386,9 @@ for _k in ("buzz", "claim"):
 EXTRA.setdefault("buzz", {})["verdict"] = "结论文案（渲染时作为一句话结论）"
 EXTRA.setdefault("buzz", {})["verdict_raw"] = "结论原文（词表口径的原始判定）"
 EXTRA.setdefault("buzz", {})["dup_share"] = "同文重复率（4-gram 精确去重，与基线同口径）"
+EXTRA.setdefault("buzz", {})["family"] = "事件族：这条词条是同一件事的第几个（src/eventfamily.py）"
+EXTRA.setdefault("buzz", {})["causal"] = "因果假设账本：报道中的因果说法分布 + 官方是否给原因（src/causal.py，不推断因果）"
+EXTRA.setdefault("buzz", {})["stacks"] = "同栈号画像（按每帖 #话题# 前两个分组的号数/粉丝档，2026-12-04）"
 EXTRA.setdefault("buzz", {})["crew"] = ("转发者之间像不像一伙：注册日同批 / 话术同骨架 / verdict 四档（src/evidence/crew.py）")
 EXTRA.setdefault("buzz", {})["sample"] = "本卡全样本（用于按发帖人类型分组与账号清单）"
 

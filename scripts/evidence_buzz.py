@@ -652,7 +652,12 @@ def main() -> int:
     # 只认 c["posts"] 会拿到空表 → 总闸印成「样本不足（0 条）」而卡上明明有 23 帖（2026-12-02 实测）。
     _sig_rows = (c.get("sample") or c.get("posts") or c.get("anchor_posts") or [])
     c["sig"] = SG.signals(_sig_rows)
-    card = PL.build("buzz", args.word, c, verdict, scale,
+    # 卡片日期固定为「今天」：buzz 卡的正文里全是证据帖的发布时间，
+    # 若让 PL.build 从证据里推断日期，一张关于 3 天前事件的卡会落到 3 天前的目录，
+    # 当天的 index 与目录结构就跟不上（用户看到的是「今天没出卡」）。
+    import datetime as _dt
+    _at = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8)))
+    card = PL.build("buzz", args.word, c, verdict, scale, at=_at,
                     contrast=not getattr(args, "no_contrast", False))
     # 记一张「卡片边上记录」：这张卡里出现过的号 + 重建命令。
     # 出卡时画像常常没补齐（15 分钟里有 10 分钟在逐个问主页），事后用

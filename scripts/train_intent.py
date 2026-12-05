@@ -60,7 +60,9 @@ def load_rows(min_len: int = 12) -> list[dict]:
         t = str(r.get("text") or "").strip()
         if it not in IDX or len(t) < min_len:
             continue                                    # 空标签/太短：不进训练
-        rows.append({"text": t, "label": IDX[it], "name": it, "id": str(r.get("id") or "")})
+        from src.intent import feature_prefix as _fp
+        rows.append({"text": _fp(t) + t, "label": IDX[it], "name": it,
+                     "id": str(r.get("id") or "")})
     return rows
 
 

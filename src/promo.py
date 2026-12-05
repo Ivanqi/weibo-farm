@@ -196,3 +196,94 @@ def ratio(rows: list[dict]) -> dict:
                 "text": (r.get("text") or "")[:60]} for sc, tags, r in hit[:10]]
     return {"n": n, "n_promo": len(hit), "ratio": round(len(hit) / n, 3),
             "kinds": kinds, "samples": samples}
+
+
+# ── 同栈号画像（2026-12-04）──────────────────────────────────────────
+# 问题：软广判不出（文本全是陈述），但**任务号会按同一套话题标签交作业**。
+# 做法：按每帖前两个话题标签分组，看组内的号数/帖数/粉丝档。
+# 口径：同栈 ≠ 同谋。粉丝团按同一套标签发帖是常态，所以只报事实，
+#      不下结论；判据仍是六信号+总闸。
+STACK_MIN_UIDS = 3          # 少于 3 个号不成「一栈」
+STACK_CAP = 3               # 卡上最多列 3 栈
+
+
+def _fans_bucket(n):
+    # `followers` 在库里可能是 `'8万'` 这种中文计数（第 N 次栽在这上面，
+    # 见 docs/rules.md R7 与 src/nums.py），一律先过 to_int。
+    try:
+        from src import nums as NU
+        n = NU.to_int(n, None)
+    except Exception:
+        n = None
+    if n is None:
+        return "未知"
+    if n < 500:
+        return "<500"
+    if n < 5000:
+        return "500~5k"
+    if n < 50000:
+        return "5k~5w"
+    return ">=5w"
+
+
+def _tags_of(p) -> list[str]:
+    t = p.get("tags") or p.get("topics") or []
+    if isinstance(t, str):
+        t = [x for x in t.split() if x]
+    t = [str(x) for x in t if str(x).strip()]
+    if t:
+        return t
+    # 库里 `posts` / `hot_posts` 都**没有 tags 字段**——话题标签是嵌在正文里的
+    # `#话题#`。第一版只读字段，实测 400 帖全 0 栈（2026-12-04）。
+    import re
+    txt = p.get("text") or ""
+    return re.findall(r"#([^#\s]{1,24})#", txt)
+
+
+def stacks(rows, cap: int = STACK_CAP) -> list[dict]:
+    """按「前两个话题标签」给号分组，返回号数 ≥3 的栈（按号数降序）。"""
+    import collections
+    groups = collections.defaultdict(lambda: {"uids": set(), "posts": 0,
+                                              "fans": collections.Counter(),
+                                              "names": []})
+    for p in rows:
+        tags = _tags_of(p)
+        if len(tags) < 2:
+            continue
+        key = " + ".join(tags[:2])
+        g = groups[key]
+        uid = str(p.get("uid") or "")
+        if uid:
+            g["uids"].add(uid)
+        g["posts"] += 1
+        g["fans"][_fans_bucket(p.get("fans"))] += 1
+        nm = (p.get("name") or "").strip()
+        if nm and nm not in g["names"]:
+            g["names"].append(nm)
+    out = []
+    for key, g in groups.items():
+        if len(g["uids"]) < STACK_MIN_UIDS:
+            continue
+        out.append({"stack": key, "n_uids": len(g["uids"]), "n_posts": g["posts"],
+                    "fans": dict(g["fans"]), "names": g["names"][:3]})
+    out.sort(key=lambda x: (-x["n_uids"], -x["n_posts"]))
+    return out[:cap]
+
+
+def stack_lines(st: list[dict]) -> str:
+    """渲染成卡上一节（markdown）。空则返回空串 —— 不印「没有」占位。"""
+    if not st:
+        return ""
+    L = ["### 同栈号画像（谁按同一套话题标签交作业）", "",
+         "| 标签栈 | 号数 | 帖数 | 粉丝档 | 例 |", "|---|---|---|---|---|"]
+    for s in st:
+        fans = " · ".join("%s %d" % (k, v) for k, v in
+                          sorted(s["fans"].items(), key=lambda kv: -kv[1]))
+        L.append("| %s | %d | %d | %s | %s |" % (
+            s["stack"].replace("|", "/")[:60], s["n_uids"], s["n_posts"],
+            fans, "、".join(s["names"])[:30] or "-"))
+    L += ["", "> 口径：按每帖前两个话题标签分组，只看号数 ≥3 的栈。"
+              "**同栈 ≠ 同谋** —— 粉丝团、任务号按同一套标签发帖是常态；"
+              "这一节只回答「有没有一拨人挂同一对标签」，"
+              "判不判投放仍看六信号与总闸。"]
+    return "\n".join(L)
