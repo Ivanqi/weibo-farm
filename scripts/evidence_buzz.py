@@ -365,6 +365,33 @@ def _topup_domains(cli, spread: dict, cap: int = 12) -> dict:
     return res
 
 
+def _topup_comments(db, cli, rows, n: int) -> int:
+    """给卡内评论最多的 N 条帖各抓 1 页评论，写进 monitor.comments。
+
+    复用 `scripts.comment_probe.probe_one`（它同时写 comment_probe 一行，无害）。
+    返回写入的评论条数；任何异常只打印，不阻断出卡。
+    """
+    if n <= 0 or not rows:
+        return 0
+    try:
+        from scripts.comment_probe import probe_one
+    except Exception as e:                                          # noqa: BLE001
+        print("  ! 定向抓评论不可用：%s" % e)
+        return 0
+    picked = sorted(rows, key=lambda p: -(int(p.get("comments") or 0)))[:n]
+    got = 0
+    for p in picked:
+        if not p.get("mid"):
+            continue
+        try:
+            r = probe_one(db, cli, {"mid": p["mid"]}, pages=1, prof=0) or {}
+            got += int(r.get("n") or 0)
+        except Exception as e:                                      # noqa: BLE001
+            print("  ! 抓评论失败 %s: %s: %s" % (p["mid"], type(e).__name__, e))
+    print("  定向抓评论：%d 条帖 → %d 条评论" % (len(picked), got))
+    return got
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="明星/词条营销证据卡")
     ap.add_argument("--slow", action="store_true",
@@ -384,6 +411,12 @@ def main() -> int:
                     help="抓几条帖的转发链（默认 20，至少覆盖 50 条转发才谈得上分层）")
     # 代码用 getattr(args, "layer_pages", 1) 兜底却没声明 → 传 --layer-pages 报 unrecognized（2026-11-25）
     ap.add_argument("--layer-pages", type=int, default=1, help="每条帖翻几页转发")
+    # 出卡时给卡内帖子定向抓评论（默认 0 = 不抓）。为什么需要：`monitor.comments`
+    # 里的评论来自 cprobe 的选帖，与 buzz 卡样本从不重叠 —— 实测四张卡 290 条帖
+    # 「有评论的帖 0 条」，因果账本的「评论通道」永远是空的（2026-12-06）。
+    ap.add_argument("--comment-mids", type=int,
+                    default=int(os.environ.get("BUZZ_COMMENT_MIDS", "0")),
+                    help="给卡内前 N 条帖各抓 1 页评论（每帖 ~1 请求）")
     ap.add_argument("--no-comments", dest="no_comments", action="store_true",
                     help="不抓评论区（默认抓首页 1 页 × 2 帖，补 §2.7 的评论层）")
     ap.add_argument("--demand", action="store_true",
@@ -486,6 +519,15 @@ def main() -> int:
             args.layer_mids = int(os.environ.get("BUZZ_LAYER_MIDS", "20"))
         if not getattr(args, "layer_pages", None):
             args.layer_pages = 1
+    if getattr(args, "comment_mids", 0):
+        # 必须在 build 之前：因果账本的「评论通道」直接从 monitor.comments 读，
+        # 抓完再 build 才有数据（顺序反了会印「评论没采到」）。
+        try:
+            _cli = locals().get("cli") or HP._client(HP._cfg())
+            _topup_comments(db, _cli, d.get("posts") or [], args.comment_mids)
+            cli = _cli
+        except Exception as e:                      # noqa: BLE001
+            print("  定向抓评论失败：%s: %s" % (type(e).__name__, e))
     if args.layers:
         try:
             from src.config import load as _load

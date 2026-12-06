@@ -40,6 +40,9 @@ SKIP_COLL = ("system.",)   # Mongo 自己给时序集合建的内部集合
 # ---------------------------------------------------------------- 集合说明
 # (库, 集合) → 这个集合是干什么的、谁写的
 COLL_DOC: dict[tuple[str, str], str] = {
+    ("monitor", "causal_fams"):
+        "解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族"
+        "累加到这里，第二张卡就能看到「累计」（零额外请求）",
     ("monitor", "card_cursors"): "出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01）",
     ("monitor", "evidence_queue"): "证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢）",
     ("monitor", "hot_signal"): "词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）",
@@ -94,6 +97,18 @@ COLL_DOC: dict[tuple[str, str], str] = {
 
 # ---------------------------------------------------------------- 字段说明
 FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
+    ("monitor", "causal_fams"): {
+        "_id": "词条|族键（归一化）",
+        "word": "词条",
+        "fam": "归一化的解释短语",
+        "n": "累计出现次数",
+        "first": "最早出现时间（发布时间，UTC）",
+        "last": "最近出现时间",
+        "example": "示例原句（≤80 字）",
+        "day": "本次出卡日",
+        "approx": "true = 该行时间是「我们首见它」的时刻（发布时刻读不出来时的兜底）",
+        "c": "评论票（支持/反驳/追问合计）",
+    },
     ("monitor", "topic_seen"): {
         "topic": "议题名",
         "last_at": "上一次被判定的 unix 时间（`pick_topics` 按它做最久未判优先）",
@@ -1516,10 +1531,27 @@ _COMMON_DETAIL = {
     "detail.batch.dispatch_groups": "被判通稿分发的同稿组（不计入批次判据）",
     "detail.batch.near_cases[].dup_groups[].org_n": "近邻同稿组的机构号数",
     "detail.batch.near_cases[].dup_groups[].org_share": "近邻同稿组机构号占比",
+    "noise": "剔除计数：判定前剔掉的商业服务广告/平台活动分享（split_noise 的结果）；"
+             "用来解释「规模为什么比原始帖数小」",
+    "noise.service_ads": "被判定为代肝/代练/陪玩/卖号等商业服务广告而剔除的帖数",
+    "noise.platform_share": "被判定为平台活动一键分享文案而剔除的帖数（系统生成，逐字相同不代表人工复制）",
+    "noise.n_raw": "剔除前参与判定的帖数",
+    "noise.share": "剔除后保留比例（keep/n_raw），越小说明广告/分享污染越重",
 }
 for _k in (("spam", "*"), ("rumor", "*"), ("whistle", "*"),
            ("monitor", "verdicts")):
     FIELD_DOC.setdefault(_k, {}).update(_COMMON_DETAIL)
+
+
+# 2026-12-06 补登：split_noise 的三个明细键（显式写，不依赖 _COMMON_DETAIL 展开）
+for _c in ("spam", "rumor", "whistle", "monitor"):
+    FIELD_DOC.setdefault((_c, "*"), {}).update({
+        "detail.noise": "剔除计数对象：{\"service_ads\": n, \"platform_share\": n, \"n_raw\": n, \"share\": x}",
+        "detail.noise.n_raw": "剔除前参与判定的帖数",
+        "detail.noise.service_ads": "被判定为代肝/代练/陪玩/卖号等商业服务广告而剔除的帖数",
+        "detail.noise.platform_share": "被判定为平台活动一键分享文案而剔除的帖数",
+        "detail.noise.share": "剔除后保留比例（keep/n_raw）",
+    })
 
 if __name__ == "__main__":
     raise SystemExit(main())

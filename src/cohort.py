@@ -559,7 +559,7 @@ def batch_signal(posts: list[dict], gap: int = UID_GAP, min_seg: int = MIN_SEG,
         # 分组会碎成一片，而人看的时候反而找不到「这一类」。
         "verdict": ("未见批次" if not (hit or hit_dup)
                     else "同批号长期搬运" if long_span
-                    else "疑似批次投放"),
+                    else "同步行为·批次（同批号在短窗口齐发）"),
         # 强度分（0~1）：只用于**排序候选**，不参与 hit 判定。
         # 命中时按证据类型给 0.5~1.0，未命中时给出它离门槛有多近（near-miss）。
         "strength": round(min(1.0, max(
@@ -676,3 +676,58 @@ def shill_signal(posts: list[dict], window_s: float = SHILL_WINDOW_S,
 def shill_scan(posts: list[dict], **kw) -> dict:
     """在一个议题窗口里找最像打榜/控评的一簇。"""
     return shill_signal(posts, **kw)
+
+# ── 不参与协同判定的两类帖（2026-12-06）
+# ①service_ad：代肝/代练/陪玩这类**商业服务广告**。它们天然是「同一个工作室连发」，
+#   会把批次/同号复读/阵型全部点亮，但它不是舆论操作。实测近 7 天含游戏名的 40 个
+#   词条里，服务广告占比 中位 0.5% / p90 7.9% / 最高 18.2%（原神）——所以按帖剔，
+#   不按单元踢（按单元踢会连带踢掉 3 个正常游戏，还会漏掉 10.9% 的鸣潮）。
+# ②platform_share：平台活动的「一键分享」文案（「我在福利中心活动中抽中了星琼*50，
+#   快来一起参与吧」）。所有参与者逐字相同 ⇒ dup_groups 必然成立，但那是系统生成的。
+SERVICE_WORDS = (
+    "代肝", "代练", "陪玩", "接单", "蹲蹲", "收号", "出号", "卖号", "账号", "开黑",
+    "组队", "上分", "冲榜", "托管", "包出", "闪卡", "卡池", "抽卡", "养成",
+)
+_RE_SVC = re.compile("|".join(SERVICE_WORDS))
+_RE_SVC_DEAL = re.compile(r"(微信|vx|v信|qq|私信|加我|联系|主页|链接|扫码|元|💰|返图|秒通过|按需)")
+_RE_SHARE = re.compile(
+    r"(我在.{0,16}活动中(抽中|参与)|快来一起参与|点击领取|福利中心|签到领取|抽中了.{0,8}快来|邀你一起|"
+    r"活动分享|复制.{0,6}打开|口令|前往话题页|前往专题页|参与即有机会|参与里程碑|"
+    r"每日发博即可领取|被鉴定为)", re.S)
+_RE_SHARE_ACT = re.compile(r"(参与|领取|获得|抽中|报名|兑换)")
+
+
+def service_ad(text: str) -> bool:
+    """商业服务广告：既要有服务词，又要成交信号（只满足一条不算）。"""
+    t = text or ""
+    return bool(_RE_SVC.search(t) and _RE_SVC_DEAL.search(t))
+
+
+def platform_share(text: str) -> bool:
+    """平台活动一键分享文案（系统生成，逐字相同不代表人工复制）。
+
+    2026-12-06 实测：崩坏那批有两版模板没被第一版正则覆盖 ——
+    「我在4.7版本微博特别活动中参与里程碑任务获得星琼奖励，前往话题页每日发博即可领取」
+    「前往专题页参与即有机会获得星琼…我被鉴定为【细腻知性】」。
+    所以除了固定句式，再加「活动词 + 参与/领取」这一组合，避免逐条补词。
+    """
+    t = text or ""
+    if _RE_SHARE.search(t):
+        return True
+    return bool(re.search(r"(话题页|专题页|里程碑|福利中心|被鉴定为|活动页)", t)
+                and _RE_SHARE_ACT.search(t))
+
+
+def split_noise(rows) -> tuple[list, dict]:
+    """把行分成 (可判, {service_ads, platform_share})；两类噪点不参与协同判定。"""
+    keep, svc, sh = [], 0, 0
+    for r in rows or []:
+        t = (r.get("text") or "")
+        if service_ad(t):
+            svc += 1
+            continue
+        if platform_share(t):
+            sh += 1
+            continue
+        keep.append(r)
+    return keep, {"service_ads": svc, "platform_share": sh}

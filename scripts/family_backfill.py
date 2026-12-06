@@ -73,6 +73,8 @@ def _beacon_tokens(words, limit: int = 5) -> list[str]:
     out, seen = [], set()
     for w in words:
         for tok in BEACON_RE.findall(w or ""):
+            # 2 字也留：它是召回主力（去掉后「小米充电桩」从 121 条掉到 20 条）。
+            # 真正的病根是**查询去重按字符串精确比**，不是词太短。
             if not (2 <= len(tok) <= 6) or tok in seen:
                 continue
             if tok in ROLE_NOUNS or tok in ACTION_NOUNS:

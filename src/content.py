@@ -113,7 +113,13 @@ class ContentGen:
                 if ok:
                     return text, f"llm {why}"
                 log.info("  模型评论未过查重（%s）: %s", gwhy, text)
-        return self.generate(keyword=keyword, author=author, max_tries=max_tries)
+        # 2026-12-06 用户要求：宁可这一轮不发，也不要用模板池凑数。
+        # 之前回落模板池会发出「讲清楚了，比我自己瞎摸强」这种套话——那是负资产。
+        # 需要旧行为时置 COMMENT_ALLOW_POOL=1。
+        import os as _os
+        if _os.environ.get("COMMENT_ALLOW_POOL") == "1":
+            return self.generate(keyword=keyword, author=author, max_tries=max_tries)
+        return None, "模型没写出合规评论（已关闭模板池兜底）"
 
     def stats(self) -> dict:
         return {"templates": len(self.templates),

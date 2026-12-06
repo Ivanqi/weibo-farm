@@ -39,7 +39,7 @@ API_URL = os.environ.get("LLM_API_URL", "https://api.deepseek.com/chat/completio
 MODEL = os.environ.get("LLM_MODEL", "deepseek-chat")
 
 MIN_LEN = int(os.environ.get("COMMENT_MIN_LEN", "8"))
-MAX_LEN = int(os.environ.get("COMMENT_MAX_LEN", "32"))
+MAX_LEN = int(os.environ.get("COMMENT_MAX_LEN", "40"))   # 2026-12-06 32→40：串子句式（照这么说…）常在 35~40 字
 REPEAT_N = 7          # 与正文连续重合多少字算「复述」
 
 # 真人评论的 few-shot：全部来自 data/_scratch/real_comments.json（2026-11-22 抓的 100 条）
@@ -60,7 +60,7 @@ SYSTEM = """你在模仿一个普通微博用户留评论。他的特点：话�
 %s
 
 硬要求：
-1. **8~32 个字**。太短没人点赞，太长没人看。
+1. **8~40 个字**。太短没人点赞，太长没人看。
 2. **必须有一个明确判断**（不是中立复述、不是「值得思考」这种废话），而且**要有点争议**——就是把大多数人不敢说的那句说出来，或者温和地反驳主流说法。目标是让人想点赞或想回一句。
 3. **有条理**：判断 + 一条理由（或一个反问），理由要具体到正文里的事，不要讲大道理。
 4. 不许复述正文，不许把正文换个说法再说一遍。

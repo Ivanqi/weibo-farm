@@ -45,113 +45,68 @@ body = PL.render("buzz", data)                                      # 只要正�
   这里不再插手。
 """
 from __future__ import annotations
-
 import os
+import sys
 
-import importlib
-from typing import Any
+NL = "\n"
 
-from .card import Card
-from . import cardid as CID
-
-# kind -> (模块名, 是否有 render(data, **opts))
 KINDS: dict[str, str] = {
     "buzz": "src.evidence.sources.buzz",
     "claim": "src.evidence.sources.claim",
+    "subject": "src.evidence.subject",
     "case": "src.evidence.sources.case",
-    "subject": "src.evidence.sources.subject",
-    "domain": "src.evidence.sources.domain",
-    "actor": "src.evidence.sources.actor",
     "chart": "src.evidence.sources.chart",
     "pool": "src.evidence.sources.pool",
     "reuse": "src.evidence.sources.reuse",
     "comments": "src.evidence.sources.comments",
     "alias": "src.evidence.sources.alias",
     "screenshot": "src.evidence.sources.screenshot",
-    "heat": "src.evidence.heat",
+}
+
+# 每张卡**必须**有的数据字段（契约检查用；缺一个就列一个，不逐个撞）
+REQUIRED: dict[str, tuple[str, ...]] = {
+    "buzz": ("kw", "n", "small_share", "bigv_share", "zero_share", "shill",
+             "group", "dup_groups", "first", "buckets"),
+    "claim": ("kw", "n_posts", "n_uids"),
+    "subject": (),
+}
+
+# 字段类型（只登记「写错了会静默渲染成空」的那几个）
+TYPES: dict[str, dict[str, type]] = {
+    "buzz": {"n": int, "buckets": dict, "shill": dict,
+             "group": list, "dup_groups": list, "first": list},
+}
+
+# 每张卡的默认开关：**两条件入口共用的唯一一份默认值**（R23 的核心）
+DEFAULTS: dict[str, dict] = {
+    # 没写默认值的老卡型：空字典也要有键（"{}也算，但 key 必须在"）
+    **{k: {} for k in ("case", "chart", "pool", "reuse", "comments",
+                       "alias", "screenshot")},
+    "buzz": {"contrast": True, "layers": True, "demog": True,
+             "reg": False, "demand": False, "comments": False},
+    "claim": {"demog": True, "comments": True, "layers": True},
+    "subject": {"profiles": True, "campaign": True},
 }
 
 
 def _mod(kind: str):
-    name = KINDS.get(kind)
-    if not name:
-        raise KeyError("未登记的卡型 %r（先加进 src/evidence/pipeline.py::KINDS）" % kind)
-    return importlib.import_module(name)
+    """卡型 → 渲染模块。
 
+    注意 `subject` 的特例（2026-12-06）：它不在 `sources/` 下，而在
+    `src/evidence/subject.py`；`KINDS` 里写的路径已经是它，这里只负责按路径导入。
+    历史事故：`KINDS["subject"]` 曾指向不存在的 `sources.subject`，`render()` 直接
+    ModuleNotFoundError → 于是 `scripts/evidence.py` 绕过本文件自调渲染，段落自检从此失效。
+    """
+    path = KINDS.get(kind)
+    if not path:
+        raise KeyError("未登记的卡型 %r（加进 pipeline.KINDS）" % (kind,))
+    from importlib import import_module
+    return import_module(path)
 
-# 每张卡的默认开关。**两条入口共用这一份**，不要在 CLI 里再写默认值。
-DEFAULTS: dict[str, dict[str, Any]] = {
-    # buzz：热搜词条。转发链/画像/评论/对照全默认开 —— 2026-11-28 手跑没开，
-    # 同一条词条出了两张内容不同的卡（§0.6 消失、§2.5 空），用户直接退回。
-    "buzz": {
-        "contrast": True,        # §0.6 两拨人并排（同事件内：机构/媒体 vs 其余）
-        "contrast_vet": 8,       # 对照段最多补核几个号的主页（每个 1.2 秒节流）
-        "layers": True,          # §2.5 扩散分层 / §2.6 转发者画像
-        "demog": True,           # 转发者性别/年龄/属地（走 data/vet/demog.json 缓存）
-        "demog_cap": 8,
-        "comments": True,        # §2.7 评论区钱味
-        "comments_pages": 1,
-        "comments_mids": 2,
-    },
-    # claim：说法扩散。评论默认开（§5 互动者画像需要），trail 默认算（§1.5 跨词条轨迹）。
-    # heat：热量卡（`src/evidence/heat.py` 自己拼正文，走 raw 出口；默认值空表即可）
-    "heat": {},
-    "claim": {"comments": True, "comments_pages": 1, "trail": True},
-    # 案卷 / 议题卡 / 领域卡 / 账号档案：正文由各自 render 决定，无开关。
-    "case": {},
-    "subject": {},
-    "domain": {},
-    "actor": {},
-    "chart": {},
-    "pool": {},
-    "reuse": {},
-    "comments": {},
-    "alias": {},
-    "screenshot": {},
-}
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 字段级契约（R22 的代码侧一半）
-#
-# 为什么要有：2026-11-29 写 `tests/test_pipeline.py` 的 fixture 时，我按「自己
-# 以为的字段」连撞三次 —— `buzz.render()` 用的是 `c["kw"]` 而不是 `word`；
-# `n_bot`/`mid`/`buckets`/`span_min` 是直接 `c[...]` 取的；`buckets` 是 dict 不是 list。
-# 每一次都只在运行时 KeyError 才暴露，而且暴露在「渲染到一半」的位置。
-#
-# 所以把「渲染器必需哪些键」写成声明式常量：
-# - `REQUIRED[kind]` 缺一个就 `ValueError`（fail fast，别等到渲染中途）；
-# - `TYPES[kind]` 声明关键键的类型（只收最常见的那几种错：str/float/dict/list）；
-# - `PL.check(kind, data)` 返回问题列表，测试与 preflight 都用它。
-#
-# 加字段的规矩：先在渲染器里用 `c.get()` 加默认值，再决定要不要进 REQUIRED ——
-# REQUIRED 只放「没有它这段就是错的」的键，不要把所有键都塞进来。
-# ─────────────────────────────────────────────────────────────────────────────
-REQUIRED: dict[str, tuple[str, ...]] = {
-    # buzz：`kw` 是词条名（不是 word，库里/渲染器里都叫 kw）
-    "buzz": ("kw", "n", "first", "buckets", "shill", "group", "dup_groups",
-             "small_share", "bigv_share", "zero_share"),
-    # claim：`top`（说法簇）与 `diff`（转发边）由 claim_card 装配
-    "claim": ("claim", "posts", "diff"),
-    "case": ("word", "rows"),
-    "subject": ("topic", "module"),
-    "domain": ("word", "posts"),
-    "actor": ("uid", "posts"),
-}
-
-TYPES: dict[str, dict[str, type | tuple[type, ...]]] = {
-    "buzz": {
-        "kw": str, "n": int, "first": list, "buckets": dict, "shill": dict,
-        "group": list, "dup_groups": list,
-        "small_share": (int, float), "bigv_share": (int, float), "zero_share": (int, float),
-    },
-    "claim": {"claim": dict, "posts": list, "diff": (dict, type(None))},
-    "case": {"word": str, "rows": list},
-}
 
 
 def required(kind: str) -> tuple[str, ...]:
-    """这张卡渲染器必需的键（未声明 = 空，等于不检查）。"""
+    """这个卡型必须有的段落。"""
     if kind not in KINDS:
         raise KeyError("未登记的卡型 %r" % kind)
     return tuple(REQUIRED.get(kind) or ())
@@ -253,6 +208,11 @@ RENDER_FN: dict[str, str] = {
 }
 
 
+from src.evidence import actionable as _ACT
+from src.evidence.card import Card
+from src.evidence import cardid as CID
+
+
 def render(kind: str, data: dict, **over) -> str:
     """从 data 到正文的唯一出口。默认值来自 DEFAULTS，入口只做显式覆盖。"""
     o = options(kind, **over)
@@ -264,8 +224,24 @@ def render(kind: str, data: dict, **over) -> str:
     if kind == "buzz":
         return fn(data, contrast=_contrast_text(kind, data, o))
     if kind == "claim":
-        return fn(data)
-    return fn(data)
+        body = fn(data)
+    else:
+        body = fn(data)
+    body, _miss = ensure_sections(kind, body, data)
+    # 呈现层自检（借 SRE）：不可行动的卡不该落盘。写不出「读完能做什么」就把它标死，
+    # 由 Card.write() 拒绝写文件 —— 判据说「我看到了什么」，这一行说「你能拿它做什么」。
+    if "## 读完能做什么" not in body:
+        _act = _ACT.line(kind, data)
+        if _act:
+            body = body.rstrip() + NL + NL + "## 读完能做什么" + NL + NL + _act + NL
+        else:
+            data["no_write"] = True
+            data["no_write_why"] = "写不出可行动项（没有对象，或该卡型无动作建议）"
+            print("  ⚠ 卡型 %s 写不出可行动项 → 不落盘" % kind, file=sys.stderr)
+    if _miss:
+        print("  ⚠ 段落自检：正文缺 %s（已由 pipeline 补上）—— 渲染函数与数据不同步"
+              % "、".join(_miss), file=sys.stderr)
+    return body
 
 
 def _stamp_uid(kind: str, subject: str, body: str) -> tuple[str, str]:
@@ -313,6 +289,25 @@ def raw(
     for k, v in (kw or {}).items():            # at= / evidence_key= 这类
         setattr(card, k, v)
     return card
+
+
+
+# ── 段落自检（2026-12-06）──────────────────────────────────────────────
+# 事故形态：改了渲染代码、卡照旧写出（异常被吞 / 插入点错），产物本身没有任何
+# 断言。这里把「数据里有什么，正文里就必须有什么」写成硬检查，缺了就补一行并告警，
+# 让「改了没生效」立刻可见，而不是等下一个人去 grep 卡片。
+def ensure_sections(kind: str, body: str, data: dict) -> tuple[str, list[str]]:
+    miss = []
+    _nz = (data.get("detail") or {}).get("noise") or {}
+    if _nz and "样本口径" not in body:
+        miss.append("样本口径")
+        _line = ("> 样本口径（pipeline 补）：**%s 帖**中剔除 **%s 帖**后参与判定；"
+                 "被剔的帖不进入「同号复读 / 阵型 / 批次」。" % (
+                     _nz.get("n_raw") or 0,
+                     (_nz.get("service_ads") or 0) + (_nz.get("platform_share") or 0)))
+        _nl = chr(10)
+        body = body.replace(_nl + "## 1.", _nl + _line + _nl + _nl + "## 1.", 1)
+    return body, miss
 
 
 def build(

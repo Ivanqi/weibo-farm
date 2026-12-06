@@ -48,7 +48,10 @@ def _rows(c: MongoStore, module: str, days: int, topic: str = "") -> list[dict]:
                 "score": float(r.get("score") or 0.0), "verdict": r.get("verdict") or "",
                 "alarm": bool(d.get("alarm")), "hit": bool(r.get("hit")),
             })
-    out.sort(key=lambda x: -x["score"])
+    # 2026-12-06：原来只按 score 排，导致「旧口径的高分行」压过今天重判后的行
+    # （原神旧行 0.5「有阵型」vs 重判 0.39「同号复读」）→ 卡上结论与库不一致。
+    # 改成先按检测日新到旧、再按分数。
+    out.sort(key=lambda x: (x.get("day") or "", -x["score"]), reverse=True)
     return out
 
 
@@ -83,6 +86,10 @@ def main() -> int:
         rows = _rows(c, args.module, args.days)
         if args.alarms:
             rows = [r for r in rows if r["alarm"]]
+        # 「证据过期 / 样本太薄 / 没有可比对象」是采样事实，不是判定结果。
+        # 2026-12-06 生了 8 张空卡（结论行写着「近窗内只 0 帖」），根因就是没在这挡。
+        _NOJUDGE = ("证据过期", "样本太薄", "没有可比对象", "剔除商业服务")
+        rows = [r for r in rows if not str(r.get("verdict") or "").startswith(_NOJUDGE)]
         if args.latest:
             rows = rows[:args.latest]
         todo = [(r["day"], r["topic"]) for r in rows]
@@ -144,7 +151,10 @@ def main() -> int:
                     }
         except Exception as e:                          # noqa: BLE001
             print("评论区观测关联失败 %s: %s" % (type(e).__name__, e))
-        text = E.render(d)
+        # 2026-12-06：原来直接调 `E.render`（= subject.render），绕过了 pipeline 的
+        # 段落自检，于是「渲染器改了、卡没变」不会被任何人发现。改走唯一出口 PL.render：
+        # 它有 ensure_sections 兜底（缺段就补一行并告警），也和 buzz/claim 同一条路径。
+        text = PL.render("subject", d)
         print(text)
         print()
         if args.no_write:

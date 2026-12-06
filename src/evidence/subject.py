@@ -112,6 +112,27 @@ def _posts_of(db, mids: list[str], uids: list[str], topic: str = "",
     return rows
 
 
+def _topic_posts(db, topic: str, days: float = 7.0, limit: int = 400) -> list[dict]:
+    """按**议题名**取近窗全量帖。
+
+    2026-12-06 事故：`兔子如履薄冰` 卡写着「近窗内只 0 帖」，而库里该议题有 21 条
+    （含 10-16、11-16 的近期帖）。原因是卡面样本一直取「判定行记住的那几个 mid」——
+    那行判定自己就是空着判出来的，于是卡上没有任何样本，读者读到的是「这件事不存在」。
+    样本必须由议题名决定，mid 只用来定位锚点。
+    """
+    if not topic:
+        return []
+    q = {"topic": topic}
+    # 相关性闸门（`src/relevance.py` 写入）：同名不同事的帖不能当样本。
+    # 没有这个字段的老数据仍算相关（`$ne False`），与 `posts_of()` 同一口径。
+    q["topic_rel"] = {"$ne": False}
+    if days:
+        q["fetched_at"] = {"$gte": time.time() - float(days) * 86400}
+    return list(db.posts.find(q, {"_id": 0, "mid": 1, "uid": 1, "name": 1, "text": 1,
+                                  "followers": 1, "likes": 1, "reposts": 1,
+                                  "fetched_at": 1, "when": 1, "topic": 1}).limit(limit))
+
+
 def _one_post(db, mid: str) -> dict:
     """按 mid 取一条帖（posts 优先，热搜帖兜底）。锚点要靠它把「转的是什么」写出来。"""
     if not mid:
@@ -363,6 +384,10 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
     uids = [u for u in dict.fromkeys(uids) if u]
 
     posts = _posts_of(db, mids, uids, topic=topic, days=7.0)
+    # 样本不足时补议题全量（顺序不变：命中的 mid 仍排最前）
+    if len(posts) < 20:
+        _seen = {p.get("mid") for p in posts}
+        posts = posts + [p for p in _topic_posts(db, topic) if p.get("mid") not in _seen]
     b = ((row.get("detail") or {}).get("batch") or {})
     b_uids = list(b.get("batch_uids") or [])
     for g in (b.get("dup_groups") or []):
@@ -999,6 +1024,7 @@ def _probe_lines(c: dict) -> list[str]:
 
 def render_case(c: dict) -> str:
     """一卡一案：只讲锚点那件事，五段，没有话题级内容。"""
+
     L: list[str] = []
     w = L.append
     anc = c.get("anchor") or {}
@@ -1022,9 +1048,21 @@ def render_case(c: dict) -> str:
       "**锚点不变这些段就不该变**；会随时间变的只有「战役」（这条说法又被转了几批）"
       "和窗口计数。" % _kdesc)
     w("")
-
     w("## 1. 这一分钟发生了什么")
     w("")
+    # 2026-12-06：样本口径必须在卡上可读，且**必须放在首个 `## ` 之后** ——
+    # `Card.strip_head()` 会把「第一个 H1 到首个 `## `」之间的所有行删掉（那是给
+    # 「本卡主键」这类头部信息腾位置的），放在 `## 1.` 之前必被静默吃掉。
+    # 这是本次「改了没生效」的第三层原因（前两层：evidence.py 绕过 pipeline、
+    # pipeline._mod 没有 subject 映射）。pipeline.ensure_sections 亦在此兜底。
+    _nz0 = (c.get("detail") or {}).get("noise") or {}
+    if _nz0:
+        w("> 样本口径：**%d 帖**中剔除 **%d 帖**商业服务广告 / 平台活动分享（%d%%）后参与判定；"
+          "被剔的帖不进入「同号复读 / 阵型 / 批次」判定，但仍在本卡时间窗内。"
+          % (_nz0.get("n_raw") or 0,
+             (_nz0.get("service_ads") or 0) + (_nz0.get("platform_share") or 0),
+             round(100 * (1 - (_nz0.get("share") or 0)))))
+        w("")
     if kind == "text":
         w("**同一段话被同一个号反复发** —— %s（uid %s）在本窗口发了 %d 条，"
           "相邻两条相似度 %.2f。" % (anc.get("name") or "？", anc.get("uid") or "？",
@@ -1043,6 +1081,34 @@ def render_case(c: dict) -> str:
         w("原帖：%s" % (anc.get("url") or _url_of(anc.get("seed") or "")))
     w("")
 
+    if not rows:
+        # 锚点帖的转发者没取到时，退回用批次号从背景样帖里兜（2026-12-06 崩坏卡）
+        try:
+            _b = (c.get("detail") or {}).get("batch") or {}
+            _u = set()
+            for _g in (_b.get("dup_groups") or []):
+                _u |= {str(x) for x in (_g.get("uids") or [])}
+            _u |= {str(x) for x in (_b.get("batch_uids") or [])}
+            if _u:
+                _cand = [q for q in (c.get("posts") or []) if str(q.get("uid")) in _u]
+                if _cand:
+                    rows = _cand[:12]
+                    w("### 批次证据（这批号实际发出去的帖，逐条可点）")
+                    w("")
+                    w("> 锚点帖的转发者没取到，下表改用**批次号在背景样本里的帖**兜底（%d 条）。" % len(rows))
+                    w("")
+                    w("| 时间 | 账号 | uid | 粉丝 | 赞 | 自己写了什么 | 链接 |")
+                    w("|---|---|---|---|---|---|---|")
+                    for r in rows:
+                        w("| %s | %s | %s | %s | %s | %s | %s |" % (
+                            _when(r.get("when")) or "?", _cut2(r.get("name") or "", 12),
+                            r.get("uid") or "", _s(r.get("followers")), _s(r.get("likes")),
+                            _cut2(r.get("text") or "", 24) or "（只有转发，没写字）",
+                            _url_of(r.get("mid") or "")))
+                    w("")
+        except Exception as e:                     # noqa: BLE001
+            from src import safe
+            safe.skip(__file__, e)
     if rows:
         w("### 批次证据（这批号实际发出去的帖，逐条可点）")
         w("")
@@ -1386,6 +1452,12 @@ def render_ledger(c: dict) -> str:
     w("| 项 | 值 |")
     w("|---|---|")
     w("| 结论 | **%s** |" % (c["verdict"] or "（无）"))
+    _nz = (c.get("detail") or {}).get("noise") or {}
+    if _nz:
+        w("| 样本口径 | %d 帖中剔除 **%d 帖**商业服务广告 / 平台活动分享（%d%%）后参与判定 |"
+          % (_nz.get("n_raw") or 0,
+             (_nz.get("service_ads") or 0) + (_nz.get("platform_share") or 0),
+             round(100 * (1 - (_nz.get("share") or 0)))))
     w("| 分值 | %s |" % _s(c["score"]))
     w("| 是否报警 | %s |" % ("是" if c["alarm"] else "否"))
     if not c["alarm"]:

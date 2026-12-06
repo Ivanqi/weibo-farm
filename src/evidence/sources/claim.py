@@ -50,6 +50,23 @@ REASON = {
     "unknown": "未识别的截断原因",
 }
 
+def _sample_truth_section(A, c):
+    """§0 样本真相：本卡可判多少帖 / 这条说法一共多少帖（用户 2026-12-06）。"""
+    sm = c.get("sample_truth") or {}
+    n, m, d = int(sm.get("n") or 0), int(sm.get("m") or 0), sm.get("days") or 3
+    if not n:
+        return
+    A.append("## 0. 这张卡的样本是多少（先看这个）")
+    A.append("")
+    A.append("- 本卡可判 **%d** 帖；这条说法近 **%g** 天共聚出 **%d** 帖（含同一句话的重复转发）"
+             % (n, d, m))
+    if m:
+        A.append("- 覆盖率 **%.0f%%**%s" % (100.0 * n / max(1, m),
+                 "" if n >= m * 0.8 else " —— 其余是没取到的页或文字被判为不可判"))
+    A.append("- 读法：覆盖率低说明只看到这条说法的一部分；要更大样本只能放宽聚类阈值或加长窗口。")
+    A.append("")
+
+
 def _peer_section(A, c):
     """0.0 同日同类中的位置 —— 免费的分母，用来说明「大还是小」。"""
     pr = c.get("peer") or {}
@@ -320,6 +337,7 @@ def render(c: dict, contrast: str = "") -> str:
     A = []
     add = A.append
     vd, level = verdict(c)
+    _sample_truth_section(A, c)
 
     add("# 说法卡 · %s" % _cut(claim.get("rep") or c.get("word") or "", 24))
     add("")

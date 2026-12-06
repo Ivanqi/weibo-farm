@@ -472,12 +472,17 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     _causal = None
     try:
         from src import causal as CL
-        _led = CL.ledger(posts, limit=400)
+        _led = CL.ledger(posts, limit=400, db=db, word=d.get("kw") or "")
         _cl = CL.lines(_led)
         if _cl:
             _causal = {"lines": _cl, "n_conn": _led.get("n_conn", 0)}
     except Exception as e:
         print("  [buzz] 因果账本失败：%r" % (e,))
+        # 失败也要出声：以前这一节直接消失，读者分不清「没有因果说法」与「我们算崩了」。
+        _causal = {"lines": ["**因果账本**：抽取失败（`%s`）—— 这一节暂时缺失，"
+                             "不代表样本里没有人在给原因。已记入日志，待修。"
+                             % type(e).__name__],
+                   "n_conn": 0, "err": True}
 
     return {
         "family": _fam,

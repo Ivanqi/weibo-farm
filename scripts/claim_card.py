@@ -493,6 +493,8 @@ def _title(rep: str) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="说法卡：谁在推、用哪些号、推什么")
+    ap.add_argument("--allow-news", action="store_true",
+                    help="通稿（news）簇也允许出卡；默认会被排到最后（2026-12-06）")
     ap.add_argument("--days", type=float, default=2.0)
     ap.add_argument("--word", help="只看某个热搜词")
     ap.add_argument("--claim", help="直接给说法 cid（从已有卡/边表里取）")
@@ -553,15 +555,32 @@ def main() -> int:
     if _dn:
         print("同词条辟谣报道：%d 条（政务 %d / 媒体 %d）→ 计入对抗性"
               % (_dn, _deny.get("n_gov", 0), _deny.get("n_media", 0)))
+    from src import account_kind as _AK
     for _c in cand:
         _c["_cx"] = CL.contested(_c, deny_n=_dn)
+        _ps = _c.get("posts") or []
+        _ks = [_AK.kind_of(str(p.get("name") or "")) for p in _ps]
+        _org = sum(1 for k in _ks if k in ("gov", "media", "org")) / max(1, len(_ks))
+        _kind = CL.template_kind(_ps, _org)
+        _c["_cx"]["org_share"] = round(_org, 3)
+        _c["_cx"]["tpl"] = _kind
+        _c["_cx"]["tpl_share"] = 0.0 if _kind == "discuss" else 1.0
+        _c["_cx"]["discuss"] = round(CL.discussion_score(_c, _c["_cx"]), 2)
+    if getattr(a, "allow_news", False):
+        # 用户明确要看通稿簇（如 PV 首发）时，不把它压到最后。
+        for _c in cand:
+            _c["_cx"]["allow_news"] = True
     cand.sort(key=lambda c: CL.rank_key(c, c["_cx"]))
+    _kinds = {}
+    for _c in cand:
+        _kinds[_c["_cx"]["tpl"]] = _kinds.get(_c["_cx"]["tpl"], 0) + 1
+    print("候选模板分类：%s" % _kinds)
     print("候选对抗性（前 5）：")
     for _c in cand[:5]:
         _m = _c["_cx"]
-        print("  %s… 帖 %d/号 %d · 对抗 %s（数字分歧 %d · 辟谣 %d · 权威混场 %d · 抽象 %.0f%%）"
-              % ((_c.get("rep") or "")[:14], _c["n_posts"], _c["n_uids"], _m["score"],
-                 _m["numvar"], _m.get("deny_n", 0), _m["authority"], _m["abstract"] * 100))
+        print("  %s… 帖 %d/号 %d · 讨论度 %s · 类型 %s · 机构 %.0f%% · 对抗 %s"
+              % ((_c.get("rep") or "")[:14], _c["n_posts"], _c["n_uids"], _m.get("discuss"),
+                 _m.get("tpl"), 100 * float(_m.get("org_share") or 0), _m["score"]))
 
     from src.evidence.sources import matrix as MX      # 复用媒体名判定
     picked = []
@@ -614,6 +633,15 @@ def main() -> int:
         # （第一版只用簇内帖，结果永远 0 条：簇内全是支持方。）
         _pool = list(a._all_posts or [])
         try:
+            _kw, _kws = _kw_expand(db, _pool, str(top.get("claim") or ""))
+            if _kw:
+                _pool += _kw
+                print("  关键词回捞：%s → %d 条" % ("/".join(_kws), len(_kw)))
+            else:
+                print("  关键词回捞：0 条（抽到的词 %s）" % ("/".join(_kws) or "无"))
+        except Exception as _e4:                  # noqa: BLE001
+            print("  关键词回捞跳过：%s" % _e4)
+        try:
             _words = [w for w in (top.get("words") or []) if w]
             if _words:
                 _pool += list(db["hot_posts"].find(
@@ -661,6 +689,11 @@ def main() -> int:
             ((data["bio"] or {}).get("phase") or {}).get("phase")))
     except Exception as _e:                       # noqa: BLE001
         print("  传记段跳过：%s: %s" % (type(_e).__name__, _e))
+    try:
+        data["sample_truth"] = {"n": len(posts), "m": int(top.get("n_posts") or 0),
+                                "days": float(a.days or 3)}
+    except Exception as _e0:                  # noqa: BLE001
+        print("  样本真相行跳过：%s" % _e0)
     card = PL.build("claim", _title(top["rep"]), data,
                     verdict=LABEL.get(key, key),
                     scale="%d 帖 / %d 号 / 转发边 %d" % (top["n_posts"], top["n_uids"],
@@ -680,3 +713,37 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+def _kw_expand(db, seeds, claim: str = "", limit: int = 300):
+    """从卡面文本抽关键词再回库捞帖（用户 2026-12-06 提的 E 方案）。
+
+    为什么不用实体词典：同一件事的帖子不共享 n-gram（「冠军时刻」那张卡 8 条帖
+    4-gram 全不同），但共享**词**（冠军/游泳/张展硕…）。
+    """
+    import collections as _c
+    import re as _re
+    import time as _t
+    STOP = {"这个", "那个", "什么", "自己", "我们", "你们", "他们", "就是", "还是", "但是",
+            "因为", "所以", "如果", "已经", "可以", "这样", "那样", "不是", "没有", "一个",
+            "真的", "其实", "现在", "时候", "问题", "事情", "网友", "大家", "感觉", "觉得"}
+    cnt = _c.Counter()
+    for r in (seeds or [])[:200]:
+        for m in _re.finditer(r"[一-龥]{2,4}", str(r.get("text") or "")[:200]):
+            if m.group(0) not in STOP:
+                cnt[m.group(0)] += 1
+    for m in _re.finditer(r"[一-龥]{2,4}", str(claim or "")):
+        cnt[m.group(0)] += 2
+    kws = [w for w, n in cnt.most_common(24) if n >= 2][:6]
+    if not kws or db is None:
+        return [], kws
+    try:
+        q = {"$or": [{"text": {"$regex": _re.escape(w)}} for w in kws],
+             "when_ts": {"$gte": _t.time() - 7 * 86400}}
+        rows = list(db.client["monitor"]["posts"].find(
+            q, {"text": 1, "uid": 1, "name": 1, "mid": 1, "when": 1, "when_ts": 1,
+                "likes": 1, "reposts": 1, "comments": 1, "topic": 1}).limit(limit))
+        return rows, kws
+    except Exception as e:                        # noqa: BLE001
+        print("  关键词回捞失败：%s" % e)
+        return [], kws
+

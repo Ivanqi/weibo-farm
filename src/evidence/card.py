@@ -485,15 +485,28 @@ def _sections(md: str) -> "list[tuple[str, str]]":
     return out
 
 
-def _first_line(block: str, n: int = 46) -> str:
-    """取一段里第一句有信息的话（跳过标题与空行）。"""
-    for ln in block.splitlines()[1:]:
+def _substance_lines(block: str) -> list[str]:
+    """一段里的「实质行」：去掉空行、标题行、以及 `>` 开头的元信息。
+
+    2026-12-06：diff 曾把新插的 `> 样本口径：…` 当成「§1 内容变了」印出来
+    （读者以为正文改了，其实只是多了一段说明）。根因是拿「块内第一行有信息的
+    话」当内容指纹 —— 元信息行（引用/提示）本就不属于内容，不该参与比较。
+    """
+    out = []
+    for ln in (block or "").splitlines():
         t = ln.strip()
-        if not t or t.startswith("|") or t.startswith(">") or t.startswith("#"):
+        if not t or t.startswith(">") or t.startswith("#"):
             continue
-        t = " ".join(t.split())
-        if t:
-            return t[:n] + ("…" if len(t) > n else "")
+        out.append(" ".join(t.split()))
+    return out
+
+
+def _first_line(block: str, n: int = 46) -> str:
+    """取一段里第一句有信息的正文（跳过标题、引用、空行与表格行）。"""
+    for t in _substance_lines(block):
+        if t.startswith("|"):
+            continue
+        return t[:n] + ("…" if len(t) > n else "")
     return ""
 
 
@@ -511,9 +524,14 @@ def _body_only(md: str) -> str:
 
 
 def _diff_line(old: str, new: str, n: int = 54) -> str:
-    """找出两段里第一处不同的行，格式化成「旧「…」→ 新「…」」。"""
-    _a = [ln.strip() for ln in (old or "").splitlines() if ln.strip()]
-    _b = [ln.strip() for ln in (new or "").splitlines() if ln.strip()]
+    """找出两段里第一处不同的**实质行**，格式化成「旧「…」→ 新「…」」。
+
+    2026-12-06：原来按原始行逐条比，新插的一段 `> 样本口径：…` 就被当成
+    「§1 内容变了」印出来（读者以为正文改了）。元信息行（`>` 引用）与标题行
+    不属于内容，先滤掉再比 —— 与 `_substance_lines` 同一口径。
+    """
+    _a = _substance_lines(old)
+    _b = _substance_lines(new)
     for i in range(max(len(_a), len(_b))):
         _x = _a[i] if i < len(_a) else ""
         _y = _b[i] if i < len(_b) else ""
@@ -546,7 +564,8 @@ def diff_note(old_md: str, new_md: str, when: str = "", rev: int = 0) -> str:
     """生成「本版与上一版相比改了什么」的三行块；没有差异返回空串。"""
     a = dict(_sections(old_md))
     b = dict(_sections(new_md))
-    changed = [k for k in b if k in a and " ".join(a[k].split()) != " ".join(b[k].split())]
+    # 比「实质行」而不是整段原文：插入一段 `>` 说明不应算作内容变化（见 _substance_lines）。
+    changed = [k for k in b if k in a and _substance_lines(a[k]) != _substance_lines(b[k])]
     added = [k for k in b if k not in a]
     gone = [k for k in a if k not in b]
     if not (changed or added or gone):

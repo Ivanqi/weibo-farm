@@ -66,6 +66,13 @@ def scan_one(db: MongoStore, dets: list[Any], word: str, hours: float) -> dict:
     if len(rows) < MIN_POSTS:
         return {"word": word, "ok": False, "why": "近 %.0f 小时只有 %d 条（<%d）"
                                              % (hours, len(rows), MIN_POSTS)}
+    # 第一性原理：判据主键是「号群 × 同稿/重复」，而对象是「词条」——
+    # 词条下每个号只出现一次时，协同结构在这批数据里**不可能出现**。
+    # 先验可判性，把这种对象挡在检测器之前（否则库里堆一堆空判定，还会出成卡）。
+    from src.det_spam import judgeable
+    _ok, _why = judgeable(rows)
+    if not _ok:
+        return {"word": word, "ok": False, "why": _why}
     added = db.add_posts(rows, topic=word, keywords=[word])
     posts = db.posts_of(word, limit=BATCH_WINDOW)
     pidx = {str(p.get("mid")): p for p in posts}
@@ -91,8 +98,9 @@ def scan_one(db: MongoStore, dets: list[Any], word: str, hours: float) -> dict:
         a, b = db.add_detections(mod, rows_, topic=word, posts=pidx)
         n_all += a
         n_hit += b
+    _v = next((r["verdict"] for r in rows_by_mod.get(MODULE, [])), "")
     return {"word": word, "ok": True, "rows": len(rows), "added": added,
-            "posts": len(posts), "det": n_all, "hit": n_hit}
+            "posts": len(posts), "det": n_all, "hit": n_hit, "verdict": _v}
 
 
 def main() -> int:
@@ -129,6 +137,13 @@ def main() -> int:
             continue
         print("  %-12s 帖 %3d · 新 %2d · 判定 %2d · 命中 %d"
               % (w, r["rows"], r["added"], r["det"], r["hit"]))
+        v = str(r.get("verdict") or "")
+        # 证据过期 = 这个议题在窗口内一条帖都没有（最近一条可能是一年前的）：
+        # 它不是判定结果，是「我们没数据」。出卡只会把采样现状伪装成结论
+        if (v.startswith("样本太薄") or v.startswith("剔除商业服务")
+                or v.startswith("证据过期") or v == "没有可比对象"):
+            print("  %-12s 不出卡：%s" % (w, v))
+            continue
         done.append(w)
 
     if done and not a.no_card:

@@ -48,6 +48,7 @@ NG = 4
 #
 # 降到 2 之后必须同时要求文本高度相似（MIN_SELF_OVERLAP=0.55）：
 # 一个号在同一个议题下发两条**不同**的帖是正常参与，不是刷屏。
+THIN_POSTS = 20          # 少于这个数就别下「没有可比对象」的结论
 MIN_POSTS_PER_UID = 2
 def _own(text: str) -> str:
     """只取「他自己写的话」：剥 `//@` 引用链、去话题标签。工具函数来自 abstract 线。"""
@@ -434,9 +435,13 @@ def alarm_from_detail(d: dict) -> bool:
     if len(sg) >= 2:
         return True
     # 2026-12-03（R28）：阵型不再单信号报警 —— 它在 227 条议题判定与近 24h 315 个词条里
-    # 命中 0 次，属于「睡着的老判据」。留着它单信号报警，会让 spam 卡写「疑似水军阵型」
+    # 命中 0 次，属于「睡着的老判据」。留着它单信号报警，会让 spam 卡写「同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同）」
     # 而 buzz 卡同一份数据写「无硬信号」，两张卡自相矛盾（11-27 已修过同类）。
     # 阵型仍计入 signals（≥2 信号时照常报警），只是不再独占。
+    # 单账号刷屏（overlap≥0.70 且 ≥6 帖）单信号也报警：它是"一个人把一件事刷出声量"，
+    # 与"多个号被同时唤起"是不同形态，但都属于操纵，卡片文案会写明是哪种。
+    if "repeater" in sg:
+        return True
     co = d.get("coordination") or {}
     if "cross" in sg and cross_signal(co)[1] >= 0.15:
         return True
@@ -528,7 +533,7 @@ class Verdict:
         # 跨帖号：同一批低粉号在多条原帖下反复出现（不要求它们构成一个 12 人社区）
         cross = cross_signal(self.coord)[2]  # 单独不够，见下
         # 批次投放（连号段 + 跨号同源文案）：与上面几条并列的第五个信号。
-        # 漏了它就会出现「结论写疑似批次投放、hit 却是 False」——
+        # 漏了它就会出现「结论写同步行为·批次（同批号在短窗口齐发）、hit 却是 False」——
         # 这正是上一轮 rescore 修过的同一类矛盾（正常议题 / hit=True）。
         bt = bool(self.batch.get("hit"))
         # 已知搬运号占比够高：这些号被核验过「几十秒一帖、几万帖」，
@@ -545,7 +550,14 @@ class Verdict:
         out: list[str] = []
         if any(f.score >= 0.40 and f.unlabelled >= 3 for f in self.formations):
             out.append("formation")
-        if any(r.overlap >= 0.70 and r.n_posts >= 6 for r in self.repeaters):
+        # 2026-12-06（R29）：单个号自己刷屏不是「协同」的独立证据。原来是 `any(...)`，
+        # 一个号连发 29 条就能点亮 repeater，和 batch 一起凑成「两个信号」→ 报警。
+        # 改成要求 ≥3 个号各自刷屏才算一个独立信号；单号刷屏仍会写进 detail 与结论文字。
+        _rp_hit = [r for r in self.repeaters if r.overlap >= 0.70 and r.n_posts >= 6]
+        # 2026-12-06：单账号刷屏同样是流量操纵形态，不能因为"只有一个号"就不报警
+        # （前一天刚把「单号刷 29 条」当噪声剔掉，结果卫生巾/彩礼的痕迹整条消失）。
+        # 所以信号一律记，只是文案与佐证区分：≥3 个号叫「多个号各自刷屏」，1~2 个号叫「单账号」。
+        if _rp_hit:
             out.append("repeater")
         if any(c["n"] >= MIN_CLUSTER and (c["fans_median"] or 0) <= FANS_MEDIAN
                and c.get("seeds", 0) >= MIN_SEEDS_PER_CLUSTER
@@ -706,7 +718,7 @@ def known_bot_share(posts: list[dict], bots: dict | None = None) -> dict:
 # 证据的**发布时间**上限（默认 7 天）。
 # 为什么需要它：库里这条议题的窗口是按「入库时间（at）」算的，而搜索接口会把
 # 几个月前的帖子重新返回 → 9 月的批次被当成今天的报警（2026-12-02 塞尔达卡：
-# 15 个号在 09-10 一小时内转同一条，判「自动化搬运矩阵」，实际是三个月前的事）。
+# 15 个号在 09-10 一小时内转同一条，判「同步行为·搬运（同一底稿跨号分发）」，实际是三个月前的事）。
 # 判定必须按**发生时间**，不能按「我们是什么时候看到它的」。
 MAX_AGE_H = float(_os.environ.get("SPAM_MAX_AGE_H", "168"))
 
@@ -736,7 +748,29 @@ def fresh(posts: list[dict], max_age_h: float = 0.0) -> tuple[list[dict], int, f
     return keep, len(posts) - len(keep), newest
 
 
-def judge(posts: list[dict]) -> Verdict:
+def judgeable(rows: list[dict], min_posts: int = 8) -> tuple[bool, str]:
+    """这批数据里**有没有可能出现**协同结构？没有就根本不该判、更不该出卡。
+
+    协同只有三种可观测形态：①同一号发 ≥2 条 ②≥3 个号同稿骨架 ③连号段。
+    三者都不可能时，「未命中」是**采样事实**而不是判定结果 —— 2026-12-06 那 18 张
+    「没有可比对象 · 规模 4 帖/4 号」的卡，就是把采样事实写成了结论。
+    """
+    rows = rows or []
+    n = len(rows)
+    uids = {str(r.get("uid") or "") for r in rows if r.get("uid")}
+    if n < min_posts:
+        return False, "帖数 %d < %d，判不了协同" % (n, min_posts)
+    if n <= len(uids) + 1:
+        return False, ("%d 帖 / %d 号，账号几乎不重复 —— 协同在这批数据里不可能出现"
+                       % (n, len(uids)))
+    if repeaters(rows):
+        return True, "有号重复发帖"
+    if len(uids) >= 3 and _formations(rows):
+        return True, "有跨号同稿簇"
+    return False, "样本够但没有重复/同稿结构（%d 帖 / %d 号）" % (n, len(uids))
+
+
+def judge(posts: list[dict], unit: str = "word") -> Verdict:
     rows = [p for p in posts if (p.get("text") or "").strip()]
     uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
 
@@ -753,6 +787,27 @@ def judge(posts: list[dict]) -> Verdict:
         return Verdict(score=-1.0, verdict=_why, n_posts=len(rows), n_uids=len(uids),
                        timing={"stale_dropped": _stale, "newest_age_h": round(_newest, 1)})
 
+    # 商业服务广告 / 平台活动分享文案不参与协同判定（2026-12-06）：
+    # 前者是「一个工作室连发」，后者是「系统生成逐字相同」，都会把批次与同号复读点亮。
+    # 但它们的帖数保留在样本计数里，并在卡上披露剔了多少（不能假装不存在）。
+    _noise = {}
+    try:
+        from src.cohort import split_noise
+        rows_raw = rows
+        rows, _noise = split_noise(rows)
+        # 2026-12-06：恒写 n_raw/share（没剔除时也写）——卡上「样本口径」那一行
+        # 必须每次都出现，否则读者分不清「没有剔除」与「没算过」。
+        _noise["n_raw"] = len(rows_raw)
+        _noise["share"] = round(len(rows) / max(1, len(rows_raw)), 3)
+        uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
+        if len(rows) < MIN_POSTS_PER_UID:
+            return Verdict(score=-1.0, verdict="剔除商业服务广告/平台分享后样本不足",
+                           n_posts=len(rows), n_uids=len(uids),
+                           timing={"noise": _noise, "n_raw": len(rows_raw)})
+    except Exception as e:                     # noqa: BLE001
+        from src import safe
+        safe.skip(__file__, e)
+
     rps = repeaters(rows)
     fms = _formations(rows) if len(uids) >= 3 else []
     for f in fms:
@@ -760,17 +815,41 @@ def judge(posts: list[dict]) -> Verdict:
     fms.sort(key=lambda f: (-f.score, -f.n_accounts))
 
     if not rps and not fms:
+        # 「没有号重复 / 没有阵型」有两种情况，必须分开说：
+        # ①样本太薄（帖数≈号数，结构上不可能出现重复）→ 是「判不了」，不是「干净」；
+        # ②样本够厚但没有结构 → 才是「没有可比对象」。
+        # 2026-12-06：18 张 spam 卡写着「没有可比对象·规模 4 帖/4 号」，
+        # 读者以为是结论，其实是我们只抓了 4 条。
+        # 口径随观测单位变：词条单位下「帖数≈号数」= 采样太薄；
+        # 簇单位下「多号同稿」本身就是结构证据，再按账号重复判薄等于把证据当噪声。
+        thin = len(rows) < THIN_POSTS if unit == "cluster" else (len(rows) < THIN_POSTS or len(rows) <= len(uids) + 1)
+        if thin:
+            return Verdict(score=-1.0, n_posts=len(rows), n_uids=len(uids),
+                           verdict="样本太薄，判不了（%d 帖 / %d 号，几乎没有号重复出现）"
+                                   % (len(rows), len(uids)),
+                           timing={"thin": True, "n_raw": len(rows_raw) if "rows_raw" in dir() else len(rows)})
         return Verdict(score=-1.0, verdict="没有可比对象", n_posts=len(rows), n_uids=len(uids))
 
     best = max([f.score for f in fms] + [r.score for r in rps] + [0.0])
     if best <= 0:
         v = "无阵型"
     elif best >= 0.55:
-        v = "疑似水军阵型"
+        v = "同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同）"
     elif best >= 0.30:
         v = "疑似协同投放"
     else:
         v = "痕迹很弱"
+    # 2026-12-06：`同性恋` 那行 `formations=[]` 却印「同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同）」——结论名没跟命中信号
+    # 走，读者点开只看到一个号连发 29 条。阵型没命中时禁止出现「阵型」二字。
+    _fm_hit = [f for f in fms if f.score >= 0.40 and f.unlabelled >= 3]
+    if not _fm_hit and v in ("同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同）", "疑似协同投放"):
+        _rp_hit = [r for r in rps if r.overlap >= 0.70 and r.n_posts >= 6]
+        if len(_rp_hit) >= 2:
+            v = "同号复读（多个号各自刷屏）"
+        elif _rp_hit:
+            v = "同号复读（单账号）"
+        else:
+            v = "痕迹很弱"
     v_coord = coordination(posts)
     # 批次投放：追「生成器 + 买号批次」，不追身份 —— 这是唯一在对方
     # 每年换一批号之后仍然成立的那一层（连号段 + 跨号同源文案 + 零粉号）。
@@ -797,12 +876,12 @@ def judge(posts: list[dict]) -> Verdict:
     # 加普通人转发，符合狗哨/热点，不是水军」—— 复核后确认他说得对）。
     # 这与「给别人看的证据」这条路线一致：宁可漏，不可冤。
     hard = bool(bt.get("hit") or bs.get("hit") or best >= 0.40)
-    if v == "疑似水军阵型" and not (bt.get("hit") or bs.get("hit")):
+    if v == "同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同）" and not (bt.get("hit") or bs.get("hit")):
         # 只有「阵型分高」没有硬证据（连号段/同稿/已核验搬运号）时，不写「阵型」——
-        # 用户 11-27 当面驳过：「结论写疑似水军阵型，点开只有一个号」。
+        # 用户 11-27 当面驳过：「结论写同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同），点开只有一个号」。
         v = "有阵型（看不出谁在调度）"
     if bt.get("hit") and v in ("无阵型", "痕迹很弱"):
-        # 命中方式是「连号段」（同批注册的号）或主页核验过的搬运号 → 自动化搬运矩阵；
+        # 命中方式是「连号段」（同批注册的号）或主页核验过的搬运号 → 同步行为·搬运（同一底稿跨号分发）；
         # 只是「两个号发了同一段话」→ 批次投放（可能是转载/通稿）。
         # 两者的区别在于证据强度：uid 相邻是号从哪来的，同稿只是内容一样。
         # 「矩阵」这个词要求规模：3 个号发同一段话，说成矩阵会被反驳
@@ -810,10 +889,10 @@ def judge(posts: list[dict]) -> Verdict:
         # 5 个号以上、或核验出自动化号 → 矩阵；3~4 个号 → 批次投放。
         n_bt = len(bt.get("batch_uids") or [])
         if (bt.get("hit_by") == "uid_segment" and n_bt >= 5) or bt.get("vet_hit"):
-            v = "自动化搬运矩阵"
+            v = "同步行为·搬运（同一底稿跨号分发）"
             best = max(best, 0.60)
         else:
-            v = "疑似批次投放"
+            v = "同步行为·批次（同批号在短窗口齐发）"
             best = max(best, 0.50)
     if cl and hard and v in ("无阵型", "痕迹很弱"):
         v = "疑似协同转发"
@@ -836,25 +915,25 @@ def judge(posts: list[dict]) -> Verdict:
             v = "无阵型（跨帖号=跟热点）"
             best = max(best, 0.25)
     # 主页核验（`src/vetting.py`）把「同稿」从线索变成证据：
-    # 同稿 + 核验是自动化搬运号 → 「自动化搬运矩阵」；同稿但都是真人 → 不升级。
+    # 同稿 + 核验是自动化搬运号 → 「同步行为·搬运（同一底稿跨号分发）」；同稿但都是真人 → 不升级。
     # 这一步由 monitor 在本轮收尾时补写（需要网络请求），所以这里只看已有结论。
-    if bt.get("vet_hit") and v != "自动化搬运矩阵":
-        v = "自动化搬运矩阵"
+    if bt.get("vet_hit") and v != "同步行为·搬运（同一底稿跨号分发）":
+        v = "同步行为·搬运（同一底稿跨号分发）"
         best = max(best, 0.60)
     # 已知搬运号直接对号：名单是核验过的事实，不需要再从窗口里猜一次。
     # 名单内搬运号在本议题窗口里出现 → 说明这波内容被自动化账号搬过，
     # 但那是**背景噪音**（内容池全平台分发，和议题无关），不是针对本议题的组织行为。
-    # 用户当面否过「彩礼 = 自动化搬运矩阵」：他看到的样本是不同日子的大V 帖。
+    # 用户当面否过「彩礼 = 同步行为·搬运（同一底稿跨号分发）」：他看到的样本是不同日子的大V 帖。
     # 所以这里单独一档，不加分到「矩阵」那一级。
-    if bs.get("hit") and v not in ("自动化搬运矩阵", "疑似批次投放"):
+    if bs.get("hit") and v not in ("同步行为·搬运（同一底稿跨号分发）", "同步行为·批次（同批号在短窗口齐发）"):
         v = "自动化账号搬运（背景）"
         best = max(best, 0.45)
     # 「一个号反复发同一段」不是阵型。
-    # 2026-11-27 用户看大女主卡：结论写「疑似水军阵型」，点开只有一个号（盐言剧场）
+    # 2026-11-27 用户看大女主卡：结论写「同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同）」，点开只有一个号（盐言剧场）
     # 发了 8 条同一段短剧文案 —— 这是**单账号推广号**，和「一批号被同时唤起」
     # 是两种东西。凡是靠 repeaters 的分数顶上去、而阵型/共转簇/批次都没命中的，
     # 一律改叫「同号复读（单账号）」。
-    if v in ("疑似水军阵型", "疑似协同投放"):
+    if v in ("同步行为·阵型（粉丝团/媒体矩阵/投放，三者外观相同）", "疑似协同投放"):
         _fm = any(f.score >= 0.40 and f.unlabelled >= 3 for f in fms)
         if rps and not _fm and not cl and not bt.get("hit"):
             v = "同号复读（单账号）"
@@ -864,6 +943,8 @@ def judge(posts: list[dict]) -> Verdict:
     #  而判定其实用的是近 7 天 48 帖 —— 两处口径不一致会让人以为数据是旧的）。
     _detail = {"stale_dropped": _stale, "newest_age_h": round(_newest, 1),
                "max_age_h": MAX_AGE_H, "windows_posts": len(rows)}
+    if _noise:
+        _detail["noise"] = _noise
     return Verdict(score=round(best, 3), verdict=v, formations=fms,
                    repeaters=rps, n_posts=len(rows), n_uids=len(uids),
                    coord=coord, batch=bt, bots=bs, timing=_detail)

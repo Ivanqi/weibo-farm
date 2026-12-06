@@ -64,7 +64,9 @@ def test_post_hash_empty_mentions_extra():
 def test_card_header_carries_verdict_and_caveat():
     card = C.Card(kind="subject", subject="彩礼", verdict="自动化搬运矩阵", scale="3 号 · 0.07 小时")
     head = card.header()
-    assert "彩礼" in head and "自动化搬运矩阵" in head
+    # 判决词 2026-12-06 改过名（「自动化搬运矩阵」→「同步行为·搬运…」）；
+    # 头部应印归一后的标准标签，旧词只作为别名能查到同一份解释
+    assert "彩礼" in head and V.label("自动化搬运矩阵") in head
     assert V.caveat("matrix")[:6] in head          # 头部必须写清「最容易被反驳的点」
     assert "3 号" in head
 

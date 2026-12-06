@@ -68,12 +68,57 @@ def _cid(rep: str) -> str:
     return hashlib.sha1((rep or "")[:120].encode("utf-8")).hexdigest()[:12]
 
 
+# ── 模板 vs 讨论（2026-12-06）────────────────────────────────────────────────
+# 实测（3 天 582 个 ≥8 帖簇）：通稿 39%、交易 8%、活动 6%、应援 2%、其它 46%。
+# 「能被 30 个人用同一段话复述」的内容几乎必然是模板，而 claim 卡想看的是
+# 「各说各话但同一件事」——所以排序要把模板压下去，而不是把大簇抬上来。
+RE_TPL_NEWS = __import__("re").compile(r"记者从|据.{0,12}报道|获悉|通讯员|发布会|通报")
+RE_TPL_FAN = __import__("re").compile(r"超话|应援|打投|控评|冲榜|数据组|生日应援")
+RE_TPL_TRADE = __import__("re").compile(r"好价|中转站|代购|拼团|出票|求票|闲置|收出|唯品会|百亿补贴|多人团|互助|团购|拼单|满减|返现|红包|开团|券")
+RE_TPL_ACT = __import__("re").compile(r"投票|活动入口|戳链接|转发抽奖|报名|助力|之夜|盛典|红毯|内场|门票|入场|预约|开票")
+
+
+def template_kind(posts, org_share: float = 0.0) -> str:
+    """返回 news / fan / trade / act / discuss（判不出模板就算 discuss）。"""
+    txt = " ".join(str(p.get("text") or "") for p in (posts or [])[:120])
+    n = max(1, min(120, len(posts or [])))
+    if org_share >= 0.50 or len(RE_TPL_NEWS.findall(txt)) >= n * 0.30:
+        return "news"
+    if len(RE_TPL_FAN.findall(txt)) >= n * 0.30:
+        return "fan"
+    if len(RE_TPL_TRADE.findall(txt)) >= n * 0.30:
+        return "trade"
+    if len(RE_TPL_ACT.findall(txt)) >= n * 0.30:
+        return "act"
+    return "discuss"
+
+
+def discussion_score(c: dict, meta: dict) -> float:
+    """讨论度：变体多（不是同一句话）+ 模板少 + 机构占比低。"""
+    import math as _m
+    tpl = meta.get("tpl_share")
+    if tpl is None:
+        tpl = 0.0 if meta.get("tpl") in (None, "discuss") else 1.0
+    org = float(meta.get("org_share") or 0.0)
+    return _m.log1p(max(1, int(c.get("variants") or 1))) * (1 - tpl) * (1 - min(0.9, org))
+
+
 def rank_key(c: dict, meta: dict) -> tuple:
     """候选排序键：先按对抗性，再按簇大小。
 
     为什么不用体积当主键：最大的簇几乎总是「媒体发、媒体转」的通稿，
     它天然最多人传，也天然没得争（2026-12-02 用户：「claim 卡太过于平淡」）。
     """
+    # 第二版（2026-12-06）：把「讨论度」放到最前面，对抗性退到第二 ——
+    # 只按对抗性排，前排仍是「官媒发+个人转」的通稿（巴菲特 70%、金正恩 79%）。
+    # 通稿/交易/活动/应援类：默认排到最后（它们天然最大、最没得争）。
+    # 用户要专门看通稿簇时（claim_card --allow-news）不压。
+    if not meta.get("allow_news") and meta.get("tpl") in ("news", "trade", "act", "fan"):
+        return (1, 0.0, 0.0)
+    if meta.get("discuss") is not None:
+        return (-float(meta.get("discuss") or 0.0),
+                -meta.get("score", 0.0),
+                -(c.get("n_posts") or 0))
     return (-meta.get("score", 0.0), -(c.get("n_posts") or 0), -(c.get("n_uids") or 0))
 
 
@@ -255,7 +300,10 @@ def contested(c: dict, deny_n: int = 0) -> dict:
     media = sum(1 for n in names if any(k in n for k in
                                         ("新闻", "日报", "晚报", "融媒", "发布", "Video", "视频", "TV")))
     med_share = media / max(1, len(names))
-    authority = 1 if (0.2 <= med_share <= 0.7) else 0
+    # 2026-12-06：原来是 0.2~0.7 都给分，实测这一档全是「官媒发 + 若干个人转」的通稿
+    # （巴菲特 70%/金正恩 79%/中餐非遗 55%），于是 claim 卡长期清一色通稿。
+    # 真正的「有人在争」是机构占比低、但变体多；通稿给 0 分。
+    authority = 1 if (0.15 <= med_share <= 0.45) else 0
     neg = sum(1 for t in texts[:80] if RE_NEG.search(t)) / max(1, len(texts[:80]))
     ab = 0.0
     try:

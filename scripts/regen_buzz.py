@@ -81,8 +81,9 @@ def main() -> int:
     ok = bad = 0
     t0 = time.time()
     for i, (s, _p, _t) in enumerate(todo, 1):
+        # evidence_buzz 默认就写盘，只有 --no-write 才不写（踩过：多传 --write 直接 rc=2）
         cmd = [sys.executable, "-u", "-m", "scripts.evidence_buzz",
-               "--word", s, "--pages", str(a.pages), "--write"]
+               "--word", s, "--pages", str(a.pages)]
         if a.slow:
             cmd += ["--slow", "--layers", "--demog", "--reg"]
         print("\n[%d/%d] %s  %s" % (i, len(todo), s, " ".join(cmd[3:])), flush=True)

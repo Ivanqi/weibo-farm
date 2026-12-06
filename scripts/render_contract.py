@@ -77,7 +77,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "trail": "说法轨迹（跨天同说法出现）",
         "peer": "同日分母",
         "hist": "同类卡历史兑现率",
-        "sample": "抽样与不确定性",
+        "sample": "抽样与不确定性", "sample_truth": "§0 样本真相（本卡帖数/该说法总帖数）",
         "joint": "联合特征",
         "dem": "互动者意愿",
         "reach": "触达三层",
@@ -392,6 +392,9 @@ EXTRA.setdefault("buzz", {})["stacks"] = "同栈号画像（按每帖 #话题# �
 EXTRA.setdefault("buzz", {})["crew"] = ("转发者之间像不像一伙：注册日同批 / 话术同骨架 / verdict 四档（src/evidence/crew.py）")
 EXTRA.setdefault("buzz", {})["sample"] = "本卡全样本（用于按发帖人类型分组与账号清单）"
 
+EXTRA.setdefault("claim", {})["claim"] = "说法正文（渲染时拼标题与摘要）"
+EXTRA.setdefault("claim", {})["diff"] = "与上一版卡相比的差异行（card.diff_note）"
+EXTRA.setdefault("subject", {})["topic"] = "议题名（标题与复核命令用）"
 EXTRA.setdefault("subject", {})["posts"] = "本卡证据帖（渲染画像/样本清单用）"
 EXTRA.setdefault("subject", {})["uid"] = "卡片编号（可见行与 sidecar 用）"
 EXTRA.setdefault("buzz", {})["cross"] = ("spam 线近 7 天对同一词条的报警（n/checked/day/hit_by/coverage/seg/cross_n/signals），用来交叉核对「未发现协同」是不是分母不够")

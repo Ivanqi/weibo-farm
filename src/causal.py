@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import datetime as _dt
+
 import re
 
 # ── 连接词：一句话里出现这些，说明它在讲"因为/所以"
@@ -149,7 +151,7 @@ def official(rows, limit: int = 400) -> dict:
     return {"n": len(hits), "no_reason": no_reason, "samples": hits[:3]}
 
 
-def ledger(rows, limit: int = 400) -> dict:
+def ledger(rows, limit: int = 400, db=None, word: str = "") -> dict:
     """事件族级的因果假设账本。
 
     返回 `{hyp: [{key, name, support, against, ev_for[], ev_against[]}],
@@ -181,7 +183,28 @@ def ledger(rows, limit: int = 400) -> dict:
                     "support": d["support"], "against": d["against"],
                     "ev_for": d["ev_for"], "ev_against": d["ev_against"]})
     hyp.sort(key=lambda x: (-(x["support"] + x["against"]), x["key"]))
+    try:
+        _fams = families(rows, limit=limit)
+    except Exception as _e:                   # noqa: BLE001
+        # 抽出失败不该让整段消失（2026-12-06：一次 time 比较 TypeError 让卡上整节不见）
+        print("  [causal] 解释族抽取失败 %r" % (_e,))
+        _fams = []
+    if db is not None and word:                # 累积池：零额外请求
+        try:
+            _raw = raw_causes(rows, limit=limit)
+            pool_add(db, word, _raw or _fams)  # 原始短语累加（n=1 也入）
+            pool_votes(db, word, _fams)        # 评论票单独累加（n 不重复计）
+            _pool = pool_get(db, word)
+            _fams = merge_pool(_fams, _pool)
+            # 时间类型必须一致：池里是 datetime，正文抽取来的可能是 epoch float，
+            # 混着排 `<=` 会 TypeError（2026-12-06 实测 lines() 整段抛错，卡上表消失）。
+            for _f in _fams:
+                _f["first"] = _to_dt(_f.get("first"))
+                _f["last"] = _to_dt(_f.get("last"))
+        except Exception as _e:               # noqa: BLE001
+            print("  [causal] 池合并失败 %r" % (_e,))
     return {
+        "families": _fams,
         "hyp": hyp,
         "presence": presence(rows, limit=limit),
         "mined": mined(rows, limit=limit),
@@ -194,6 +217,7 @@ def ledger(rows, limit: int = 400) -> dict:
             {"name": i.get("name") or "", "kind": i.get("kind") or "",
              "sent": (i.get("sent") or "")[:110]}
             for i in items if not i["hyps"]][:3],
+        "priors": bool(_priors()),
         "n_conn": len(items),
         "note": ("这是**报道中的因果说法分布**，不是本卡的因果判断："
                  "我们没有反事实、没有对照组，样本还按「上了热搜」选择，"
@@ -240,7 +264,7 @@ def order(rows, limit: int = 400) -> dict:
         t = pub_ts(r) if r else None
         if t:
             stamped.append((t, i))
-    stamped.sort(key=lambda x: x[0])
+    stamped.sort(key=lambda x: _ts_key(x[0]))
     if not stamped:
         return {}
     t0, first = stamped[0]
@@ -335,7 +359,7 @@ def mined(rows, limit: int = 400, top: int = 5) -> list[dict]:
             for b in buckets:
                 if _similar(cl, b["key"]):
                     b["n"] += 1
-                    if t and (not b["first"] or t < b["first"]):
+                    if t and (not b["first"] or _ts_key(t) < _ts_key(b["first"])):
                         b["first"], b["first_name"], b["first_kind"] = t, r.get("name") or "", kind
                     if len(b["samples"]) < 2 and sent[:80] not in b["samples"]:
                         b["samples"].append(sent[:80])
@@ -347,6 +371,41 @@ def mined(rows, limit: int = 400, top: int = 5) -> list[dict]:
     out = [b for b in buckets if b["n"] >= 2]
     out.sort(key=lambda b: (-b["n"], b["key"]))
     return out[:top]
+
+
+def _render_fams_guard(fams):
+    """把解释族列表里的脏值（None / 字符串数字 / 非 dict）清洗掉，保证渲染不炸。"""
+    out = []
+    for b in fams or []:
+        if not isinstance(b, dict):
+            continue
+        b = dict(b)
+        b["key"] = str(b.get("key") or "-")
+        for k in ("n", "n_pool", "n_comment", "n_comment_pool"):
+            try:
+                b[k] = int(b.get(k) or 0)
+            except Exception:
+                b[k] = 0
+        out.append(b)
+    return out
+
+
+def _fmt_t(v) -> str:
+    """把任意时间（datetime / epoch / str）安全打印成字符串。
+
+    之前 `lines()` 里直接调 `times.fmt(v)`，遇到池里混进来的 epoch float 或
+    None 就抛 TypeError，整段因果账本被上层吞掉（2026-12-06）。
+    """
+    if not v:
+        return "-"
+    try:
+        from src.times import fmt as _f, pub_ts as _p
+        return _f(_p({"when_ts": _to_dt(v)}) if not isinstance(v, str) else _to_dt(v))
+    except Exception:
+        try:
+            return str(v)[:19]
+        except Exception:
+            return "-"
 
 
 def lines(led: dict, cap: int = 3) -> list[str]:
@@ -366,7 +425,9 @@ def lines(led: dict, cap: int = 3) -> list[str]:
             _out += ["", "这些帖只在描述现象，没有解释原因 —— 这本身是结论。"]
         _out.append("")
         _md = led.get("mined") or []
-        if _md:
+        # 有「解释族」（数据驱动、带评论通道）时不再印旧的 mined 表：
+        # 两张表内容重叠，且旧表的 key 是半句话，读者会以为两个结论（2026-12-06）。
+        if _md and not (led.get("families") or []):
             from src.times import fmt as _f
             _out.append("**语料里长出来的解释**（出现 ≥2 次的才列）：")
             _out.append("")
@@ -375,7 +436,7 @@ def lines(led: dict, cap: int = 3) -> list[str]:
             for b in _md:
                 _out.append("| %s | %d | %s | %s |"
                             % (b["key"][:24], b["n"],
-                               _f(b["first"]) if b.get("first") else "-",
+                               _fmt_t(b.get("first")),
                                "%s（%s）" % (b.get("first_name") or "-", b.get("first_kind") or "-")))
             _out.append("")
             for b in _md[:2]:
@@ -383,6 +444,47 @@ def lines(led: dict, cap: int = 3) -> list[str]:
                     _out.append("> %s" % b["samples"][0])
                     _out.append("")
         _HEAD = _out
+    # 解释族（数据驱动）优先于「预设假设族」：后者只在用户显式放了
+    # `data/causal_priors.json` 时才印（2026-12-06 从硬编码降级为先验）。
+    _fams = led.get("families") or []
+    if _fams:
+        try:
+            _fams = _render_fams_guard(_fams)
+        except Exception:
+            _fams = []
+        from src.times import fmt as _f2
+        _HEAD += ["**解释族**（正文 + 评论里的说法，出现 ≥2 次的才列）：", "",
+                  "| 解释 | 出现 | 累计 | 其中评论 | 最早 | 谁先说 |",
+                  "|---|---|---|---|---|---|"]
+        for b in _fams[:6]:
+            _HEAD.append("| %s | %s | %s | %d | %s | %s |" % (
+                b["key"][:24],
+                ("%d" % b["n"]) if b.get("n") else ("0（历史）" if b.get("from_pool") else "0"),
+                ("%d" % b["n_pool"]) if b.get("n_pool") else "-",
+                int(b.get("n_comment") or 0) + int(b.get("n_comment_pool") or 0),
+                (("≈" if b.get("first_approx") else "") + _fmt_t(b.get("first") or b.get("first_pool"))),
+                "%s（%s）" % (b.get("first_name") or "-", b.get("first_kind") or "-")))
+        _st = _fams[0]
+        if (_st.get("n_comments") or 0) == 0:
+            _HEAD += ["", "> 评论通道：这批帖的评论没采到（0 条）——"
+                          "「评论区在支持还是反驳」这一列暂时是空的，不是「没人表态」。"]
+        _HEAD.append("")
+
+    # 结构性事实（官方/媒体有没有给原因）**永远印**：它是可当场核实的事实，
+    # 与「用不用预设假设族」无关。原先它藏在预设族块里，闸门一关整段消失（2026-12-06）。
+    _off = led.get("official") or {}
+    if _off.get("n"):
+        _tag = ("**未给出原因**" if _off.get("no_reason") == _off["n"]
+                else ("**给出了原因**" if _off.get("no_reason") == 0 else "部分给出原因"))
+        _HEAD += ["**结构性事实**：官方/媒体口径 %d 条，其中 %d 条%s。"
+                  % (_off["n"], _off["no_reason"], _tag)]
+        _s0 = (_off.get("samples") or [{}])[0]
+        if _s0.get("sent"):
+            _HEAD += ["", "> %s —— %s" % (_s0.get("name") or "-", _s0["sent"])]
+        _HEAD.append("")
+
+    if not led.get("priors"):
+        return _HEAD
     if not (led.get("hyp") or led.get("official", {}).get("n")):
         # 有因果说法但一条都没归到假设族 —— 这本身是信息（假设族是为「人事任免」写的），
         # 不能让卡上直接消失：读者会以为"没做"。
@@ -465,3 +567,374 @@ def lines(led: dict, cap: int = 3) -> list[str]:
     out.append("")
     out.append("> 口径：%s" % (led.get("note") or ""))
     return out
+
+# ── 2026-12-06：解释族（把「预设假设族」换成数据驱动） ───────────────────────
+# 为什么改：原来的 HYPS 是给「人事任免 / 文物流失」写死的五条，产品故障、食品安全
+# 这类事件一条都归不上，卡上就只剩「一条也没落进已知假设族」。改成从**正文 + 评论**
+# 里抽解释、聚成族，预设族降级为可选先验（`data/causal_priors.json`，默认不存在）。
+PRIORS = ROOT / "data" / "causal_priors.json" if "ROOT" in dir() else None
+
+SUPPORT = re.compile(r"我也是|一样的|确实|对的|就是这个|说得对|同意|同款|我遇到")
+ATTACK = re.compile(r"不是|没有|别瞎|洗地|胡说|假的|造谣|不认同|不至于|谁信")
+ASK = re.compile(r"为什么|怎么会|难道|是不是|真的假的|怎么处理")
+# 评论比正文短得多，`CONN`（因为/由于/原因是…）在评论里几乎不出现：
+# 实测 114 条评论命中 0（2026-12-06）。评论里的归因是口语式的，放宽一档。
+COMMENT_CONN = re.compile(r"因为|就是|说白了|还不是|怪|都赖|所以|估计是|应该是|应该是说|我这也是|同款")
+
+
+def _priors() -> list:
+    """可选先验族（默认空）。格式：[{"key","desc","pat","imply"}]。"""
+    try:
+        import json
+        import pathlib as _pl
+        f = _pl.Path(__file__).resolve().parents[1] / "data" / "causal_priors.json"
+        if not f.exists():
+            return []
+        return json.loads(f.read_text(encoding="utf-8")).get("hyps") or []
+    except Exception:
+        return []
+
+
+_CUT = re.compile("[，,。！!？?；;、\\n]")
+
+
+def _cause_tail(rest: str) -> str:
+    """取「因为…」后面那一小段：到标点或语气词为止、去掉引导词、上限 16 字。
+
+    两轮实测（2026-12-06）：①切 30 字 → 得到半句话（含逗号、含后半句观点）；
+    ②按逗号切但不管语气词 → 仍是「远程失联被推上热搜心里挺有感触的」这种。
+    所以再加一道：遇到叙述转折词就截断，并削掉尾部的「的/了/啊/吧」。
+    """
+    seg = _CUT.split(rest, 1)[0].strip()
+    seg = re.sub(r"^(是|说|说白|说白了|讲|就是|因为|由于|这|那|他|她|它|我|你)+", "", seg)
+    m = _TURN.search(seg)
+    if m and m.start() >= 4:
+        seg = seg[:m.start()]
+    seg = seg.strip("，,。！!？? 的了吧啊呢哈…")
+    return seg[:16].strip()
+
+
+# 叙述转折词：出现就意味着「原因」那句已经讲完了，后面是感受/评论
+_TURN = re.compile(r"心里|感觉|真的|挺|所以|但是|不过|结果|后来|现在|而且|然后|其实|估计")
+
+
+def from_comments(rows, limit: int = 400) -> dict:
+    """从评论里抽解释 + 表态。
+
+    `rows` 是卡自己的帖（用 mid 关联 `monitor.comments`）。评论常出现正文没有的原因
+    （「就是因为断网」「我这也是同一台」），也可能带支持/反驳表态。
+    """
+    import collections
+    mids = [str(r.get("mid")) for r in (rows or [])[:limit] if r.get("mid")]
+    if not mids:
+        return {"n": 0, "cands": [], "by_stance": {}}
+    try:
+        from src.mongo_store import default_db, default_uri, MongoStore
+        db = MongoStore(default_uri(), default_db())
+        col = db.client["monitor"]["comments"]
+        cand = []
+        for m in mids:
+            cand.append(m)
+            if str(m).isdigit():
+                cand.append(int(m))
+        docs = list(col.find({"mid": {"$in": cand}},
+                             {"text": 1, "mid": 1, "at": 1, "uid": 1,
+                              "likes": 1}).limit(4000))
+    except Exception as e:
+        return {"n": 0, "cands": [], "by_stance": {}, "err": str(e)[:80]}
+    cands, stance = [], collections.Counter()
+    for d in docs:
+        t = " ".join((d.get("text") or "").split())
+        if len(t) < 6:
+            continue
+        if SUPPORT.search(t):
+            stance["support"] += 1
+        if ATTACK.search(t):
+            stance["attack"] += 1
+        if ASK.search(t):
+            stance["ask"] += 1
+        for m in COMMENT_CONN.finditer(t):
+            tail = _cause_tail(t[m.end():])
+            if len(tail) < 4:
+                continue
+            cands.append({"key": _norm_clause(tail), "text": t[:80],
+                          "at": d.get("at"), "src": "comment"})
+            break
+    return {"n": len(docs), "cands": cands, "by_stance": dict(stance),
+            "docs": [" ".join((d.get("text") or "").split())[:120] for d in docs][:400]}
+
+
+# ── 2026-12-06：解释族跨卡累积池 ────────────────────────────────────────────
+# 为什么不靠加大 pages：一张卡抓 2~3 页要 2~3 倍请求，而且同一词条第二次出卡
+# 往往只剩几条新帖（游标门），样本还是不够。池是零请求的：这次算出来的族直接
+# 累加，下次出卡就能看到「累计出现」。
+
+POOL_COLL = "causal_fams"
+
+
+def _pool_coll(db):
+    """拿 pymongo 集合；db 既可能是 MongoStore 也可能是 Database。"""
+    from src.mongo_store import MongoStore
+    if isinstance(db, MongoStore):
+        # MongoStore.client 是 MongoClient，`client[名字]` 拿到的是**库**不是集合
+        # —— 第一版就栽在这：写到库上，update_one 抛错后被 except 吞掉，池里 0 行。
+        d = getattr(db, "db", None)
+        if d is not None:
+            return d[POOL_COLL]
+        from src.mongo_store import default_db as _dd
+        return db.client[_dd()][POOL_COLL]
+    if hasattr(db, "client") and not hasattr(db, "find"):   # 包装器
+        return db.client[POOL_COLL]
+    return db[POOL_COLL] if db is not None else None
+
+
+def pool_add(db, word: str, fams: list, day: str = "") -> int:
+    """把这次算出的族累加进池。返回写入条数（异常吞掉，不影响出卡）。"""
+    coll = _pool_coll(db)
+    if coll is None or not word or not fams:
+        return 0
+    n = 0
+    for f in fams:
+        key = str(f.get("key") or "")
+        if not key:
+            continue
+        _id = "%s|%s" % (word, key)
+        try:
+            first = _to_dt(f.get("first") or f.get("at"))
+            approx = False
+            if not first:
+                # 帖子上读不出发布时间时，退成「我们首见它的时刻」并标 approx，
+                # 免得池里连时间都没有（读者至少知道是这几天看到的）。
+                import time as _t
+                first = _dt.datetime.now(_dt.timezone.utc)
+                approx = True
+            last = _to_dt(f.get("at")) or first
+            _inc = {"n": int(f.get("n") or 1)}
+            _cm = int(f.get("n_comment") or 0)
+            if _cm:
+                _inc["c"] = _cm          # 评论票（支持/反驳/追问合计）
+            coll.update_one(
+                {"_id": _id},
+                {"$inc": _inc,
+                 "$min": {"first": first} if first else {},
+                 "$max": {"last": last} if last else {},
+                 "$set": {"word": word, "fam": key, "example": (f.get("ex") or "")[:80],
+                          "day": day, "approx": approx}},
+                upsert=True)
+            n += 1
+        except Exception as e:                # noqa: BLE001
+            print("  [causal] 池写入失败 %r" % (e,))
+    return n
+
+
+def pool_votes(db, word: str, fams: list) -> int:
+    """只把评论票累加进池（n 由 pool_add 负责，别重复加）。"""
+    coll = _pool_coll(db)
+    if coll is None or not word or not fams:
+        return 0
+    n = 0
+    for f in fams:
+        c = int(f.get("n_comment") or 0)
+        key = str(f.get("key") or "")
+        if not c or not key:
+            continue
+        try:
+            coll.update_one({"_id": "%s|%s" % (word, key)}, {"$inc": {"c": c}}, upsert=True)
+            n += 1
+        except Exception as e:                # noqa: BLE001
+            print("  [causal] 评论票写入失败 %r" % (e,))
+    return n
+
+
+def pool_get(db, word: str, top: int = 40) -> dict:
+    """读回该词条的历史族：{归一化键: {n, first, last, example}}。"""
+    coll = _pool_coll(db)
+    if coll is None or not word:
+        return {}
+    out = {}
+    try:
+        for d in coll.find({"word": word}).sort("n", -1).limit(top):
+            out[str(d.get("fam") or "")] = {
+                "n": int(d.get("n") or 0), "first": d.get("first"),
+                "last": d.get("last"), "example": d.get("example") or "",
+                "c": int(d.get("c") or 0), "approx": bool(d.get("approx"))}
+    except Exception as e:                    # noqa: BLE001
+        print("  [causal] 池读取失败 %r" % (e,))
+    return out
+
+
+def merge_pool(fams: list, pool: dict) -> list:
+    """纯函数：把池里的历史计数并进本次的族（同族 = 键相似）。
+
+    - 本次族补 `n_pool` / `first_pool`
+    - 只在池里、这次没出现的族，作为 `n=0` 的补充行（带 from_pool=True），
+      这样读者能看到「上次有人说过的解释，这次没人再提」。
+    """
+    if not pool:
+        return fams
+    used = set()
+    for f in fams:
+        tot = 0
+        for k, v in pool.items():
+            if k and _similar(f.get("key") or "", k):
+                tot += int(v.get("n") or 0)
+                used.add(k)
+                if v.get("first") and (not f.get("first_pool") or _to_dt(v["first"]) < _to_dt(f["first_pool"])):
+                    f["first_pool"] = v["first"]
+                if v.get("c"):
+                    f["n_comment_pool"] = int(f.get("n_comment_pool") or 0) + int(v["c"])
+                if v.get("approx"):
+                    f["first_approx"] = True
+        if tot:
+            f["n_pool"] = tot
+    for k, v in pool.items():
+        if k in used:
+            continue
+        fams.append({"key": k, "n": 0, "n_comment": int(v.get("c") or 0),
+                     "n_pool": int(v.get("n") or 0),
+                     "first": v.get("first"), "last": v.get("last"),
+                     "first_name": None, "first_kind": "历史", "ex": v.get("example") or "",
+                     "first_approx": bool(v.get("approx")), "from_pool": True})
+    for f in fams:
+        f["first"] = _to_dt(f.get("first"))
+        f["last"] = _to_dt(f.get("last"))
+        f["first_pool"] = _to_dt(f.get("first_pool"))
+    fams.sort(key=lambda x: -(int(x.get("n") or 0) + int(x.get("n_pool") or 0)))
+    return fams
+
+
+def _ts_key(v) -> float:
+    """排序用的时间键：datetime/epoch/字符串都变 float，避免 datetime 与 int 比较。"""
+    if v is None:
+        return 0.0
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, _dt.datetime):
+        return v.timestamp()
+    return 0.0
+
+
+def _to_dt(v):
+    """把各种时间表示统一成 datetime（R7/R31）：epoch 数字 → UTC datetime。
+
+    池里混存 epoch 与 datetime 会让 `$min` 比较与排序出错（2026-12-06 实测：
+    王奇志的 9 行里，`first` 既有 `1796466800.0` 也有 `2026-12-06 01:07:31`）。
+    """
+    if v is None or isinstance(v, _dt.datetime):
+        return v
+    if isinstance(v, (int, float)) and v > 0:
+        return _dt.datetime.fromtimestamp(float(v), _dt.timezone.utc)
+    if isinstance(v, str):
+        try:
+            from src.times import pub_ts as _p
+            return _p({"when": v}) or v
+        except Exception:
+            return v
+    return v
+
+
+def raw_causes(rows, limit: int = 400, with_comments: bool = True) -> list[dict]:
+    """**每一次**出现的因果短语（不聚类、不设出现次数门槛）。
+
+    入池用它而不是用 `families()` 的结果：族要出现 ≥2 次才成，而单卡往往只有 1 条，
+    那样池里永远是空的（2012-12-06 小米那张卡实测）。
+    """
+    from src.times import pub_ts as _pt
+    out: list[dict] = []
+    for r in (rows or [])[:limit]:
+        t = " ".join(str(r.get("text") or "").split())
+        if len(t) < 6:
+            continue
+        m = CONN.search(t)
+        if not m:
+            continue
+        tail = _cause_tail(t[m.end():])
+        if len(tail) < 4:
+            continue
+        _at = _pt(r)
+        if _at is None:
+            # pub_ts 读不出发布时刻时退到「行上任何可用的时间」，别让整行丢时间
+            for _k in ("when_ts", "ts", "at", "fetched_at"):
+                _v = r.get(_k)
+                if isinstance(_v, (int, float)) and _v > 0:
+                    _at = float(_v)
+                    break
+        out.append({"key": _norm_clause(tail), "at": _to_dt(_at), "name": r.get("name"),
+                    "kind": _kind_of(r.get("name") or "", t), "src": "text"})
+    if with_comments:
+        cm = from_comments(rows, limit=limit)
+        for c in cm.get("cands") or []:
+            out.append({"key": c["key"], "at": c.get("at"), "name": "-",
+                        "kind": "评论", "src": "comment"})
+    return out
+
+
+def families(rows, limit: int = 400, with_comments: bool = True) -> list[dict]:
+    """正文 + 评论里的解释 → 聚成「解释族」，带表态计数。"""
+    from src.times import pub_ts as _pt
+    pools: list[dict] = []
+    # 注意：`scan()` 的返回体里没有 cause 字段（它只给命中假设的那些），
+    # 所以这里直接扫正文——第一版复用 scan 得到 0 族（2026-12-06 实测）。
+    for r in (rows or [])[:limit]:
+        t = " ".join(str(r.get("text") or "").split())
+        if len(t) < 6:
+            continue
+        m = CONN.search(t)
+        if not m:
+            continue
+        tail = _cause_tail(t[m.end():])
+        if len(tail) < 4:
+            continue
+        pools.append({"key": _norm_clause(tail), "at": _pt(r),
+                      "name": r.get("name"), "kind": _kind_of(r.get("name") or "", t),
+                      "src": "text"})
+    cm = from_comments(rows, limit=limit) if with_comments else {"cands": [], "by_stance": {}}
+    for c in cm.get("cands") or []:
+        pools.append({"key": c["key"], "at": c.get("at"), "name": "-",
+                      "kind": "评论", "src": "comment"})
+    fams: list[dict] = []
+    for c in pools:
+        if len(c["key"]) < 4:
+            continue
+        hit = None
+        for f in fams:
+            if _similar(f["key"], c["key"]):
+                hit = f
+                break
+        if hit:
+            hit["n"] += 1
+            if c["src"] == "comment":
+                hit["n_comment"] += 1
+            if c.get("at") and (not hit.get("first") or c["at"] < hit["first"]):
+                hit["first"], hit["first_name"], hit["first_kind"] = c["at"], c["name"], c["kind"]
+            continue
+        fams.append({"key": c["key"], "n": 1,
+                     "n_comment": 1 if c["src"] == "comment" else 0,
+                     "first": c.get("at"), "first_name": c.get("name"),
+                     "first_kind": c.get("kind"), "samples": [c["key"]]})
+    fams = [f for f in fams if f["n"] >= 2]
+    fams.sort(key=lambda f: (-f["n"], f["key"]))
+    # 评论做「对已有解释族的表态」，而不是从评论里抽新解释：
+    # 实测 114 条评论没有一条含「因为/由于」这类 cue（评论是口语短句：
+    # 「老人当官没动力」「有失察纠正之责」），cue 抽取在评论上恒 0（2026-12-06）。
+    st = cm.get("by_stance") or {}
+    for f in fams:
+        f.update({"support": st.get("support", 0), "attack": st.get("attack", 0),
+                  "ask": st.get("ask", 0), "n_comments": cm.get("n", 0)})
+    if fams and cm.get("docs"):
+        for d in cm["docs"]:
+            t = d
+            best = None
+            for f in fams:
+                if _similar(f["key"], t, min_shared=4):
+                    best = f
+                    break
+            if not best:
+                continue
+            if ATTACK.search(t):
+                best["attack"] += 1
+            elif SUPPORT.search(t):
+                best["support"] += 1
+            elif ASK.search(t):
+                best["ask"] += 1
+    return fams[:6]

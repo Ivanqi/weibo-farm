@@ -49,6 +49,31 @@ GENERIC = {
 
 # 角色通称（**封闭类**）：中文里能指"某个人"的通称基本就这些，穷举得起。
 # 理由见文件头：开放类（实体）不能穷举，闭类（角色）必须穷举。
+# 品牌/公司名单独当族键会把「同一家公司的不同事件」并成一个族
+# （实测：小米充电桩故障 ← 被并进「小米汽车手机涨价」「小米YU7GT涨价」）。
+# 2026-12-06：品牌键必须再配一个「产品/部件/动作」才能立族。
+TOPIC_MIN_POSTS = int(__import__("os").environ.get("EF_TOPIC_MIN_POSTS", "100"))
+COVER_MIN = float(__import__("os").environ.get("EF_COVER_MIN", "0.6"))
+
+# 话题级键：这些词本身就是一个「话题」（不是某一件事），一个词条可能同时属于
+# 「具体事件族」和「话题族」。加它们是补充而不是替代——星形分配仍只给一个主族，
+# 这里额外补一个话题族，否则「币圈继续崩盘」会被「美股」抢走、整族消失（2026-12-06）。
+TOPIC_KEYS = {"币圈", "加密", "币市", "稳定币", "A股", "美股", "港股", "黄金", "油价", "房价", "芯片", "大模型"}
+
+ROAD_KEYS = {
+    "沈海高速", "沈海", "京港澳", "沪昆", "连霍", "大广", "京沪高速", "京台",
+    "沈海高速", "长深", "青银", "福银", "沪蓉", "包茂", "杭瑞", "荣乌",
+}
+
+BRANDS = {
+    "小米", "华为", "苹果", "特斯拉", "比亚迪", "丰田", "本田", "理想", "蔚来", "小鹏",
+    "问界", "极氪", "零跑", "三星", "荣耀", "OPPO", "vivo", "一加", "红米", "联想",
+    "腾讯", "字节", "阿里", "百度", "网易", "京东", "淘宝", "拼多多", "美团", "抖音",
+    "快手", "微博", "小红书", "米哈游", "网易游戏", "鹰角", "库洛", "完美世界",
+    "宁德时代", "中芯", "台积电", "英伟达", "英特尔", "AMD", "高通", "微软", "谷歌",
+    "OpenAI", "DeepSeek", "Anthropic", "Meta", "亚马逊", "沃尔玛", "星巴克", "瑞幸",
+}
+
 ROLE_NOUNS = {
     "老板", "老板娘", "网友", "男子", "女子", "女生", "男生", "妈妈", "爸爸", "父母",
     "孩子", "娃", "宝宝", "夫妻", "妻子", "丈夫", "老婆", "老公", "老人", "大爷", "大妈",
@@ -69,6 +94,9 @@ ROLE_NOUNS = {
 # 事件动作词（闭类）：描述"发生了什么"，不是主体。2026-12-05 踩过：
 # 「面包树设计师怕麻雀咬不动提前开口」的族键成了「设计」（同族是"26岁设计师猝死""皮肤设计大赛"）。
 ACTION_NOUNS = {
+    "继续", "持续", "再次", "又是", "还有", "已经", "刚刚", "今天", "昨日", "最新",
+    "反转", "回应", "发文", "致歉", "道歉", "宣布", "疑似", "确认", "正式", "首次",
+
     "设计", "改造", "装修", "施工", "开业", "招聘", "涨价", "降价", "降温", "升温",
     "上线", "下线", "发布", "开赛", "大赛", "比赛", "决赛", "首秀", "开播", "定档",
     "撤档", "复工", "停业", "破产", "裁员", "扩招", "减税", "免职", "辞职", "落马",
@@ -195,6 +223,9 @@ def mine(db, days: float = DAYS, min_posts: int = 4) -> dict[str, list[dict]]:
                 continue
             if any(ch.isdigit() for ch in s):
                 continue
+            # 英文碎片（iP / vs / PS）没有主体意义：长度 <4 的拉丁串一律不当键
+            if len(s) < 4 and any(ord(ch) < 128 for ch in s):
+                continue
             if any(t in s for t in ("的", "了", "是", "在", "和", "与", "个", "次")):
                 continue
             df[s].add(r["word"])
@@ -202,9 +233,13 @@ def mine(db, days: float = DAYS, min_posts: int = 4) -> dict[str, list[dict]]:
     score: dict[str, float] = {}
     for tok, ws in df.items():
         if len(ws) < MIN_WORDS:
-            continue
+            _t = sum(int(by_word[x].get("n") or 0) for x in ws if x in by_word)
+            if not (len(ws) >= 2 and _t >= TOPIC_MIN_POSTS):
+                continue
         start = sum(1 for w in ws if w.startswith(tok)) / max(1, len(ws))
-        score[tok] = len(ws) * (1.0 + 0.6 * start) * _entity_bonus(tok)
+        _tot = sum(int(by_word[x].get("n") or 0) for x in ws if x in by_word)
+        _vol = 0.5 * __import__("math").log1p(_tot)
+        score[tok] = (len(ws) + _vol) * (1.0 + 0.6 * start) * _entity_bonus(tok)
 
     # 每个词条只认**一个**键：它包含的 token 里 score 最高的那个。
     # 不做连通分量——2026-12-05 试过并查集闭包，1,463 个词条被「之夜/白小」这类
@@ -213,16 +248,37 @@ def mine(db, days: float = DAYS, min_posts: int = 4) -> dict[str, list[dict]]:
     for w in by_word:
         best = None
         for tok in df:
-            if tok not in w or len(df[tok]) < MIN_WORDS:
+            if tok not in w:
                 continue
+            if len(df[tok]) < MIN_WORDS:
+                # 主题级键：词条少但体量大（币圈：2 个词条 / 171 帖）也要能当键
+                _tot = sum(int(by_word[x].get("n") or 0) for x in df[tok] if x in by_word)
+                if not (len(df[tok]) >= 2 and _tot >= TOPIC_MIN_POSTS):
+                    continue
             # 地名只有在「这一族的词条都以它开头」时才算主体；
             # 否则它是事发地，不是事件（反例：南京博物院…被并进「南京大屠杀」族）。
             if tok in CITY_KEYS and not all(x.startswith(tok) for x in df[tok]):
                 continue
-            if best is None or score[tok] > score[best]:
+            if best is None or score.get(tok, 0.0) > score.get(best, 0.0):
                 best = tok
         if best:
             assign[w] = best
+
+    # 键截断修正：单字/双字片段常因覆盖相同而胜出（「黄仁」33 vs「黄仁勋」33）。
+    # 规则：若存在更长的 token t，使 df[t] == df[key]，取最长的那个。
+    try:
+        _longer: dict[str, str] = {}
+        for tok in list(df):
+            for t in df:
+                if (len(t) > len(tok) and tok in t
+                        and len(df[tok] & df[t]) >= COVER_MIN * len(df[tok])):
+                    _longer[tok] = max(_longer.get(tok, ""), t, key=len)
+        if _longer:
+            _new_assign = {w: _longer.get(k, k) for w, k in assign.items()}
+            assign = _new_assign
+    except Exception as e:                     # noqa: BLE001
+        from src import safe
+        safe.skip(__file__, e)
 
     fams: dict[str, list[dict]] = {}
     why: dict[str, str] = {}
@@ -232,11 +288,72 @@ def mine(db, days: float = DAYS, min_posts: int = 4) -> dict[str, list[dict]]:
     for tok in list(fams):
         ws = fams[tok]
         if len(ws) < MIN_WORDS:
+            # 主题级族：词条太少但体量大（币圈继续崩盘 163 帖 + 币圈爆仓带崩美股 8 帖），
+            # 删掉会让读者以为「没有前情」。规则：≥2 个词条且合计 ≥TOPIC_MIN_POSTS。
+            tot = sum(int(r.get("n") or 0) for r in ws)
+            if len(ws) >= 2 and tot >= TOPIC_MIN_POSTS:
+                fams[tok] = sorted(ws, key=lambda r: r["first"] or 0)
+                why[tok] = ("主题级族：只有 %d 个词条（＜%d），但合计 %d 帖，"
+                            "按主题聚而不是按事件聚" % (len(ws), MIN_WORDS, tot))
+                continue
             del fams[tok]
             continue
         fams[tok] = sorted(ws, key=lambda r: r["first"] or 0)
-        why[tok] = _why(tok, [r["word"] for r in fams[tok]], score[tok])
+        why[tok] = _why(tok, [r["word"] for r in fams[tok]], score.get(tok, 0.0))
 
+    # 品牌键细化：品牌 + 产品/部件才是一个「事件」
+    try:
+        from collections import Counter as _C
+        for tok in list(fams):
+            if tok not in BRANDS or len(fams[tok]) < 2:
+                continue
+            words = [r["word"] for r in fams[tok]]
+            cnt = _C()
+            for w in words:
+                for s2 in _substrings(w):
+                    if s2 == tok or len(s2) < 2 or len(s2) > 5:
+                        continue
+                    if s2 in STOP or s2 in ROLE_NOUNS or s2 in GENERIC or s2 in ACTION_NOUNS:
+                        continue
+                    if any(ch.isdigit() for ch in s2) or any(ch in s2 for ch in "的了是在和与个次"):
+                        continue
+                    cnt[s2] += 1
+            hit = [(c, s2) for s2, c in cnt.items() if c >= 2]
+            if not hit:
+                why[tok] = (why.get(tok) or "") + ("｜**主体级**：路名/地名，同一条路上有多起事故，"
+                                                   "这一族只表示「同一路段」，不表示同一件事"
+                                                   if tok in ROAD_KEYS else
+                                                   "｜主体级：品牌没配上产品/部件，这一族只能按主体聚")
+                continue
+            c, sub = max(hit, key=lambda x: (x[0], len(x[1])))
+            for t2 in list(cnt):
+                if len(t2) > len(sub) and sub in t2 and cnt.get(t2, 0) >= max(2, c - 1):
+                    sub = t2
+            # 子键不能把品牌名再包进来（出现过「小米·小米充电桩」）
+            if tok in sub:
+                sub = sub.replace(tok, "") or sub
+            with_sub = [r for r in fams[tok] if sub in r["word"]]
+            rest = [r for r in fams[tok] if sub not in r["word"]]
+            if len(with_sub) >= 2:
+                newk = "%s·%s" % (tok, sub)
+                fams[newk] = sorted(with_sub, key=lambda r: r["first"] or 0)
+                why[newk] = "品牌+产品/部件：%s（原主体键「%s」会把不同事件并在一起）" % (newk, tok)
+            if len(rest) >= MIN_WORDS:
+                fams[tok] = rest
+            else:
+                fams.pop(tok, None)
+                why.pop(tok, None)
+    except Exception as e:                     # noqa: BLE001
+        from src import safe
+        safe.skip(__file__, e)
+    # 话题族（补充族，不抢主族）：同一话题下的多个词条也归一族，供「前情」使用
+    for _tk in TOPIC_KEYS:
+        _ws = [r for r in rows if _tk in r["word"]]
+        if len(_ws) >= 2 and _tk not in fams:
+            fams[_tk] = sorted(_ws, key=lambda r: r["first"] or 0)
+            why[_tk] = ("话题族：%d 个词条都含「%s」（合计 %d 帖）——"
+                        "这是同一话题下的多件事，不是同一件事"
+                        % (len(_ws), _tk, sum(int(r.get("n") or 0) for r in _ws)))
     _LAST["fams"], _LAST["why"] = fams, why
     return fams
 
