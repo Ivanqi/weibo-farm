@@ -595,7 +595,12 @@ def tier(c: "Cluster", n_posts: int = 0) -> tuple[str, bool]:
     # 否则结论指不回原帖（审计表里那 7 条 mid 全空就是这么来的）。
     _mids = [m for m in c.mids if m]
     ok_evidence = len(_mids) >= 2
-    if c.spread >= need_s and c.cohesion >= SUSPECT_COH and ok_claim and ok_evidence:
+    # 2026-12-06：把关统计量从 cohesion 换成 center（簇内断言中心度）。
+    # 实测 199 行 0 命中，卡住的是 cohesion=0.503 < 0.55 —— 而 cohesion 是**两两相似度均值**，
+    # 对「同一件事、各家换着写法转载」天然偏低（当前议题形态就是通稿转载）。
+    # 同一批簇 center=0.871。cohesion 仍写进 detail 当参考，不再当闸门。
+    _coh = max(c.cohesion, c.center)
+    if c.spread >= need_s and _coh >= SUSPECT_COH and ok_claim and ok_evidence:
         return VERDICT_HIT, True
     if c.spread >= need_c and c.cohesion >= CHECK_COH:
         return "需核查", False

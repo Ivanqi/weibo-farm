@@ -248,6 +248,9 @@ def missing(rows, limit: int = 400) -> dict:
         "no_docno": (not R_DOCNO.search(joined)) and n > 0,
         "no_unit_item": (not R_UNIT_ITEM.search(joined)) and n > 0,
         "no_response": (not R_RESPOND.search(joined)) and n > 0,
+        # 政策原文库只覆盖国务院层面（scripts/policy_fetch.py 抓得到的只有它）。
+        # 在这里写死一句，是为了让「没查到」永远不要被读成「没有」。
+        "policy_note": "政策库仅含国务院层面，未命中不代表没有",
     }
 
 

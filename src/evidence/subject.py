@@ -83,8 +83,47 @@ def _load_row(db, day: str, topic: str, module: str):
     return r[0] if r else None
 
 
-def _posts_of(db, mids: list[str], uids: list[str], topic: str = "",
-              days: float = 7.0) -> list[dict]:
+SAMPLE_LIMIT = 400          # `_sample_posts` 议题分支的取数上限（卡上要标出来）
+
+
+def _cap_note(n: int) -> str:
+    """重取样本数是否被上限截断。
+
+    2026-12-06：卡上印「重取 49 帖」，而该议题库里有 1300+ 帖 —— 那个 49 是
+    「判定行记住的 mid 只有这么多」，不是「话题只有这么多」。数字不带口径就是错的。
+    """
+    return "（上限 %d，已截断）" % SAMPLE_LIMIT if n >= SAMPLE_LIMIT else ""
+
+
+def _posts_by_mids(db, mids: list[str], limit: int = 400) -> list[dict]:
+    """按 mid 精确取回「判定当时用过的那批帖」。
+
+    与 `_sample_posts` 的区别：那个是**按话题重新查**（会受抓取时点、时效闸门影响），
+    这个是**同一批 mid**，所以卡面与判定看到的是同一份样本（2026-12-07 修）。
+    """
+    mids = [str(m) for m in mids if m][:limit]
+    if not mids:
+        return []
+    real = dbref(db)
+    rows = list(real["posts"].find({"mid": {"$in": mids}},
+                                   {"_id": 0, "mid": 1, "uid": 1, "name": 1, "text": 1,
+                                    "followers": 1, "likes": 1, "reposts": 1, "comments": 1,
+                                    "when": 1, "when_ts": 1, "fetched_at": 1, "seed": 1,
+                                    "topic": 1, "pic_num": 1}))
+    rows.sort(key=lambda r: float(r.get("when_ts") or 0))
+    return rows
+
+
+def _sample_posts(db, mids: list[str], uids: list[str], topic: str = "",
+                  days: float = 7.0, min_n: int = 20, limit: int = 400) -> list[dict]:
+    """按 **mid/uid 优先、议题兜底** 取样本（唯一入口，R4）。
+
+    2026-12-06 之前这里是两个函数（`_posts_of` 按 mid/uid、`_topic_posts` 按议题），
+    同一个集合、同一堆字段各查一遍，加字段要改两处。合并后：
+      ① 先取命中判定行的帖（顺序：命中的 mid 在最前，其次按粉丝降序）；
+      ② 不足 `min_n` 时补「该议题近 window 全量」（带相关性闸门）；
+      ③ 两段都不足就如实返回短的 —— **不编**。
+    """
     """取「背景样帖」时必须限定 `topic` 与时间窗。
 
     2026-11-28 事故：这里原来是
@@ -109,10 +148,14 @@ def _posts_of(db, mids: list[str], uids: list[str], topic: str = "",
     want = set(mids)
     rows.sort(key=lambda r: (0 if r.get("mid") in want else 1,
                              -NU.to_int(r.get("followers"))))
+    if len(rows) < min_n and topic:
+        _seen = {r.get("mid") for r in rows}
+        rows = rows + [r for r in _topic_rows(db, topic, days=days, limit=limit)
+                       if r.get("mid") not in _seen]
     return rows
 
 
-def _topic_posts(db, topic: str, days: float = 7.0, limit: int = 400) -> list[dict]:
+def _topic_rows(db, topic: str, days: float = 7.0, limit: int = 400) -> list[dict]:
     """按**议题名**取近窗全量帖。
 
     2026-12-06 事故：`兔子如履薄冰` 卡写着「近窗内只 0 帖」，而库里该议题有 21 条
@@ -166,6 +209,12 @@ def _batch_posts(db, uids: list[str], limit: int = 12) -> list[dict]:
                                "followers": 1, "likes": 1, "when": 1, "fetched_at": 1,
                                "seed": 1})
                 .sort("fetched_at", -1).limit(limit))
+    # 2026-12-07：同一个号可能同时出现在「连号段」和多个「同稿组」里，
+    # 拼进 uids 后就不再唯一 —— 表里于是同一行印 3 次（绝区零/阴阳师那两张）。
+    # 按 mid 去重（不是按 uid：一个号可能真的发了多条，那是证据不是重复）。
+    _seen: set[str] = set()
+    rows = [r for r in rows if not (str(r.get("mid")) in _seen or _seen.add(str(r.get("mid"))))]
+
     # posts 里这批号的 followers 常是 None/0（采集卡片没带出来），
     # 但核验缓存里有真实值 —— 卡片上写「粉 None」等于让读者没法核对。
     try:
@@ -383,11 +432,25 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
         uids.extend((c.get("uids") or [])[:10])
     uids = [u for u in dict.fromkeys(uids) if u]
 
-    posts = _posts_of(db, mids, uids, topic=topic, days=7.0)
-    # 样本不足时补议题全量（顺序不变：命中的 mid 仍排最前）
-    if len(posts) < 20:
-        _seen = {p.get("mid") for p in posts}
-        posts = posts + [p for p in _topic_posts(db, topic) if p.get("mid") not in _seen]
+    # 判定时的样本量（判定行自己记的），与「卡面重取」的样本量并列印在卡上：
+    # 两者不一致时读者能看见，而不是读到「结论说 0 帖、下面列 21 条」（2026-12-06）。
+    _judged_n = int(((row.get("detail") or {}).get("n_posts") or 0))
+    # 2026-12-07：判定行存了 `sample_mids` 就用它（同一份样本），
+    # 老行没有这个键 → 回落到按话题重取，并在卡上注明「本卡样本是重取的」。
+    _det0 = (row.get("detail") or {})
+    _jm = [m for m in (_det0.get("sample_mids") or []) if m]
+    sample_src = "judged"
+    if ("sample_mids" in _det0) and not _jm:
+        # 键存在但为空：判定行被清理/回填丢 mid（与「老行没有这个键」不同）。
+        sample_src = "empty"
+        posts = _sample_posts(db, mids, uids, topic=topic, days=7.0)
+    elif _jm:
+        posts = _posts_by_mids(db, _jm) or _sample_posts(db, mids, uids, topic=topic, days=7.0)
+        if not posts:
+            sample_src = "requery"
+    else:
+        posts = _sample_posts(db, mids, uids, topic=topic, days=7.0)
+        sample_src = "requery"
     b = ((row.get("detail") or {}).get("batch") or {})
     b_uids = list(b.get("batch_uids") or [])
     for g in (b.get("dup_groups") or []):
@@ -523,6 +586,12 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
                  if k in bots},
         "dup_groups": dup, "segments": segs, "cross": cross, "clusters": clusters,
         "posts": posts,
+        # 判定时的样本量（判定行自己记的）。与卡面 `len(posts)` 不同时，
+        # 「样本口径」那一行会把两个数都印出来（2026-12-06）。
+        "judged_n": _judged_n,
+        # 样本来源：judged=用的就是判定那批 mid（同一份快照）；requery=按话题重取的（老行）。
+        "sample_src": sample_src,
+        "sample_mids_n": len(_jm),
         "gen_clusters": _gen_clusters(db, topic, posts),
         "profiles": _profiles_from_cache(uids),
         # 「本卡证据涉及的号」= 批次证据表里出现过的号（批次 + 锚点），
@@ -1057,6 +1126,29 @@ def render_case(c: dict) -> str:
     # pipeline._mod 没有 subject 映射）。pipeline.ensure_sections 亦在此兜底。
     _nz0 = (c.get("detail") or {}).get("noise") or {}
     if _nz0:
+        _jn = int(c.get("judged_n") or 0)
+        _rn = len(c.get("posts") or [])
+        # 注意：judged_n 可能是 0（判定时证据全超窗），0 也是有效信息，
+        # 所以判「有没有这个键」而不是「值真不真」——这正是 2026-12-06 那 8 张
+        # 「证据过期」卡的形态：判定时 0 帖，卡面却印着 21 帖。
+        if c.get("sample_src") == "judged":
+            # 同一份快照：卡面帖**就是**判定时那批（按 mid 取回），
+            # 所以这里的数只差「判定窗口内被剔掉的那些」，不再出现两套样本。
+            _pct = ("，占判定样本 %d 帖的 %d%%" % (_jn, round(100.0 * _rn / _jn))
+                    if _jn and _rn else "")
+            w("> 样本口径：本卡样本 = **判定时那批**（按发布时间取最早 %d 条%s）%s；"
+              "结论与证据是同一份数据。" % (_rn, _pct, _cap_note(_rn)))
+        elif c.get("sample_src") == "empty":
+            # 键在但列表空：多半是判定行被清理/回填时丢了 mid（不是「判定时没帖」）。
+            w("> 样本口径：判定行里的样本清单**已不可用**（键在、列表空），"
+              "本节为按话题重取的 %d 帖；结论基于判定当时的数据，与本节不是同一批。"
+              % (_rn,))
+        elif "judged_n" in c and _jn != _rn:
+            # 两个数不一致时必须同时印出来（2026-12-06）：结论是**判定时**用那批数据下的，
+            # 卡面样本是**重取**的。只印一个数，读者会以为结论是基于眼前这批帖下的。
+            w("> 样本口径：判定时 **%d 帖**，本卡重取 **%d 帖**（两者不同：判定发生在 "
+              "判定行写入的那一刻，卡面是现在重新取的）；下面数字均按重取样本。"
+              % (_jn, _rn) + _cap_note(_rn))
         w("> 样本口径：**%d 帖**中剔除 **%d 帖**商业服务广告 / 平台活动分享（%d%%）后参与判定；"
           "被剔的帖不进入「同号复读 / 阵型 / 批次」判定，但仍在本卡时间窗内。"
           % (_nz0.get("n_raw") or 0,
@@ -1125,8 +1217,34 @@ def render_case(c: dict) -> str:
         if _gaps:
             w("**节奏**：%s" % _gaps)
             w("")
+        # 2026-12-07（用户问「11 个号 10 分钟转同一条，怎么判成同号复读（单账号）」）：
+        # 判定与卡面**不是同一批帖** —— 判定在 7 天窗内、先剔空转发；卡面是现在从库里重取的。
+        # 那批号的动作若压在窗口边界（如 11-30 的动作对 12-07 的判定），判定根本没看到它们，
+        # 于是卡上摆着 11 行证据、结论却写「单账号」。不写清这层，读者只会认为判据坏了。
+        _sg = c.get("signals") or (c.get("detail") or {}).get("signals") or []
+        if "batch" not in _sg:
+            w("> **注意**：这 %d 条是现在从库里取的，而**判定当时没有用上它们**"
+              "（判定的样本取的是 7 天窗口内、且先剔掉空转发，这批动作可能压在窗口之外）。"
+              "所以 §1 的结论没有采纳这批号 —— 要按今天的库重算，跑 `bash mongo.sh rejudge`。"
+              % min(len(rows), 12))
+            w("")
     else:
-        w("（这批号实际发的帖没取到 —— 只有锚点本身，下面的判断要打折扣）")
+        # 空批次证据的两种成因要分开写：读者没法区分「没发生」和「我们没存」，
+        # 而这正是 R2（空结果 ≠ 失败）最常被违反的地方。
+        # 卡上的 `c` 是 build() 装配出来的**扁平**结构：批次明细在 `detail.batch` 里，
+        # 不在顶层 `c["batch"]`（我第一次就写成 `c.get("batch")`，于是永远是空 dict，
+        # 「空转发」那条说明一次都没印出来 —— R31 的又一次：两个键长得一样但不是一个东西）。
+        # 只读 `detail.batch`：卡顶层的 `batch` 从来没有过（我第一次写的 `c.get("batch")`
+        # 既取不到值，又让 `render_contract` 报「渲染器读了未声明的键」——两处都错在同一个假设上）。
+        _b = (c.get("detail") or {}).get("batch") or {}
+        _n_dup = len(_b.get("dup_groups") or [])
+        _n_seg = len(_b.get("segments") or [])
+        if _n_dup or _n_seg:
+            w("（这批号的动作是**空转发**（正文只有「转发微博」四个字，短于 `THREAD_MIN_CHARS=6`），"
+              "采集端不入库 —— 所以「同稿组 %d 组 / 连号段 %d 个」是从转发链上聚出来的，"
+              "这些号的主页里没有可展示的正文。**这不等于它们没发帖**。）" % (_n_dup, _n_seg))
+        else:
+            w("（这批号实际发的帖没取到 —— 只有锚点本身，下面的判断要打折扣）")
         w("")
 
     w("## 2. 判断依据（哪条判据把它叫醒的）")
@@ -1454,7 +1572,14 @@ def render_ledger(c: dict) -> str:
     w("| 结论 | **%s** |" % (c["verdict"] or "（无）"))
     _nz = (c.get("detail") or {}).get("noise") or {}
     if _nz:
-        w("| 样本口径 | %d 帖中剔除 **%d 帖**商业服务广告 / 平台活动分享（%d%%）后参与判定 |"
+        _jn = int(c.get("judged_n") or 0)
+    _rn = len(c.get("posts") or [])
+    if "judged_n" in c and _jn != _rn:
+        # 判定时与重取的样本量不同时必须并列印（2026-12-06 那 8 张「证据过期」卡：
+        # 结论基于 0 帖下的，卡面却列着 21 帖）。
+        w("| 样本口径 | 判定时 **%d 帖** · 本卡重取 **%d 帖**（判定发生在判定行写入那一刻；"
+          "下面数字按重取样本）%s |" % (_jn, _rn, _cap_note(_rn)))
+    w("| 样本口径 | %d 帖中剔除 **%d 帖**商业服务广告 / 平台活动分享（%d%%）后参与判定 |"
           % (_nz.get("n_raw") or 0,
              (_nz.get("service_ads") or 0) + (_nz.get("platform_share") or 0),
              round(100 * (1 - (_nz.get("share") or 0)))))
@@ -1469,6 +1594,19 @@ def render_ledger(c: dict) -> str:
         w("| 时效 | %s |" % _fl.replace("> 证据时间范围：", "").replace("**", ""))
     w("| 触发信号 | %s |" % ("、".join(CRIT_LABEL.get(s, (s, ""))[0] for s in c["signals"])
                             or "（无）"))
+    # 单信号不报警是**规则**，不是漏了 —— 读者在卡上看到「有阵型 0.889、不报警」时
+    # 第一反应是「是不是 bug」（用户 2026-12-07 当面问过）。这里把规则写出来。
+    if len(c["signals"]) == 1:
+        _s0 = c["signals"][0]
+        _why = {
+            "formation": "阵型按 2026-12-03 的规则**不单独报警**（R28）：它在 227 条议题判定、"
+                         "315 个词条里命中 0 次，而「粉丝团/媒体矩阵/买量」外观完全相同；"
+                         "需要与批次/搬运号/跨帖号同时成立才升级。",
+            "repeater": "单账号刷屏按规则**会**报警（它是「一个人把一件事刷出声量」），"
+                        "但如果只命中这一条，卡上不会写「协同」。",
+        }.get(_s0)
+        if _why:
+            w("| 为什么没报警 | %s |" % _why)
     w("")
     w("## 2. 依据")
     w("")

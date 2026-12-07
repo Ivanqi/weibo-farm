@@ -123,3 +123,14 @@ def test_known_bots_raise_matrix_verdict():
 
     # 名单为空不能炸
     assert DS.known_bot_share(posts, bots={})["hit"] is False
+
+
+def test_judge_records_sample_mids():
+    """判定要记下「这次看了哪些帖」，卡面才能用同一份样本（2026-12-07）。"""
+    from src import det_spam as SP
+
+    rows = [{"mid": str(1000 + i), "uid": "u%d" % i, "text": "同一段话" * 2,
+             "when_ts": 1.0, "followers": 5, "seed": "s"} for i in range(6)]
+    v = SP.judge(rows)
+    assert len(v.sample_mids) == 6
+    assert v.detail()["sample_mids"] == v.sample_mids

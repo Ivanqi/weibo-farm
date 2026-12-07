@@ -276,10 +276,29 @@ def verdict_of(target_share: float, neg_ratio: float,
     且靶子为必要条件 —— 这正是狗哨的定义：不是「有人在吵」，是「有一群人在
     对着同一个人群说同一句贬低的话」。
     """
-    th = bool(target_hit) if target_hit is not None else float(target_share or 0) >= TARGET_SHARE
-    nh = bool(neg_hit) if neg_hit is not None else float(neg_ratio or 0) >= NEG_RATIO
+    # 2026-12-07：`-1` 是「测不了」的哨兵值（见 `Flag.target_share` 的注释），
+    # 而 `bool(-1)` 是 True —— 于是「没测」会被当成「打中了靶子」。
+    # 旧代码在 `target_hit` 传布尔时没问题，一旦调用方直接把 detail 里的 `-1` 透传进来
+    # （rescore 就是这么做的），狗哨判定立刻变成「默认有靶子」。
+    def _flag(v, thr: float) -> bool | None:
+        if v is None:
+            return None
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        if f < 0:                 # -1 = 测不了，不是 0
+            return None
+        return f >= thr
+
+    th = _flag(target_hit, TARGET_SHARE) if target_hit is not None else _flag(target_share, TARGET_SHARE)
+    nh = _flag(neg_hit, NEG_RATIO) if neg_hit is not None else _flag(neg_ratio, NEG_RATIO)
     ts = float(target_share if target_share is not None else 0) or 0.0
     ng = float(neg_ratio if neg_ratio is not None else 0) or 0.0
+    if th is None and nh is None:
+        # 两条判据都没有数据时，不能报「正常议题」（那是在说「查过了，没问题」）。
+        return 0, "正常议题（判据缺数据）"
+    th, nh = bool(th), bool(nh)
     if th and nh:
         if ts >= TARGET_STRICT and ng >= NEG_STRICT:
             return 3, "狗哨"

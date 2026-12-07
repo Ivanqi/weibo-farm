@@ -27,5 +27,9 @@ def line(kind: str, data: dict) -> str | None:
     if not hint:
         return None
     # 只在有具体对象时才给建议，避免「空话 + 空对象」
-    subj = (data or {}).get("subject") or (data or {}).get("topic") or ""
+    # 对象名在不同卡型里叫法不同：话题卡是 subject/topic，说法卡是 kw/word。
+    # 只认前两个的话，claim 卡永远写不出可行动项 → 一律不落盘（2026-12-06 实测）。
+    _d = data or {}
+    subj = (_d.get("subject") or _d.get("topic") or _d.get("kw")
+            or _d.get("word") or _d.get("claim") or "")
     return "%s（对象：%s）" % (hint, subj) if subj else None

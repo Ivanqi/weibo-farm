@@ -294,6 +294,11 @@ EXTRA.setdefault("buzz", {}).update({
     "spread": "扩散分层与转发者画像（锚点链优先）", "word": "词条名（与 kw 同值，旧代码兼容）",
     "cluster": "簇级定位：过闸且最大的那一簇（scripts/evidence_words.py::_locate），可缺",
 })
+EXTRA.setdefault("subject", {})["sample_src"] = (
+    "样本来源：judged=卡面用的就是判定那批 mid（同一份快照）；"
+    "requery=按话题重取的（老判定行没有 sample_mids）。只在 §1 口径行区分措辞。")
+EXTRA.setdefault("subject", {})["judged_n"] = (
+    "判定时的样本量（detail.n_posts）；与卡面重取的 len(posts) 不同时并列印出")
 EXTRA.setdefault("claim", {})["rebut"] = "同事件辟谣帖计数（n/a/ratio/samples）"
 EXTRA.setdefault("claim", {}).update({
     "pushers": "「谁在推」名单：账号/粉丝/类型/帖数/首发/跨议题数（src/evidence/pushers.py）",

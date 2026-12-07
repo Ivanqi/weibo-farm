@@ -266,6 +266,10 @@ import os as _os
 
 # 阈值可用环境变量调（数据量上来后不用改代码）
 MIN_CLUSTER = int(_os.environ.get("SPAM_MIN_CLUSTER", "12"))
+# 卡片展示/回溯的样本上限：判定窗口一次几百条，全存进 detail 会让文档体积翻倍
+# （400 个 mid ≈ 8 KB/行，spam 一天 300 行 ≈ 2.5 MB）。
+# 200 条足够覆盖「同一分钟齐发」「同稿组」这类证据（它们都在窗口最近端）。
+MAX_SAMPLE_MIDS = int(_os.environ.get("SPAM_MAX_SAMPLE_MIDS", "200"))
 FANS_MEDIAN = int(_os.environ.get("SPAM_FANS_MEDIAN", "50"))
 MIN_SEEDS_PER_CLUSTER = int(_os.environ.get("SPAM_MIN_SEEDS", "2"))
 # 协同样本少到这个数以下，不下结论（目前每个议题只有 5~30 个多号转发原帖）
@@ -505,6 +509,10 @@ def _anchor_of(v) -> dict:
 class Verdict:
     score: float = -1.0
     verdict: str = ""
+    # 结构化判词（2026-12-06）：`sync.formation` / `sync.batch` / `sync.move` /
+    # `sync.repeater` / `no.evidence` / `no.thin`。文本可能改措辞，code 不改 ——
+    # 今天因为改了一句话的措辞，炸了映射表、两个测试和一条过滤逻辑（R31 的债）。
+    code: str = ""
     formations: list[Formation] = field(default_factory=list)
     repeaters: list[Repeater] = field(default_factory=list)
     n_posts: int = 0
@@ -515,6 +523,20 @@ class Verdict:
     # 时效信息（判定窗口/被时效闸门挡掉多少/最新证据多旧）。
     # 不能叫 detail —— 那个名字已经是方法名。
     timing: dict = field(default_factory=dict)
+    # 判定实际用到的帖（mid 列表）。2026-12-07 加：卡面原来从话题重新查一次「近 7 天」，
+    # 与判定那次取数不是同一批（时效闸门、空转发过滤、抓取时点都不同），于是卡上摆着
+    # 11 行证据、结论却写「单账号」。存下来之后卡片只读它，两边才是同一份样本。
+    sample_mids: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # code 由判决词派生（一次算好，别让每个消费者各写一份映射）。
+        # 放在这里而不是每个 return 处：judge() 有十几条 return，漏一条就是
+        # 「有些行有 code、有些行没有」——那比完全没有更难查。
+        if not self.code:
+            try:
+                self.code = code_of(self.verdict)
+            except Exception as e:      # noqa: BLE001  判据不该因为补个人造字段而失败
+                print("  [det_spam] code 派生失败：%r" % (e,))
 
     @property
     def ok(self) -> bool:
@@ -619,6 +641,8 @@ class Verdict:
             "verdict": self.verdict,
             "n_posts": self.n_posts,
             "n_uids": self.n_uids,
+            # 卡片用它与判定对齐；老行没有这个键 → 渲染层回落到「按话题重取」并注明。
+            "sample_mids": (self.sample_mids or [])[:MAX_SAMPLE_MIDS],
             **(self.timing or {}),
             "formations": [{
                 "tag": f.tag, "accounts": f.n_accounts, "posts": f.n_posts,
@@ -748,6 +772,45 @@ def fresh(posts: list[dict], max_age_h: float = 0.0) -> tuple[list[dict], int, f
     return keep, len(posts) - len(keep), newest
 
 
+def code_of(verdict: str) -> str:
+    """判决词 → 结构化 code（2026-12-06）。
+
+    判决词是给人看的文案，会改措辞；code 给程序用，不改。
+    今天因为把「疑似水军阵型」改成「同步行为·阵型（…）」，连带炸了
+    映射表、两个测试和一条过滤逻辑 —— 那是把文案当契约的代价。
+    """
+    v = str(verdict or "")
+    for pre, code in (
+        ("同步行为·阵型", "sync.formation"),
+        ("同步行为·批次", "sync.batch"),
+        ("同步行为·搬运", "sync.move"),
+        ("同号复读", "sync.repeater"),
+        ("证据过期", "no.stale"),
+        ("样本太薄", "no.thin"),
+        ("没有可比对象", "no.comparable"),
+        ("剔除商业服务", "no.noise"),
+        ("同批号转发与本议题无关", "no.offtopic"),
+        # 2026-12-06 之前的旧判决词（改名前的历史数据，回填 code 时要用到）。
+        # 它们是**同一个意思的旧写法**，不是新判据 —— 别在这里加新语义。
+        ("疑似水军阵型", "sync.formation"),
+        ("有阵型", "sync.formation"),
+        ("无阵型", "no.signal"),
+        ("疑似批次投放", "sync.batch"),
+        ("疑似协同", "sync.batch"),
+        ("疑似跨帖号协同", "sync.batch"),
+        ("自动化搬运矩阵", "sync.move"),
+        ("样本不足", "no.thin"),
+        ("未见推广形态", "no.signal"),
+        ("有推广痕迹", "no.signal"),
+        ("推广话术密集", "no.signal"),
+    ):
+        if v.startswith(pre):
+            return code
+    if v in ("无阵型", "痕迹很弱", "无"):
+        return "no.signal"
+    return ""
+
+
 def judgeable(rows: list[dict], min_posts: int = 8) -> tuple[bool, str]:
     """这批数据里**有没有可能出现**协同结构？没有就根本不该判、更不该出卡。
 
@@ -771,6 +834,20 @@ def judgeable(rows: list[dict], min_posts: int = 8) -> tuple[bool, str]:
 
 
 def judge(posts: list[dict], unit: str = "word") -> Verdict:
+    """判定入口（包一层，只为记下「这次判定到底看了哪些帖」）。
+
+    为什么不在每个 return 前手动塞：`_judge_impl` 有十几条 return，漏一条就是
+    「有些行有样本、有些没有」——那种半残字段比没有更难查（R31）。
+    """
+    v = _judge_impl(posts, unit=unit)
+    try:
+        v.sample_mids = [str(r.get("mid")) for r in posts if r.get("mid")][:MAX_SAMPLE_MIDS]
+    except Exception as e:        # noqa: BLE001  记录样本不该让判定失败
+        print("  [det_spam] sample_mids 记录失败：%r" % (e,))
+    return v
+
+
+def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
     rows = [p for p in posts if (p.get("text") or "").strip()]
     uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
 
@@ -894,6 +971,19 @@ def judge(posts: list[dict], unit: str = "word") -> Verdict:
         else:
             v = "同步行为·批次（同批号在短窗口齐发）"
             best = max(best, 0.50)
+    # 2026-12-07（用户当面问「11 个号 10 分钟转同一条，怎么判成同号复读（单账号）」）：
+    # 判词在这里之前就定过一次（`v = "同号复读（单账号）"`，见上面 repeater 分支），
+    # 而批次/搬运的升级只对 `无阵型 / 痕迹很弱` 生效 —— 于是**最硬的证据被更早的文案盖住**。
+    # 本质原因：判词取「第一个命中的判据」，而不是「最强的证据」。这里补上批次对复读的升级。
+    if bt.get("hit") and v.startswith("同号复读"):
+        _n_bt = len(bt.get("batch_uids") or [])
+        if (bt.get("hit_by") == "uid_segment" and _n_bt >= 5) or bt.get("vet_hit"):
+            v = "同步行为·搬运（同一底稿跨号分发）"
+            best = max(best, 0.60)
+        elif len(bt.get("dup_groups") or []) >= 1:
+            v = "同步行为·批次（同批号在短窗口齐发）"
+            best = max(best, 0.50)
+
     if cl and hard and v in ("无阵型", "痕迹很弱"):
         v = "疑似协同转发"
         best = max(best, 0.55)

@@ -86,10 +86,27 @@ def main() -> int:
         rows = _rows(c, args.module, args.days)
         if args.alarms:
             rows = [r for r in rows if r["alarm"]]
-        # 「证据过期 / 样本太薄 / 没有可比对象」是采样事实，不是判定结果。
-        # 2026-12-06 生了 8 张空卡（结论行写着「近窗内只 0 帖」），根因就是没在这挡。
-        _NOJUDGE = ("证据过期", "样本太薄", "没有可比对象", "剔除商业服务")
-        rows = [r for r in rows if not str(r.get("verdict") or "").startswith(_NOJUDGE)]
+        # 「判不了」的行不该渲染成卡（2026-12-06 生了 8 张空卡）。
+        # 判据用**结构化字段**而不是判决词前缀：今天判决词刚改过一次名，
+        # 用 startswith("证据过期") 的写法改一次就得同步改一次（R31 的债）。
+        def _no_judgement(r: dict) -> bool:
+            d = r.get("detail") or {}
+            t = d.get("timing") or {}
+            if t.get("stale_dropped") and not (d.get("n_posts") or 0):
+                return True          # 全部证据都超窗：这是采样现状
+            # 注意：`n_posts` 缺失 ≠ 0（R7）。只有**明确写了 0** 才算「没判」，
+            # 否则老判定行（detail 里没有 n_posts）会被整批误过滤 —— 实测这样一改就
+            # 出了「没有符合条件的判定行」，一张卡都出不来。
+            if t.get("thin"):
+                return True          # 样本太薄
+            if "n_posts" in d and not d.get("n_posts"):
+                return True          # 判定时 0 帖（证据全超窗）
+            if d.get("no_comparable"):
+                return True          # 没有可比对象
+            # 老数据的 detail 里没有 timing/code，只能看判决词前缀（兜底，不是主路径）
+            v = str(r.get("verdict") or getattr(r, "verdict", "") or "")
+            return v.startswith(("证据过期", "样本太薄", "没有可比对象", "剔除商业服务"))
+        rows = [r for r in rows if not _no_judgement(r)]
         if args.latest:
             rows = rows[:args.latest]
         todo = [(r["day"], r["topic"]) for r in rows]

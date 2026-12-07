@@ -1328,6 +1328,8 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
                     pass
             row = {"mid": d.mid, "topic": topic, "module": d.module,
                    "score": d.score, "verdict": d.verdict,
+                   # 结构化判词：文本会改措辞，code 不改（R31）
+                   "code": getattr(d, "code", ""),   # 由 det_spam.judge 填
                    "hit": bool(d.hit), "at": time.time()}
             if d.detail:
                 row["detail"] = d.detail

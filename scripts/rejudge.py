@@ -49,6 +49,10 @@ def main() -> int:
             got = o
             break
     got = got or outs[0]
+    _code = getattr(got, "code", "") or ""
+    if not _code and a.module == "spam":
+        from src.det_spam import code_of as _code_of
+        _code = _code_of(getattr(got, "verdict", ""))
     d = got.detail if isinstance(got.detail, dict) else {}
     print(f"结论 {got.verdict} · score {got.score} · hit {got.hit}")
     anc = d.get("anchor") or {}
@@ -73,6 +77,8 @@ def main() -> int:
     r = coll.update_many(
         q,
         {"$set": {"verdict": got.verdict, "score": got.score, "hit": bool(got.hit),
+                    # 结构化判词：文本会改措辞，code 不改（R31）
+                    "code": _code,
                   "detail": d, "at": time.time(),
                   "rejudged": time.strftime("%Y-%m-%d %H:%M:%S")}},
     )

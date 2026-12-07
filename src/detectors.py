@@ -53,6 +53,10 @@ class Detection:
     detail: dict = field(default_factory=dict)
     ms: float = 0.0
     hit: bool = False
+    # 结构化判词（2026-12-06）：`verdict` 是给人看的文案，会被改写；`code` 给程序用。
+    # 之前只有 `det_spam.Verdict` 有 code，转成 `Detection` 时丢了 —— 于是
+    # 库里写了 6 行 code=''，而 `code_of(verdict)` 明明能算出 `sync.repeater`。
+    code: str = ""
 
     @property
     def ok(self) -> bool:
@@ -549,9 +553,17 @@ class SpamDetector(BaseDetector):
 
     def _run(self, posts):
         v = self._d.judge(posts)
+        # `code` 必须在这里转过来：`Verdict` 有它、`Detection` 之前没有，
+        # 于是库里 6 行 code=''，而 `code_of(verdict)` 明明能算出 sync.repeater。
+        _code = getattr(v, "code", "") or ""
+        if not _code:
+            try:
+                _code = self._d.code_of(v.verdict)
+            except Exception:                      # noqa: BLE001  补个人造字段不该让判据失败
+                _code = ""
         return [Detection(
             module=self.name, topic="", score=float(v.score),
-            verdict=v.verdict, hit=bool(v.hit),
+            verdict=v.verdict, hit=bool(v.hit), code=_code,
             detail=v.detail() if hasattr(v, "detail") else {},
         )]
 

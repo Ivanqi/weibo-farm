@@ -778,6 +778,8 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "extra.*": "心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome）",
         "detail.formations[].*": "阵型元素字段（score/accounts/coverage/span_h/tag…），结构见 spam 段",
         # 锚点：一条判定必须能指出「指的是哪一件事」（2026-11-27 加）。
+        # 判定与卡面共用同一份样本（2026-12-07 加）。
+        "detail.sample_mids": "判定当时实际用到的帖（mid 列表，上限 SPAM_MAX_SAMPLE_MIDS=400，按发布时间取最早）。卡面按这些 mid 精确取回，不再按话题重查——两边才是同一份样本；老行没有这个键，卡面回落到重取并注明。",
         "detail.anchor_offtopic": "锚点与本议题不相关（true 表示这批号转的原帖与本议题无关，该行降级为「同批号转发与本议题无关」，hit=False）。",
         "detail.anchor": "**这条判定指的是哪一件事**。空 {} = 没有共同锚点，卡里只能写单点证据。",
         # promo 检测器（src/det_promo.py，2026-12-04）：kinds 的键是信号名，
@@ -1366,6 +1368,17 @@ def main(argv=None) -> int:
     return 0
 
 
+# 所有检测线的检测行都有 code（`detectors.Detection.code`，2026-12-06）。
+for _line in ("whistle", "rumor", "presup", "irony", "attitude", "early", "abstract"):
+    FIELD_DOC.setdefault((_line, "*"), {})["code"] = (
+        "结构化判词（与 spam 同一机制）；`verdict` 是文案，会被改写，`code` 不变")
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.n_raw"] = "剔商业服务广告前的原始样本帖数（noise 段用）"
+FIELD_DOC.setdefault(("spam", "*"), {})["detail.thin"] = "样本太薄标记（True = 可判性不足，结论不应被当判定）"
+
+FIELD_DOC.setdefault(("spam", "*"), {})["code"] = (
+    "结构化判词（`sync.formation`/`sync.batch`/`sync.move`/`sync.repeater`/`no.stale`/"
+    "`no.thin`/`no.comparable`/`no.noise`/`no.offtopic`/`no.signal`）。`verdict` 是给人看的文案，"
+    "会改措辞；`code` 给程序用，不改（2026-12-06）")
 FIELD_DOC.setdefault(("spam", "*"), {})["detail.stale_dropped"] = "因发布时间超过窗口被排除的帖数（判定只用近窗内，不是看不到）"
 FIELD_DOC.setdefault(("spam", "*"), {})["detail.windows_posts"] = "判定实际使用的近窗帖数"
 FIELD_DOC.setdefault(("spam", "*"), {})["detail.n_promo"] = "推广形态帖数（单帖 ≥3 分算，见 src/promo.py::per_post）"
@@ -1433,6 +1446,33 @@ FIELD_DOC.setdefault(("monitor", "events"), {}).update({
     "sig.low_known": "粉丝已知的号个数",
     "sig.low_share_src": "低粉占比的来源（cohort / fans_master / unknown）",
     "sig.suppressed": "被抑制的信号及理由（如 dup_text 低粉不足）",
+})
+
+COLL_DOC[("monitor", "policy")] = (
+    "政策原文语料：国务院政策文件库（sousuo.www.gov.cn/zhengcelibrary_gw）按标题/正文"
+    "检索到的文件条目。用途是给「官方到底说没说、怎么说的」提供可直接引用的一手文本，"
+    "替代过去从微博政务号转述里读口径的做法（2026-12-07 建）。")
+FIELD_DOC.setdefault(("monitor", "policy"), {}).update({
+    "_key": "主键：**文号优先**（`doc:国办发〔2026〕28号`），没文号退回 `gw:<文件 id>`（2026-12-07 改，抄 CELEX/DOI：同一文件被多源转发时不会重复入库）",
+    "sources": "见过这条的源标识列表（`源:id`），跨源合并时累加——只合并标识相同的条目，标题不同不合并",
+    "status": "pub=发布 / revise=修订或修改 / repeal=废止（只按标题判；判不出就是 pub）",
+    "series": "粗比较键：去掉机关名、标点、年份后的标题核心，用来把同一条规范的多个版本串成时间轴（scripts.policy_fetch --timeline）",
+    "id": "政策库内部文件 id",
+    "title": "文件标题（已剥 <em> 高亮标签）",
+    "doc_no": "发文字号（国发〔2026〕23号 这类），没给就空串",
+    "pubtime": "发布日期 YYYY-MM-DD（源站字段 pubtimeStr）",
+    "dept": "发文/转发单位（源站 fwdw，缺则 source）",
+    "summary": "摘要（源站截断文本，不是全文）",
+    "url": "原文地址（gov.cn /zhengce/content/…）",
+    "q": "哪次检索词命中的（同一文件可被多个词命中，后写覆盖）",
+    "src": "来源标识，当前固定 gov.cn/zhengcelibrary",
+    "fetched_at": "我们抓取的时刻（UTC）——与 pubtime 不是一回事",
+    "body": "正文纯文本（`fetch_body` 抓 UCAP-CONTENT 剥标签；上限 20000 字）",
+    "body_truncated": "正文是否被上限截断（True 时「动了 0 部规范」可能是没读到附件，不代表没有）",
+    "affects": "这条决定动了哪些规范：[{title, action}]，action=repeal|revise；来源是 parse_affects 的解析结果，未经人工核验前不进结论",
+    "affects[].title": "被改/被废止的规范名（书名号里的原文）",
+    "affects[].action": "repeal=废止/失效 / revise=修改/删去条款（「删去下列…中的部分条款」算 revise 不算 repeal）",
+    "repealed_by": "这条规范是被哪份决定废止/修改的（`_key`）；只在骨架行与连回的行上写",
 })
 
 COLL_DOC[("monitor", "events")] = "事件档：一条事件 = 一批词条的集合（2026-12-05 建）"

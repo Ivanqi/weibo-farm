@@ -530,6 +530,42 @@ def main() -> int:
     print("说法簇 %d 个（≥%d 字）" % (len(cl), CL.MIN_CHARS))
     a._clusters = cl
     cand = [c for c in cl if c["n_uids"] >= a.min_uids]
+
+    # 2026-12-07：`--word` 明明给了「狗子吃播一天倒赔400」，第一名却是「邓为 Dior 看秀」——
+    # 因为热搜帖里有「话题合集」帖（一篇正文里列好几个词条），它们混进本词条的样本池，
+    # 聚成一个又小又整齐的簇，再被「对抗性」排序顶到最前。词条给了就必须尊重它。
+    if a.word:
+        _w = str(a.word)
+        _grams = {_w[i:i + 2] for i in range(len(_w) - 1)} or {_w}
+        def _rel(c: dict) -> float:
+            ps = c.get("posts") or []
+            if not ps:
+                return 0.0
+            hit = 0
+            for p in ps:
+                t = str(p.get("text") or "")
+                if _w in t or sum(1 for g in _grams if g in t) >= 2:
+                    hit += 1
+            return hit / len(ps)
+        for c in cand:
+            c["_wl"] = round(_rel(c), 3)
+        _keep = [c for c in cand if c["_wl"] >= 0.5]
+        _best = max((c.get("_wl") or 0) for c in cand) if cand else 0.0
+        if _best < 0.3:
+            # 这个词条下没有任何「≥min-uids 且与词面相关」的簇 —— 通常意味着
+            # 该词条是「话题合集」式的（一条帖挂好几个热搜标签），或者说法都是单人帖。
+            # 这时候硬出一张卡就是把别人的话题当成本词条的说法（2026-12-07 邓为那次）。
+            print("词条「%s」下没有与词面相关的说法簇（最高相关度 %.2f）→ 不出卡。" % (a.word, _best))
+            print("  可能是：①这个词的说法都是单人帖（< %d 号）②样本里混着「话题合集」帖" % a.min_uids)
+            print("  想确认：`bash mongo.sh claims --days 2` 看同窗口其它词条，或调 `--min-uids 2`")
+            return 0
+        if _keep:
+            cand = _keep
+        else:
+            # 一个都不够 0.5 时不要清空（可能是短词/同义改写），只把最相关的排前面
+            cand.sort(key=lambda c: -c.get("_wl", 0))
+            print("⚠ 本词条的簇与词面相关度都很低（最高 %.2f），按相关度排序而不是对抗性"
+                  % (cand[0].get("_wl") or 0))
     if a.claim:
         cand = [c for c in cand if c["cid"] == a.claim]
     if not cand:
@@ -673,6 +709,12 @@ def main() -> int:
 
     # 唯一出口（R23）：对照段由 pipeline 统一算（unit="claim"），本脚本不再自己拼。
     data["posts"] = top.get("posts") or []
+    # 契约字段（pipeline.REQUIRED["claim"]）：kw 是词条、n_posts/n_uids 是簇的规模。
+    # 2026-12-06 出卡直接抛「缺字段 'kw'；缺字段 'n_posts'；缺字段 'n_uids'」——
+    # 渲染器一直在用这三个键，只是没人把它写进 data。
+    data["kw"] = str(top.get("word") or a.word or "")
+    data["n_posts"] = int(top.get("n_posts") or len(data["posts"]))
+    data["n_uids"] = int(top.get("n_uids") or 0)
     data["sig"] = SG.signals(data["posts"])
     # 说法传记（五段：最早 / 演化 / 放大 / 反驳 / 阶段）——零额外请求，只用簇内帖
     try:
@@ -708,11 +750,10 @@ def main() -> int:
         print("  → %s" % p)
     else:
         print(CC.render(data)[:2500])
+        print("\n（未落盘：这次只是预览。要写文件加 --write）")
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 def _kw_expand(db, seeds, claim: str = "", limit: int = 300):
     """从卡面文本抽关键词再回库捞帖（用户 2026-12-06 提的 E 方案）。
@@ -747,3 +788,6 @@ def _kw_expand(db, seeds, claim: str = "", limit: int = 300):
         print("  关键词回捞失败：%s" % e)
         return [], kws
 
+
+if __name__ == "__main__":
+    raise SystemExit(main())
