@@ -26,8 +26,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
-from scripts.policy_fetch import (  # noqa: E402
+def _now():
+    import datetime as _d
+    return _d.datetime.now(_d.timezone.utc).isoformat(timespec="seconds")
+
+
+from scripts.policy_fetch import (
+    # noqa: E402,
     COLL, CAVEAT, RE_BOOK, decides, fetch, fetch_body, key_of, parse_affects, save,
+    affects_of,
 )
 
 TASKS = ROOT / "data" / "policy" / "affects_tasks.tsv"
@@ -73,7 +80,7 @@ def build(db, n: int = 20, per_q: int = 20) -> list[dict]:
             except Exception as e:                              # noqa: BLE001
                 print("  抓正文失败 %s：%r" % (k[:24], e))
         # 只有「自己作出决定/批复/令」的文书才解析 affects（否则会把转述别人的修订算进来）
-        aff = parse_affects(body, self_title=r.get("title") or "") if decides(r.get("title"), body) else []
+        aff = affects_of({"title": r.get("title") or "", "body": body}) if decides(r.get("title"), body) else []
         books = [b.strip() for b in RE_BOOK.findall(body) if 4 <= len(b.strip()) <= 60]
         tagged = {a["title"] for a in aff}
         untagged = [b for b in dict.fromkeys(books) if b not in tagged]
@@ -135,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--build", type=int, default=0, help="检索 N 条「废止/修改」决定并生成标注表")
     ap.add_argument("--per-q", type=int, default=20)
     ap.add_argument("--score", action="store_true", help="按已填的 TSV 算 P/R")
+    ap.add_argument("--verify", action="store_true",
+                    help="把 TSV 里 human=1 的写进政策库 affects_verified（L2 的硬闸门）")
     ap.add_argument("--path", default=str(TASKS))
     a = ap.parse_args(argv)
     path = Path(a.path)
@@ -154,8 +163,26 @@ def main(argv: list[str] | None = None) -> int:
             print("⚠ 判过的决定少于 10 条，这两个数还不能用（R5）")
         return 0
 
+    if a.verify:
+        if not path.exists():
+            print("没有标注表：%s" % path)
+            return 2
+        rows = read_tsv(path)
+        ok = [r for r in rows if str(r.get("human") or "").strip() == "1"
+              and 0 < int(r.get("n_parsed") or 0) <= 5]
+        db = MongoStore(default_uri(), default_db()).client[default_db()]
+        n = 0
+        for r in ok:
+            res = db[COLL].update_one({"_key": r["key"]},
+                                      {"$set": {"affects_verified": True,
+                                                "affects_verified_at": _now()}})
+            n += res.modified_count
+            print("  ✓ %s %s（%s 部）" % (r["key"][:26], (r["title"] or "")[:26], r["n_parsed"]))
+        print("写入 affects_verified %d 条（只认 human=1 且 ≤5 部）" % n)
+        return 0
+
     if not a.build:
-        print("用 --build N 生成标注表，或 --score 算准确率")
+        print("用 --build N 生成标注表，或 --score 算准确率，或 --verify 写入核验标记")
         return 2
 
     db = MongoStore(default_uri(), default_db()).client[default_db()]

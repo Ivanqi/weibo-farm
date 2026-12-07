@@ -67,6 +67,8 @@ RE_BOOK = re.compile(r"《([^》]{4,60})》")
 RE_LIST_HEAD = re.compile(r"(废止|修改|修订|删去|删除)(下列|以下)")
 # 不是「改别人」的语境：印发/转发/贯彻实施/修订后的《X》——这些文书是**转述**别人的修订。
 RE_NOT_ACT = re.compile(r"(修订后的|修订后|印发的?|转发的?|贯彻实施|公布|发布|执行)\s*$")
+RE_DOCKIND = re.compile(r"(决定|通知|批复|函|令|公告|通告)$")
+RE_TITLE_BOOK = re.compile(r"(?:修改|废止|修订|公布)[《]?([^》]{4,60})[》]")
 RE_REPEAL = re.compile(r"废止|失效|停止执行|不再适用|予以撤销")
 RE_REVISE = re.compile(r"修改|修订|更正|删去|删除|增加|改为|调整为")
 # 标题里这些前缀/后缀与「这条规范是什么」无关，比较前先剥掉（否则同一规范的两个版本
@@ -130,6 +132,25 @@ def decides(title: str, body: str = "") -> bool:
     return ("现公布" in head or "现予公布" in head or "决定如下" in head
             or "国务院决定" in head)
 
+def affects_of(row: dict) -> list[dict]:
+    """一条决定动了哪些规范 —— 先看标题，标题点了名就不看正文。
+
+    为什么：标题「国务院关于修改《X》的决定」里 X 就是被改对象，而正文里出现的
+    书名号 90% 是**引用的上位法/关联法规**（实测《专利法实施细则》的修改决定，
+    正文抽出来的是《促进科技成果转化法》）。只有「修改部分行政法规」这种
+    批量决定，被改对象才确实只写在正文/附件里。
+    """
+    title = str(row.get("title") or "")
+    body = str(row.get("body") or "")
+    m = RE_TITLE_BOOK.search(title)
+    if m and "部分" not in title and "下列" not in title:
+        act = "repeal" if re.search(r"废止", title) else "revise"
+        name = re.sub(r"\s+", "", m.group(1))
+        if 4 <= len(name) <= 60:
+            return [{"title": name, "action": act, "from": "title"}]
+    return [dict(a, **{"from": "body"}) for a in parse_affects(body, self_title=title)]
+
+
 def parse_affects(body: str, self_title: str = "") -> list[dict]:
     """从正文里抽「这条决定动了哪些规范」。
 
@@ -151,6 +172,11 @@ def parse_affects(body: str, self_title: str = "") -> list[dict]:
         # 自我引用：这份文书**本身**就是那部法规（《某决定》已经常务会议通过）。
         # 不能用「书名出现在标题里」判——批复类标题「关于修订《X》的批复」里 X 正是被改对象。
         if _self and (name in _self or _self in name):
+            continue
+        # 「决定 / 通知 / 批复 / 函 / 令」是被**引用的文书本身**，不是被改的规范。
+        # 实测：《国务院关于修改部分行政法规的决定》被当成「改了一部法规」，
+        # 一条决定就凭空多出一部「被改对象」。
+        if RE_DOCKIND.search(name):
             continue
         pre = text[max(0, m.start() - 14):m.start()]
         if RE_NOT_ACT.search(pre):
@@ -413,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
             if not b:
                 print("  · %-18s 正文为空（页面结构可能变了）" % str(r.get("doc_no") or "")[:18])
                 continue
-            aff = parse_affects(b)
+            aff = affects_of({"title": r.get("title") or "", "body": b})
             got += 1
             print("  · %-18s 正文 %5d 字 · 动了 %d 部规范 %s"
                   % (str(r.get("doc_no") or r.get("title") or "")[:18], len(b), len(aff),

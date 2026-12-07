@@ -209,6 +209,7 @@ RENDER_FN: dict[str, str] = {
 
 
 from src.evidence import actionable as _ACT
+from src import policy_ctx as _PC
 from src.evidence.card import Card
 from src.evidence import cardid as CID
 
@@ -228,6 +229,13 @@ def render(kind: str, data: dict, **over) -> str:
     else:
         body = fn(data)
     body, _miss = ensure_sections(kind, body, data)
+    # 政策库核对段（L0 引用层 + 条件性的 L2）：数据里有 `policy` 才渲染。
+    # 为什么放在渲染之后统一追加：三个卡型（buzz/claim/subject）都要，写进各自渲染器
+    # 就是三份实现（R4）；而它读的键由 render_contract 声明，契约检查照样能看见。
+    if data.get("policy") and "## 政策库核对" not in body:
+        _pol = _PC.section(data["policy"])
+        if _pol:
+            body = _pol + NL + NL + body.lstrip()
     # 呈现层自检（借 SRE）：不可行动的卡不该落盘。写不出「读完能做什么」就把它标死，
     # 由 Card.write() 拒绝写文件 —— 判据说「我看到了什么」，这一行说「你能拿它做什么」。
     if "## 读完能做什么" not in body:

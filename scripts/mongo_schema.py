@@ -1472,6 +1472,9 @@ FIELD_DOC.setdefault(("monitor", "policy"), {}).update({
     "affects": "这条决定动了哪些规范：[{title, action}]，action=repeal|revise；来源是 parse_affects 的解析结果，未经人工核验前不进结论",
     "affects[].title": "被改/被废止的规范名（书名号里的原文）",
     "affects[].action": "repeal=废止/失效 / revise=修改/删去条款（「删去下列…中的部分条款」算 revise 不算 repeal）",
+    "affects[].from": "来源：title=标题点名（只认这个才上卡）/ body=正文解析（批量决定的清单，不可靠）",
+    "affects_verified": "人工抽样核验通过（L2 上卡的硬闸门，默认缺省=未核验）",
+    "affects_verified_at": "核验时间（ISO8601）",
     "repealed_by": "这条规范是被哪份决定废止/修改的（`_key`）；只在骨架行与连回的行上写",
 })
 

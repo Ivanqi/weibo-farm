@@ -713,6 +713,11 @@ def main() -> int:
     # 2026-12-06 出卡直接抛「缺字段 'kw'；缺字段 'n_posts'；缺字段 'n_uids'」——
     # 渲染器一直在用这三个键，只是没人把它写进 data。
     data["kw"] = str(top.get("word") or a.word or "")
+    try:
+        from src import policy_ctx as _PC
+        data["policy"] = _PC.context(db, data["kw"])
+    except Exception as _e:                                     # noqa: BLE001
+        print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
     data["n_posts"] = int(top.get("n_posts") or len(data["posts"]))
     data["n_uids"] = int(top.get("n_uids") or 0)
     data["sig"] = SG.signals(data["posts"])

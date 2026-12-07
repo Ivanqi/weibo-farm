@@ -484,7 +484,15 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
                              % type(e).__name__],
                    "n_conn": 0, "err": True}
 
+    _pol = {}
+    if db is not None:
+        try:
+            from src import policy_ctx as _PC
+            _pol = _PC.context(db, d.get("kw") or "")
+        except Exception as _e:                              # noqa: BLE001
+            print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
     return {
+        "policy": _pol,
         "family": _fam,
         "causal": _causal,
         "kw": d["kw"], "at": d["at"], "n": d["n"], "name_gram": gram, "hist": hist,

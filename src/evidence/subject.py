@@ -551,8 +551,17 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
                  if k in d}
     _cls = [c0 for c0 in (d.get("clusters") or [])[:3] if isinstance(c0, dict)]
     discourse["clusters"] = _cls
+    # 政策库核对（L0/L1）：卡上回答「官方到底有没有文件、什么时候发的」。
+    # 只在库里有命中时才挂，没命中就不出现这段（R2：空结果不是结论）。
+    _pol = {}
+    try:
+        from src import policy_ctx as _PC
+        _pol = _PC.context(db, topic)
+    except Exception as _e:                                  # noqa: BLE001
+        print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
     return {
         "ok": True,
+        "policy": _pol,
         "campaign": camp,
         "batch": b,
         "batch_posts": batch_posts,

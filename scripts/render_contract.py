@@ -445,3 +445,7 @@ def main(argv: list[str]) -> int:
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
 
+# 政策库核对段（2026-12-07）：buzz/claim/subject 三型共用，由 pipeline.render 统一追加。
+for _k in ("buzz", "claim", "subject"):
+    EXTRA.setdefault(_k, {})["policy"] = (
+        "政策库核对结果（src/policy_ctx.context 返回的 dict：n/n_title/kws/rows/checked_at/l2）")
