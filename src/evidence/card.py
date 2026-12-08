@@ -165,10 +165,17 @@ KIND_TITLE = {
     "subject": "议题台账", "buzz": "热搜", "case": "案卷", "chart": "榜单进场",
     "pool": "内容池分发", "reuse": "旧素材复用", "comments": "评论区控评",
     "alias": "一人多号", "screenshot": "截图转述", "heat": "热度异常",
-    "dup": "同稿核验", "reg": "批次注册", "claim": "说法扩散",
+    "dup": "同稿核验", "reg": "批次注册", "claim": "事件说法",
     "uids": "跨词条同文号",
 }
 
+
+# 渲染器版本（2026-12-08）：渲染层的修复**不会回溯**已落盘的卡 —— 卡是静态产物，
+# 身份又是 (对象, 结论, 证据正文)，证据没变就判「复现」，于是旧卡永远带着旧 bug 的文本
+# （阴阳师那张把说法簇 dict 印在「读完能做什么」里，修好渲染器后仍原样躺了 8 小时）。
+# 这里把「这张卡是哪个版本渲染的」+「它是用哪些参数造出来的」写进卡尾：
+# 不复制数据（那是第二份真相），只记录**生成参数**，需要时按参数重跑 —— 见 scripts/card_recheck.py。
+RENDER_VER = 2
 
 class Card:
     """一张证据卡。`body` 由各方向的 render 函数给出，这里只负责外壳与登记。"""
@@ -196,6 +203,7 @@ class Card:
         self.unchanged = False
         self.repeat_of = ""          # 跨天复现时指向首见那张卡所在的日期目录
         self.evidence_key = ""       # 证据身份（哪几个号/哪段文字），跨天比对用它
+        self.card_args: dict = {}    # 生成参数（kind/subject/day/topic/module/…）
 
     # ---- 结论 -------------------------------------------------------
     @property
@@ -241,6 +249,16 @@ class Card:
         if self.evidence_key:
             import hashlib as _h
             lines.insert(0, "<!-- ev:%s -->" % _h.sha1(self.evidence_key.encode("utf-8")).hexdigest()[:16])
+        # 生成参数（机器可读）：渲染器升级后， 靠它按**同一套参数**
+        # 重跑一遍，再把新旧按段落对比 —— 不覆盖原卡（原卡是证据快照），也不存数据副本。
+        if self.card_args:
+            import hashlib as _h2
+            import json as _json
+            _a = _json.dumps(self.card_args, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"))
+            lines.append("<!-- rv:%d ba:%s args:%s -->"
+                         % (RENDER_VER, _h2.sha1(_a.encode("utf-8")).hexdigest()[:10], _a))
+            lines.append("")
         if "局限" not in self.body:
             lines += [
                 "## 局限",
@@ -679,7 +697,11 @@ def rebuild_index(day: str | None = None) -> Path:
     out = EVID / (day or datetime.datetime.now(CST).strftime("%Y%m%d"))
     rows = []
     for f in sorted(out.rglob("*.md")):
-        if f.name == "index.md":
+        # `.recheck.md`（按参数重跑）与 `.light.md`（只修渲染层）都是
+        # `scripts/card_recheck.py` 写的旁路稿，**不是卡**：不排除它们，
+        # 索引里会多出同名的影子卡（读者会以为是两张不同的证据）。
+        if (f.name == "index.md" or f.name.endswith(".recheck.md")
+                or f.name.endswith(".light.md")):
             continue
         _rel = f.relative_to(out).as_posix()
         text = f.read_text(encoding="utf-8", errors="replace")

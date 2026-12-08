@@ -199,6 +199,15 @@ case "$cmd" in
   domain|领域扫描)   exec "$PY" -u -m scripts.domain_scan "$@" ;;
   ledger|每日账)
     exec "$PY" -m scripts.ledger "$@" ;;
+  lint|体检卡)
+    # 找「一眼就能看出来的坏文本」（dict 残片 / 未闭合表格 / 旧渲染器产物）；--fix 就地修
+    exec "$PY" -u -m scripts.card_lint "$@" ;;
+  recheck|复核卡)
+    # 按卡尾记录的生成参数重跑一遍，写到旁边的 .recheck.md（不覆盖原卡）
+    exec "$PY" -u -m scripts.card_recheck "$@" ;;
+  eclaim|事件说法)
+    # 事件说法卡：单位是「事件」不是「一条帖被转了多少次」；--list 看哪些族够格
+    exec "$PY" -u -m scripts.event_claim_card "$@" ;;
   sched|调度)
     # 调度视图：一张表看清谁在跑、干出了什么、有没有空转
     exec "$PY" -u -m scripts.sched "$@"

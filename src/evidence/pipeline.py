@@ -402,6 +402,60 @@ def ensure_sections(kind: str, body: str, data: dict) -> tuple[str, list[str]]:
     return body, miss
 
 
+def _cfg_fp() -> str:
+    """判据常量指纹（8 位）。
+
+    为什么只留指纹不留原值：`args` 是卡尾的元数据，塞进十几个阈值会把真正有用的
+    参数淹掉；而复核时**只需要判断「代码常量变没变」**——指纹不等就是变了，
+    那时候人会去看 git/diff（本仓无 git，但改动都有记录），不需要卡告诉他是哪个常数。
+    覆盖的是「改了就一定改变结论」的那几个阈值；纯措辞类常量故意不收。
+    """
+    import hashlib as _h
+    import json as _j
+
+    from src import det_spam as _SP
+    from src import whistle as _WH
+
+    from src.evidence import reactions as _RX
+    vals: dict = {}
+    for mod, keys in (
+        (_SP, ("MIN_CROSS_SHARE", "SPAM_MIN_CROSS_SHARE", "COORD_MIN_UIDS",
+               "XPOST_MIN_POSTS", "BOT_SHARE_MIN")),
+        (_WH, ("TARGET_SHARE", "NEG_RATIO", "PRESUP_SHARE")),
+        (_RX, ("MIN_MOOD_N", "MIN_RECOGNIZED")),
+    ):
+        for k in keys:
+            v = getattr(mod, k, None)
+            if isinstance(v, (int, float)):
+                vals["%s.%s" % (mod.__name__.rsplit(".", 1)[-1], k)] = round(float(v), 6)
+    if not vals:
+        return ""
+    raw = _j.dumps(vals, sort_keys=True).encode("utf-8")
+    return _h.sha1(raw).hexdigest()[:8]
+
+
+def _env_args() -> dict:
+    """会改变出卡结果的环境参数（只收显式设置过的）。
+
+    为什么要把它们写进卡尾 `args`：这些变量的默认值一改，同一份 `args` 重跑就会得到
+    不同结论；不记下来的话 `scripts/card_recheck.py` 会把「配置变了」误报成「数据变了」。
+    只记显式设置的（未设置＝用默认值，逐个写进 args 只会让每张卡都拖一串 noise）。
+    """
+    out: dict = {}
+    for env, key in (
+        ("BUZZ_DD_TOP", "top"),         # 数据驱动候选池取前 N 个词
+        ("CARD_KINDS", "kinds"),        # 卡型白名单（放宽/收敛会改变能不能落盘）
+        ("MOOD_ENABLED", "mood"),       # 情绪段开关
+        ("POLARITY_RULE", "polarity"),  # 极性走模型还是退回规则
+        ("RUMOR_ALARM", "rumor"),       # 谣言线是否报警
+        ("ABSTRACT_THR", "abs_thr"),    # 抽象度阈值
+    ):
+        v = os.environ.get(env)
+        if v not in (None, ""):
+            out[key] = str(v)
+    return out
+
+
 def build(
     kind: str,
     subject: str,
@@ -409,6 +463,7 @@ def build(
     verdict: str = "",
     scale: str = "",
     mids: list[str] | None = None,
+    card_args: dict | None = None,
     **over,
 ) -> Card:
     """造卡（未落盘）。`mids` 会挂到卡上，供 `Card.write()` 做复现判定与注册表。"""
@@ -431,6 +486,29 @@ def build(
         card.evidence_key = ev_key  # type: ignore[attr-defined]
     if mids is not None:
         card.mids = [str(m) for m in mids if m]  # type: ignore[attr-defined]
+    # 生成参数（2026-12-08）：默认从 data 里能直接读到的字段推出，调用方不用改。
+    # 它只回答「这张卡是怎么造出来的」，不复制数据 —— 需要复核时按它重跑
+    # （scripts/card_recheck.py），避免把「当时的判断」冻成快照（那是第二份真相）。
+    if card_args is None:
+        card_args = {
+            "kind": kind,
+            "subject": subject,
+            "day": str(data.get("day") or ""),
+            "topic": str(data.get("topic") or ""),
+            "word": str(data.get("word") or ""),
+            "module": str(data.get("module") or ""),
+        }
+        card_args = {k: v for k, v in card_args.items() if v not in ("", None)}
+        # 环境参数也要进 args（2026-12-08）：`BUZZ_DD_TOP` 之类会改变「哪些词进候选」，
+        # 只记 kind/subject/day 的话，将来一改默认值，同一份 args 重跑结果就不同 ——
+        # 复核会把「配置变了」误报成「数据变了」。只记显式设置过的，args 不至于膨胀。
+        _e = _env_args()
+        if _e:
+            card_args["env"] = _e
+        _c = _cfg_fp()
+        if _c:
+            card_args["cfg"] = _c
+    card.card_args = dict(card_args)  # type: ignore[attr-defined]
     return card
 
 

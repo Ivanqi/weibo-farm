@@ -380,11 +380,25 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
               "--max-age-h", "3", "--min-reposts", "5", "--max-reposts", "400"],
              timeout=900.0)
 
-    if claims:
-        # 说法卡（claim）：谁在推、用哪些号、推什么——九段里八段要现抓，
-        # 一个说法 = 1 条种子的转发链（6 页）+ 10 个转发者主页 + 2 帖评论区
-        # ≈ 60~90 个请求。card 车道 0.10 qps → 单卡 10~15 分钟，所以默认 2 小时一次、
-        # 一次只做一个说法（宁可少而准，也不要一次排 5 个把车道堵死）。
+    if claims and os.environ.get("CLAIM_EVENT_CARDS") == "1":
+        # 事件说法卡（`scripts.event_claim_card`）：单位是**事件**，不是「一条帖被转了多少次」。
+        # 2026-12-08 起接管说法线：≥5 帖的说法簇里 99.2% 是单源（整簇 = 一条原帖的转发），
+        # 那是传播、buzz 已在测；只有事件内才同时存在 3~27 种不同说法（中位 9）。
+        #
+        # **2026-12-08 晚起默认停用**（用户：「停止 claim 卡，让出额度，等我思考好这个
+        # claim 的用法」）。这一步本身零请求、只花 card 车道 ~28 秒，停它省不下多少额度；
+        # 停的原因是**方向未定**，继续出卡只会制造读者不看的文件。
+        # 恢复方式：CLAIM_EVENT_CARDS=1 重载 cards，或手工
+        #   bash mongo.sh eclaim --auto 3 --write
+        _run(["scripts.event_claim_card", "--auto", "3", "--days", "3", "--write"],
+             timeout=900.0)
+
+    if claims and os.environ.get("CLAIM_CLUSTER_CARDS") == "1":
+        # 旧的说法簇卡（claim_card）：**默认不再出卡**，命令保留可手动跑：
+        #   bash mongo.sh claim <词条>            （或 python -m scripts.claim_card --word X）
+        # 为什么停：99.2% 的说法簇是单源（一条原帖被转 N 次），它描述的是传播，
+        # 与 buzz 重复；真要比较「几点说法对不对得上」，单位得换成事件（见上）。
+        # 需要临时恢复：CLAIM_CLUSTER_CARDS=1 重载 cards。
         _run(["scripts.claim_card", "--days", "1", "--min-uids", "8",
               "--seeds", "1", "--pages", "6", "--demog", "8", "--comments", "2",
               "--write"], timeout=2400.0)
