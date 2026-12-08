@@ -231,6 +231,15 @@ def build_card(db, claim: dict, args, gj) -> dict:
         except Exception as e:                              # noqa: BLE001
             print("  画像失败 %s: %s" % (type(e).__name__, e))
 
+    # 情绪段的分母：先给最热的几条种子帖各抓 1 页评论（幂等，供 mood 用）。
+    try:
+        from src.evidence import seedc as SC
+        _r = SC.seed(db, cli, SC.pick(seeds, cap=3), pages=1, cap=3,
+                     topic=str(claim.get("rep") or "")[:30])
+        if _r["posts"] or _r["failed"]:
+            print("  评论种子：%d 帖 → %d 条评论入库" % (_r["posts"], _r["comments"]))
+    except Exception as e:                      # noqa: BLE001
+        print("  评论种子失败 %s: %s" % (type(e).__name__, e))
     # ── 评论区（互动者画像）
     if args.comments and seeds:
         try:
@@ -709,6 +718,12 @@ def main() -> int:
 
     # 唯一出口（R23）：对照段由 pipeline 统一算（unit="claim"），本脚本不再自己拼。
     data["posts"] = top.get("posts") or []
+    try:
+        from src import spread as _SP
+        data["spread"] = _SP.facts(data["posts"])
+    except Exception as e:  # noqa: BLE001
+        print("  表述扩散：跳过（%s）" % e)
+        data["spread"] = {}
     # 契约字段（pipeline.REQUIRED["claim"]）：kw 是词条、n_posts/n_uids 是簇的规模。
     # 2026-12-06 出卡直接抛「缺字段 'kw'；缺字段 'n_posts'；缺字段 'n_uids'」——
     # 渲染器一直在用这三个键，只是没人把它写进 data。
@@ -718,6 +733,11 @@ def main() -> int:
         data["policy"] = _PC.context(db, data["kw"])
     except Exception as _e:                                     # noqa: BLE001
         print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
+    # 情绪段的对象：卡里已经抓过评论（demand），直接复用，不再发请求。
+    _mc = [c for c in ((out.get("demand") or {}).get("comments") or [])
+           if str(c.get("text") or "").strip()]
+    if _mc:
+        data["mood_rows"] = [{"text": str(c.get("text") or "")} for c in _mc]
     data["n_posts"] = int(top.get("n_posts") or len(data["posts"]))
     data["n_uids"] = int(top.get("n_uids") or 0)
     data["sig"] = SG.signals(data["posts"])

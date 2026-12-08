@@ -27,13 +27,29 @@ CST = timezone(timedelta(hours=8))
 UTC = timezone.utc
 
 # 设计区间（百分比）。超出就给一句提醒，不自动改阈值 —— 改不改人定。
+# 已停用的判据：停用当天必须在体检里留一行，否则半年后没人知道这里曾经有判据。
+# 依据 docs/rules.md R40（判据必须有人工验证的 P；P<0.4 在该单位停用，而不是调阈值）。
+TOMBSTONE = {
+    "rumor": {
+        "name": "谣言/未核实说法",
+        "since": "2026-12-07",
+        "basis": "30 条分层抽样人判 P=0.30（正负例在 material/center/spread 上完全重叠）",
+        "revive": "重标 ≥30 条且 P≥0.5，且能说出一个判据形态上的区别（否则重开也是同一个问题）",
+        "watch": "表述扩散（未判真伪）",
+        "note": "判定停用，但「同一句表述出现在 N 个账号」这条事实仍在印卡（src/spread.py）",
+    },
+}
+
 BANDS = {
     # 2026-11-28 换口径：狗哨改成议题级（0~2/16），与 spam 同一把尺。
     # 旧的行级 3~8% 在 16 个议题、一天 ~20 轮的规模上分辨不出「一个议题够格」：
     # 一天只有女权主义够格 = 1/16 = 6.25%，恰好落在区间正中；两天全 0 也是 0.0%。
     # 换指标（target_share → 有靶帖占比）是这个补丁的另一半，见 src/whistle.py。
     "whistle": ("疑似狗哨", 0.0, 12.5),
-    "rumor": ("未核实说法", 5.0, 12.0),
+    # 2026-12-07 停用：30 条分层抽样人判，P=0.30（9/30），且正负例在 material/center/
+    # spread 上不可分 → 议题线不再出这个结论（见 src/det_rumor.py 的 RUMOR_ALARM）。
+    # 这里保留条目是为了还能看到「表述扩散」的量，但不再判定是否越界。
+    "rumor": ("表述扩散（未判真伪）", 0.0, 100.0),
     # spam 2026-11-26 换口径：按 (议题, 天) 去重，不按行。旧的 1~4% 是按行定的，
     # 换口径必须重定（R5）。新区间 = 「16 个议题里每天最多 2 个被报」= 12.5%：
     # 一个议题持续被报（彩礼 20/20 轮）算 1 个议题、不再按轮数放大。
@@ -45,6 +61,13 @@ BANDS = {
 def _days(n: int) -> list[str]:
     today = datetime.now(CST).date()
     return [(today - timedelta(days=i)).strftime("%Y%m%d") for i in range(n - 1, -1, -1)]
+
+
+def _claim_key(cl: dict) -> str:
+    """断言身份：claim 前 60 字的 sha1（同一说法跨轮/跨议题只算一次）。"""
+    import hashlib
+    t = str(cl.get("claim") or "").strip()[:60]
+    return hashlib.sha1(t.encode("utf-8")).hexdigest()[:10] if t else ""
 
 
 def _rows(cli, line: str, day: str, module: str, limit: int = 5000) -> list[dict]:
@@ -118,7 +141,15 @@ def main(argv: list[str] | None = None) -> int:
     alerts: list[str] = []
 
     for line, (hit_name, lo, hi) in BANDS.items():
+        if line in TOMBSTONE:   # 停用判据不在主循环里跑，见文末「已停用」小节
+            continue
         print(f"\n== {line} ==")
+        # 停用判据的「命中」恒为 0：verdict 里那个名字不是报警，只是事实标签。
+        # 2026-12-08 踩过：BANDS 的 hit_name 写成「表述扩散（未判真伪）」后，
+        # 体检把它算成 29.5% 命中率，而实际报警数是 0 —— 一行误会顶一堆解释。
+        _off = line in TOMBSTONE
+        if line in TOMBSTONE:
+            print(f"  ⚰ {TOMBSTONE[line]}")
         agg_hit = agg_n = 0
         day_rate: list[tuple[str, float]] = []
         for day in days:
@@ -132,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
                 dist[v] = dist.get(v, 0) + 1
             hit = dist.get(hit_name, 0)
             rate = 100.0 * hit / len(rows)
+            if _off:              # 停用的判据不算命中，只看分布
+                hit, rate = 0, 0.0
             # spam 的「命中」必须是判据自己承认的命中。
             # 2026-11-24 的教训：这里原来只重算 cross_signal（跨帖号单项），
             # 而 judge() 已经改成「软信号单独出现不下结论」，于是体检报 11.8%、
@@ -211,8 +244,25 @@ def main(argv: list[str] | None = None) -> int:
                 note = ""
             print(f"  {day}: {len(rows):5d} 行 · {hit_name} {hit:4d} ({rate:5.1f}%){note}"
                   f" · {dict(sorted(dist.items(), key=lambda kv: -kv[1])[:4])}")
-            agg_hit += hit
-            agg_n += len(rows)
+            if line == "rumor":
+                _ck: dict[str, bool] = {}
+                for _r in rows:
+                    _rv = hit_name in str(_r.get("verdict") or "")
+                    for _cl in (_r.get("detail") or {}).get("clusters") or []:
+                        _k = _claim_key(_cl)
+                        if _k:
+                            _ck[_k] = _ck.get(_k, False) or _rv
+                _ch = sum(1 for _v in _ck.values() if _v)
+                # 停用之后这个比例**不是命中率**，只是「有多少说法被标成表述扩散」的量。
+                # 不写清楚，下一个人看到 42.4% 会以为判据还在报警（2026-12-08）。
+                print("      （断言级 %d/%d = %.1f%%：同一说法跨轮/跨议题只算一次%s）"
+                      % (_ch, len(_ck), 100.0 * _ch / max(1, len(_ck)),
+                         "；**非命中率**，判据已停用" if _off else ""))
+                agg_hit += _ch
+                agg_n += len(_ck)
+            else:
+                agg_hit += hit
+                agg_n += len(rows)
             day_rate.append((day, rate))
             if line == "spam":
                 rows = [r for r in rows if _spam_hit(r)]
@@ -280,11 +330,45 @@ def main(argv: list[str] | None = None) -> int:
     if _trend_alarm:
         alerts.append(_trend_alarm)
 
+    _tombstone_section(cli, days)
+
     if alerts:
         print("\n提醒：" + "；".join(alerts) + " —— 命中率偏了，看上面样本决定动不动阈值")
     else:
-        print("\n三个判据都在设计区间内")
+        # 别写死「三个」：判据会停用、会新增（2026-12-08 谣言停用后这里还写着三个）。
+        _live = len(BANDS) - len(TOMBSTONE)
+        _tail = ("，另有 %d 个已停用（见上）" % len(TOMBSTONE)) if TOMBSTONE else ""
+        print("\n%d 个在用判据都在设计区间内%s" % (_live, _tail))
     return 0
+
+
+
+
+def _tombstone_section(cli, days: list[str]) -> None:
+    """已停用的判据：为什么停、什么条件下能重开、现在还能看到什么量。
+
+    单独一节而不是塞在主循环里：主循环只该有「活着、按区间判越界」的判据。
+    停用的东西混在里面，读者会把「观察量」当「命中率」（2026-12-08 就是这么误读的）。
+    """
+    if not TOMBSTONE:
+        return
+    print("\n== 已停用 ==")
+    for line, t in TOMBSTONE.items():
+        print("  ⚰ %s（%s 停用）" % (t.get("name", line), t.get("since", "?")))
+        print("     依据：%s" % t.get("basis", ""))
+        print("     复活条件：%s" % t.get("revive", ""))
+        if t.get("note"):
+            print("     备注：%s" % t["note"])
+        # 当前观察量：只报规模，不给比例 —— 停用判据没有「比例」可言。
+        tot = 0
+        watch = t.get("watch") or ""
+        hit = 0
+        for day in days:
+            rows = _rows(cli, line, day, line)
+            tot += len(rows)
+            hit += sum(1 for r in rows if watch and watch in str(r.get("verdict") or ""))
+        print("     观察量（近 %d 天）：判定行 %d 条，其中标「%s」%d 条"
+              % (len(days), tot, watch or '-', hit))
 
 
 if __name__ == "__main__":

@@ -223,13 +223,17 @@ def account_lines(posts: list[dict], cap: int = 8) -> list[str]:
         })
     rows.sort(key=lambda r: (r["fans"] is None, r["fans"] or 0))
     out = ["**可点开复核的号**（按粉丝从少到多，前 %d 个）：" % min(cap, len(rows)), ""]
-    out.append("| 号 | 粉丝 | 注册年 | 他这条说了什么 | 主页 |")
-    out.append("|---|---|---|---|---|")
+    # 2026-12-08：这里原来是 5 列表格。表格的列宽在手机上会把正文挤成一条，而且
+    # 「单元格里不能换行」这条约束被踩过两次（一次 9 张卡破版）。改成列表块：
+    # 一个号两行，正文单独一行不限列宽，换行天然合法 —— 约束从「靠清洗规避」变成「结构上不存在」。
+    from src.evidence import md as MD
     for r in rows[:cap]:
-        out.append("| %s | %s | %s | %s | [点开](https://weibo.com/u/%s) |" % (
-            r["name"] or r["uid"], r["fans"] if r["fans"] else "未知",
-            r["created"] or "未知", (r["text"] or "").replace("|", "/"),
-            r["uid"]))
+        _meta = "粉丝 %s · 注册 %s" % (r["fans"] if r["fans"] else "未知",
+                                      r["created"] or "未知")
+        out.append("· **%s**（%s） · [点开主页](https://weibo.com/u/%s)"
+                   % (MD.plain(r["name"] or r["uid"]), _meta, r["uid"]))
+        if r["text"]:
+            out.append("  > %s" % MD.plain(r["text"], 60))
     out.append("")
     out.append("> 这一节是可复核性：上面任何一行都能点开核对，"
                "不用相信我们的分类，自己去主页看他平时发什么。")

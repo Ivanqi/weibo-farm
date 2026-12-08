@@ -461,6 +461,7 @@ def main() -> int:
             except OSError as _e:                 # noqa: BLE001
                 # 删不掉就意味着下一轮又看到停止文件，会连环退出却不生效
                 print("  ⚠ 删除 %s 失败（%s），下一轮还会看到它" % (STOP_FILE, _e))
+                safe.skip("cards_watch.stop_file", _e)
             return 0
         now = time.time()
         # 一次只跑一件「重活」：这五件每一件都要几十个请求（说法卡 60~90、

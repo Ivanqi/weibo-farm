@@ -37,6 +37,8 @@ if str(ROOT) not in sys.path:
 from pymongo import MongoClient                                    # noqa: E402
 
 from src import heartbeat as HB                                    # noqa: E402
+from src.mongo_store import plain_text as _pt          # noqa: F401  (旧调用保留)
+from src.mongo_store import text_pair as _pair
 from src.mongo_store import parse_when                             # noqa: E402
 from src import safe
 
@@ -47,7 +49,7 @@ MIN_COMMENTS = int(os.environ.get("CP_MIN_COMMENTS", "50"))
 ANCHOR_MIN_COMMENTS = int(os.environ.get("CP_ANCHOR_MIN_COMMENTS", "3"))
 COOLDOWN_H = float(os.environ.get("CP_COOLDOWN_H", "6"))
 PER_ROUND = int(os.environ.get("CP_PER_ROUND", "3"))
-PAGES = int(os.environ.get("CP_PAGES", "1"))
+PAGES = int(os.environ.get("CP_PAGES", "3"))  # 2026-12-07: 1→3（每帖 20→60 条）；20 条时 Wilson CI ±18 点，任何比例都撑不住
 HOT_WINDOW_H = float(os.environ.get("CP_HOT_WINDOW_H", "12"))
 TOPIC_WINDOW_H = float(os.environ.get("CP_TOPIC_WINDOW_H", "24"))
 PROF_BUDGET = int(os.environ.get("CP_PROF_BUDGET", "6"))   # 每帖核几个评论者的主页
@@ -316,6 +318,7 @@ def probe_one(db, cli, post: dict, pages: int = PAGES, prof: int = PROF_BUDGET) 
                          "uid": str(u.get("id") or ""),
                          "name": u.get("screen_name") or "",
                          "text": c.get("text") or "",
+                         "text_raw": c.get("text") or "",
                          "likes": int(c.get("like_count") or 0),
                          "fans": int(u.get("followers_count") or 0),
                          "at": _ts(c.get("created_at")),
@@ -336,7 +339,7 @@ def probe_one(db, cli, post: dict, pages: int = PAGES, prof: int = PROF_BUDGET) 
             "filter": {"_id": key},
             "update": {"$set": {
                 "mid": mid, "cid": r["cid"], "uid": r["uid"], "name": r["name"],
-                "text": r["text"], "likes": r["likes"], "fans": r["fans"],
+                **_pair(r["text"]), "likes": r["likes"], "fans": r["fans"],
                 "at": _utc(r["at"]) if r["at"] else None,
                 "fetched_at": now,
                 "topic": (post.get("words") or [""])[0] if isinstance(post.get("words"), list) else "",

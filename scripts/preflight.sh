@@ -88,7 +88,13 @@ fi
 
 # ── 7/7 渲染层字段契约（R23）─────────────────────────────────────────────
 echo "[7/7] 渲染层字段契约"
-"$PY" -u -m scripts.render_contract --check || fail=1   # 注意是 fail（小写）：大写的 FAIL 从来没人读，于是「✗ 19 个未声明键」也会打印「preflight 通过」
+"$PY" -u -m scripts.render_contract --check || fail=1
+
+# ── 8/8 静默降级检查（R41）───────────────────────────────────────────────
+# except 里只 print = 失败被吞，卡照出、数据没进来。2026-11-30~12-08 栽了四次。
+echo "[8/8] 静默降级检查"
+"$PY" -u -m scripts.check_silent_except --path src || fail=1   # 注意是 fail（小写）：大写的 FAIL 从来没人读，于是「✗ 19 个未声明键」也会打印「preflight 通过」
+"$PY" -m scripts.check_silent_except --resident || fail=1   # 同一行注释：大写的 FAIL 没人读，所以这里用 fail
 
 if [ "$FULL" = "1" ]; then
   step "附加：全量测试"
@@ -108,3 +114,11 @@ else
   echo "preflight 未通过 —— 上面的 ✗ 是必须修掉的，不是风格问题"
 fi
 exit "$fail"
+
+# img 清洗只许一处（R4）：除 mongo_store.py 外任何 .py 出现 "<img" 都说明有人另写了一份
+_bad_img=$(grep -rl "<img" src scripts --include="*.py" 2>/dev/null | grep -v "src/mongo_store.py" || true)
+if [ -n "$_bad_img" ]; then
+  echo "✗ img 清洗分散在多处：$_bad_img"
+else
+  echo "✓ img 清洗只许一处"
+fi

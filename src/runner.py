@@ -1,5 +1,6 @@
 """主循环：选目标 → 过闸门 → 拟人行为 → 发评论 → 记账。"""
 from __future__ import annotations
+from src import safe as _safe
 
 import json
 import logging
@@ -132,6 +133,7 @@ class Runner:
                     out.append(self._to_target(mblog))
                 except WeiboError as e:
                     log.warning("取博文 %s 失败: %s", mid, e)
+                    _safe.skip('runner.py:134', e)
         elif mode == "search":
             for kw in self.cfg.get("targets.search_keywords", []) or []:
                 for page in range(1, int(self.cfg.get("targets.search_pages", 1)) + 1):
@@ -189,6 +191,7 @@ class Runner:
                         out.append(self._to_target(mblog))
                 except WeiboError as e:
                     log.warning("主页 p%d 失败: %s", page, e)
+                    _safe.skip('runner.py:191', e)
 
         # 过滤
         # 每一档都要计数并打出来：这里曾经静默把 149 条搜索结果的候选全丢掉，

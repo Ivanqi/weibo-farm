@@ -6,6 +6,7 @@
 3. 所有请求带随机抖动与真实 Referer 链，不做"裸接口直打"。
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import random
 import threading
@@ -187,6 +188,7 @@ class Session:
             self.request("GET", M_WEIBO + "/", referer=M_WEIBO + "/", allow_retry=True)
         except WeiboError as e:
             log.warning("m.weibo.cn 首页不可达: %s", e)
+            _safe.skip('session.py:189', e)
         got = [n for n in self.KEY_COOKIES if self.raw_cookie(n)]
         for n in got:
             self.set_cookie(n, self.raw_cookie(n))
@@ -308,4 +310,3 @@ class Session:
     # ---------------- 持久化 ----------------
     def dump_cookies(self) -> dict:
         return requests.utils.dict_from_cookiejar(self.s.cookies)
-

@@ -45,7 +45,7 @@ from src.account_kind import kind_of as _kind_of               # noqa: E402
 from src.antiban import AccountStore                            # noqa: E402
 from src.client import WeiboClient                              # noqa: E402
 from src.cohort import shill_scan                               # noqa: E402
-from src.mongo_store import MongoStore, default_db, default_uri, parse_when  # noqa: E402
+from src.mongo_store import MongoStore, default_db, default_uri, parse_when  # noqa: E402, text_pair
 from src.session import Session                                 # noqa: E402
 from src import sentinel as SENT                                # noqa: E402
 from src import fans as FS                                      # noqa: E402
@@ -124,7 +124,7 @@ def _one_word(c: WeiboClient, word: str, pages: int) -> dict:
                 "reposts": _int(m.get("reposts_count")),
                 "comments": _int(m.get("comments_count")),
                 "when": w.timestamp() if w else 0.0,
-                "text": txt,
+                **text_pair(txt),
                 "tags": TAG_RE.findall(txt),
             })
     return {"word": word, "posts": posts}

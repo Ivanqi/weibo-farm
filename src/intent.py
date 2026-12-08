@@ -27,7 +27,11 @@
 """
 from __future__ import annotations
 
+import os
 import re
+import sys
+
+_PM = False        # False=未尝试 / None=不可用 / (torch,tok,mdl)=就绪
 
 # ── 阈值 ──────────────────────────────────────────────────────────────
 HIT = 0.45          # 低于这个分不给标签（宁缺勿滥）
@@ -263,3 +267,132 @@ def feature_prefix(text: str) -> str:
     if RE_MARK.search(t):
         tags.append("梗标")
     return ("[" + "][".join(tags) + "] ") if tags else ""
+
+
+POS_W = ("支持", "赞同", "说得对", "有道理", "感谢", "谢谢", "厉害", "优秀", "敬佩",
+         "心疼", "不容易", "理解", "应该的", "挺好的", "加油", "不容易啊")
+NEG_W = ("反对", "恶心", "离谱", "荒唐", "荒谬", "无耻", "不要脸", "恶心人", "垃圾", "骗",
+         "割韭菜", "双标", "洗地", "带节奏", "造谣", "编的", "假的", "活该", "可耻", "恶心")
+NEG_EMO = ("🤮", "🤢", "😡", "🤬", "👎", "🙄")
+POS_EMO = ("👍", "❤", "🙏", "😂", "😄", "😊")
+
+
+def _polarity_rule(text: str) -> dict:
+    """这条内容对**它自己的对象**是什么态度：pos / neg / neu，外加 0~1 的强度。
+
+    为什么不是「情感分析」（2026-12-07 的结论）：短评论里反讽占多数，
+    极性分类器在反讽上系统性翻车（我们自己的 irony 判据就是证据）。
+    所以这里只做**可复核的弱信号**：褒贬词 + 否定翻转 + 反讽反转 + 表情/标点强度，
+    并且**返回证据词**，人工一眼能看出为什么。
+    """
+    t = str(text or "")
+    ev = []
+    pos = sum(1 for w in POS_W if w in t)
+    neg = sum(1 for w in NEG_W if w in t)
+    if pos:
+        ev.append("褒义：" + "/".join([w for w in POS_W if w in t][:2]))
+    if neg:
+        ev.append("贬义：" + "/".join([w for w in NEG_W if w in t][:2]))
+    pe = sum(1 for e in POS_EMO if e in t)
+    ne = sum(1 for e in NEG_EMO if e in t)
+    pos, neg = pos + pe, neg + ne
+    # 否定翻转：「不恶心」「没有造谣」把贬义翻成中性偏正
+    if neg and ("不" + NEG_W[0] in t or "没" in t):
+        flipped = any(("不" + w) in t or ("没" + w) in t for w in NEG_W)
+        if flipped:
+            pos, neg = pos + 1, max(0, neg - 1)
+            ev.append("否定翻转")
+    # 反讽反转：引号/反问 + 褒义词，实际是骂
+    if pos and neg == 0 and ('"' in t or "“" in t or "？" in t or "?" in t):
+        pos, neg = 0, pos
+        ev.append("反讽反转")
+    n = pos + neg
+    if n == 0:
+        return {"label": "neu", "score": 0.0, "ev": ev or ["无褒贬词"]}
+    label = "pos" if pos > neg else "neg" if neg > pos else "neu"
+    spread = abs(pos - neg) / float(n)
+    inten = min(1.0, 0.35 + 0.45 * spread + 0.10 * min(n, 3) / 3.0)
+    if "！" in t or "!" in t:
+        inten = min(1.0, inten + 0.10)
+    return {"label": label, "score": round(inten, 2), "ev": ev}
+
+
+QUOTE_PAT = ("“([^”]{1,200})”", '"([^"]{1,200})"', "「([^」]{1,200})」")
+RE_REPORT_VERB = re.compile(r"(他说|她说|它说|有人说|网友说|据说|据报道|据称|转述|原话|称)[:：]?")
+
+
+def _polarity_model():
+    """懒加载极性模型（models/polarity_clf）。缺失就返回 None，由规则兜底。"""
+    global _PM
+    if _PM is not False:
+        return _PM or None
+    try:
+        import torch
+        from transformers import AutoTokenizer, AutoModelForSequenceClassification
+        _tok = AutoTokenizer.from_pretrained("models/polarity_clf")
+        _mdl = AutoModelForSequenceClassification.from_pretrained("models/polarity_clf").eval()
+        _PM = (torch, _tok, _mdl)
+    except Exception as e:                      # noqa: BLE001 —— 模型缺失只降级，不影响调用方
+        print("[intent] 极性模型不可用，回落规则：" + str(e), file=sys.stderr)
+        _PM = None
+    return _PM
+
+
+def polarity(text: str) -> dict:
+    """三档极性：pos / neg / neu（neu = 没有态度或我们看不出）。
+
+    定义（2026-12-07 用户确认，方案 A）：判的是**作者有没有表态**，不是内容倾向。
+    新闻通稿、种草、纯转述 → neu；只有作者自己夸/贬才进 pos/neg。
+    为什么：卡要答「有没有人在骂」，按内容倾向会把官媒通稿算成大合唱。
+
+    模型优先（roberta-wwm，人工一致率 80%），模型不可用时回落规则版（42%）。
+    环境变量 POLARITY_RULE=1 可强制走规则（做对照用）。
+    """
+    if os.environ.get("POLARITY_RULE") != "1":
+        pm = _polarity_model()
+        if pm:
+            torch, tok, mdl = pm
+            t = (text or str())
+            if t.strip():
+                with torch.no_grad():
+                    e = tok(t[:96], truncation=True, max_length=96, return_tensors="pt")
+                    lg = mdl(**e).logits[0]
+                    pr = int(lg.argmax())
+                    sc = float(torch.softmax(lg, -1)[pr])
+                lab = ["neg", "pos", "unknown"][pr].replace("unknown", "neu")
+                # src 供上层做「口径版本」（2026-12-08）：卡上曾把模型跑出的结果
+                # 标成 rule-xxxxxx —— 版本号只哈希词表、不区分引擎，等于口径标签说谎。
+                return {"label": lab, "score": round(sc, 3), "ev": ["model"], "src": "model"}
+    _r = _polarity_rule(text)
+    _r["src"] = "rule"
+    return _r
+
+
+def _own_part(text: str) -> str:
+    """只留**作者自己说的**那部分：去掉引号内的话、去掉 //@ 转发链、去掉报道动词之后的引述。
+
+    为什么必须这么做（2026-12-07 实测）：规则只要文本里出现贬义词就判负，而
+    「被造谣和抹黑」「反对考研提前出成绩」这类词出现在**引述或反对对象的话**里，
+    作者立场恰恰相反 —— 300 条评估里规则判负的 100 条中有 42 条教师判正。
+    这是哲学上的 use–mention 之分（我们用词 vs 我们提到别人用的词），
+    也是法律上的传闻证据规则：别人说的话不是说话人的主张。
+    """
+    t = str(text or "")
+    if t.startswith("//@"):
+        return ""                      # 纯转发：作者没说话
+    for pat in QUOTE_PAT:
+        t = re.sub(pat, " ", t)
+    m = RE_REPORT_VERB.search(t)
+    if m and m.start() > 0:
+        t = t[: m.start()]
+    return t
+
+
+def polarity_own(text: str) -> dict:
+    """在 `_own_part` 上做极性判定（对外仍返回同样结构，附 `own` 以便复核）。"""
+    own = _own_part(text)
+    if not own.strip():
+        return {"label": "unknown", "score": 0.0, "ev": ["没有作者自己的话（纯转发/纯引述）"], "own": ""}
+    v = polarity(own)
+    v["own"] = own[:60]
+    return v

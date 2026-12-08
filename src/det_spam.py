@@ -32,6 +32,7 @@
 `detail` 里给了账号名和原帖，够看一眼判。
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import re
 from collections import defaultdict
@@ -433,6 +434,12 @@ def alarm_from_detail(d: dict) -> bool:
     """
     if not d.get("hit") and not d.get("signals"):
         return False
+    # 锚点与本议题无关 = 这批号转的那条原帖根本不在议题里，「它们同步」这件事就不属于
+    # 本议题的水军证据。2026-12-08 同性恋卡：结论行写「同批号转发与本议题无关」，却仍被
+    # 列在报警里 —— 因为 verdict 由 `tag_topic()` 改、报警在同一时刻由这里从 signals 重算，
+    # 两条路径各自成立（违反 R4）。否决权放在这个唯一决策点，别处不许再判一次。
+    if d.get("anchor_offtopic"):
+        return False
     sg = d.get("signals") or []
     if d.get("bots", {}).get("hit"):
         return True
@@ -537,6 +544,7 @@ class Verdict:
                 self.code = code_of(self.verdict)
             except Exception as e:      # noqa: BLE001  判据不该因为补个人造字段而失败
                 print("  [det_spam] code 派生失败：%r" % (e,))
+                _safe.skip('det_spam.py:539', e)
 
     @property
     def ok(self) -> bool:
@@ -611,6 +619,7 @@ class Verdict:
             "formations": [{"score": f.score} for f in self.formations],
             "coordination": self.coord,
             "batch": self.batch,
+            "anchor_offtopic": bool(getattr(self, "offtopic", False)),
         })
 
     @property
@@ -844,6 +853,7 @@ def judge(posts: list[dict], unit: str = "word") -> Verdict:
         v.sample_mids = [str(r.get("mid")) for r in posts if r.get("mid")][:MAX_SAMPLE_MIDS]
     except Exception as e:        # noqa: BLE001  记录样本不该让判定失败
         print("  [det_spam] sample_mids 记录失败：%r" % (e,))
+        _safe.skip('det_spam.py:846', e)
     return v
 
 
@@ -1078,6 +1088,7 @@ def tag_topic(v: "Verdict", topic: str, keywords: list[str]) -> "Verdict":
         return v
     v.verdict = "同批号转发与本议题无关"
     v.hit = False
+    v.offtopic = True          # 供 Verdict.alarm 用，别让两条路径各自判一次
     d["anchor_offtopic"] = True
     d["verdict_before"] = d.get("verdict")
     d["verdict"] = v.verdict

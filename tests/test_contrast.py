@@ -25,7 +25,9 @@ def test_kind_grouping():
 
 
 def test_burst_uses_one_minute_and_ratio():
-    now = time.time()
+    # 对齐到某一分钟的起点再排 5 条：用 time.time() 会让「同一分钟 5 条」
+    # 随机跨到下一分钟，峰值变成 4（2026-12-08 白天跑挂过一次）。
+    now = float(int(time.time() // 60 * 60) + 5)
     # 同一分钟 5 个号；另一分钟 1 个号 → 峰值 5、中位 1（两桶取中位=1）
     rows = [_post(1, "a", now), _post(2, "b", now + 1), _post(3, "c", now + 2),
             _post(4, "d", now + 3), _post(5, "e", now + 4)]

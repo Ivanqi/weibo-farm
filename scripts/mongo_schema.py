@@ -47,6 +47,7 @@ COLL_DOC: dict[tuple[str, str], str] = {
     ("monitor", "evidence_queue"): "证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢）",
     ("monitor", "hot_signal"): "词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）",
     ("monitor", "comments"): "评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料）",
+    ("monitor", "mood_hist"): "情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08）",
     ("monitor", "comment_probe"): "评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、"
                                    "粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用",
     ("monitor", "dup_vet"): "同稿核验留痕：每个议题每轮的同稿组 + 主页核验结论（matrix/batch/ambient/copy）",
@@ -186,6 +187,16 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "state": "状态（active / aging / retired，按分位自动迁移）",
         "first_seen": "第一次进表的时间戳（epoch 秒），用于衡量词表漂移",
         "version": "词条记录版本号（每次 refresh 自增，便于回溯口径变化）",
+    },
+    ("monitor", "mood_hist"): {
+        "topic": "议题或词条名（基线按它分组）",
+        "day": "检测日 YYYYMMDD（同一天重出卡会覆盖，不重复计数）",
+        "at": "写入时刻（naive UTC，读出 +8 小时）",
+        "n": "参与判定的条数（评论/转发语，已丢 <8 字空壳）",
+        "k": "有观点的条数（pos+neg），所有比例的真正分母",
+        "neg_share": "负面占比 = neg / k",
+        "recognized": "识别率 = k / n（作者表了态的条数占比）",
+        "ver": "口径版本：model-v1+rule:<sha> 表示模型在用、词表哈希为兼容号",
     },
     ("monitor", "comment_probe"): {
         "mid": "被观测的帖（原帖 mid）",
@@ -808,6 +819,9 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "hit": "这条是否命中。**只留命中会分不清「没检测出」和「检测器挂了」，所以全量也存。**",
         "detail": "判据明细（结构随 module 变，见下面各 module 的子字段）。",
         "text": "帖正文快照，**纯文本、不截断**（写库时剥 HTML）。带进来是为了能直接翻阅，不用回 posts 再查。",
+        "text_rev": "清洗版本（1=首次回填、2=换成 HTMLParser 后重清洗）。",
+        "text_raw": "剥 HTML 之前的原文，**只在真的被改动时才有这个字段**（2026-12-07 起写入）。"
+                    "没有它就只能就地重洗且不可回滚，见 `scripts/backfill_text.py`。",
         "text_truncated": "**这条正文是微博给的截断版**（长文只给前一段）。"
                           "取全文：`bash mongo.sh fulltext <mid> --save`。",
         "uid": "发帖人 uid。",

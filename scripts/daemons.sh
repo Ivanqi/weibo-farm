@@ -84,6 +84,36 @@ alive_comments() { pid_alive comments || [ -n "$(pid_of 'scripts.comment_watch')
 alive_cards()   { pid_alive cards || [ -n "$(pid_of 'scripts.cards_watch')" ]; }
 alive_cprobe()  { pid_alive cprobe || [ -n "$(pid_of 'scripts.comment_probe')" ]; }
 alive_words()   { pid_alive words || [ -n "$(pid_of 'scripts.words_watch')" ]; }
+
+# 名字 → 命令行片段。给「进程还活着但 pidfile 丢了」补 pidfile 用。
+# 2026-12-08 实测：cards / cprobe 被外层循环 nohup 拉起，pidfile 没写，
+# status 的「代码」列就永远是「-」，于是「跑着旧代码」这件事彻底看不见 ——
+# 正好是 code_age 写这段注释时想防的那个事故。
+pattern_of() {
+  case "$1" in
+    monitor)  echo "scripts/monitor.py" ;;
+    cascade)  echo "scripts.cascade_watch" ;;
+    hot)      echo "scripts.hot_all" ;;
+    event)    echo "scripts/sample_events" ;;
+    threads)  echo "scripts.hot_threads" ;;
+    comments) echo "scripts/comment_watch" ;;
+    cards)    echo "scripts.cards_watch" ;;
+    cprobe)   echo "scripts.comment_probe" ;;
+    words)    echo "scripts.words_watch" ;;
+    *)        echo "" ;;
+  esac
+}
+
+# 活着但没 pidfile → 把 pid 补上；返回 0 表示「补了」。
+adopt_pid() {
+  local name="$1" pat p pf
+  pf="$(pidfile "$name")"
+  [ -f "$pf" ] && return 1
+  pat="$(pattern_of "$name")"; [ -n "$pat" ] || return 1
+  p="$(pid_of "$pat")"; [ -n "$p" ] || return 1
+  echo "$p" > "$pf"
+  echo "已补 pidfile：$name → $p"
+}
 # 巡检服务：把「每小时人工看一遍」变成后台进程（scripts/patrol.py 自己管 pidfile）
 # patrol 自己的 pidfile 在 data/.patrol.pid（不是 data/daemons/patrol.pid），
 # 原来按通用路径找 → status 永远显示「停了」，而它其实在跑（2026-12-01 第三次踩）。
@@ -483,6 +513,7 @@ case "${1:-status}" in
     if [ -z "$_d" ]; then
       cmd_ensure
     elif "alive_${_d}" >/dev/null 2>&1; then
+      adopt_pid "$_d"          # 活着但 pidfile 丢了 → 补上，否则「代码」列永远 "-"
       echo "$_d 已在跑"
     elif "start_${_d}" >/dev/null 2>&1; then
       echo "$_d 已启动"

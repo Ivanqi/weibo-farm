@@ -25,6 +25,8 @@ import logging
 import subprocess
 import sys
 import time
+
+from src import safe as _safe
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +87,8 @@ def round_once(a) -> None:
         HB.beat("words", items_out=made, took_s=took,
                 extra={"hours": a.hours, "limit": a.limit})
     except Exception as e:                                   # noqa: BLE001
+        # 不影响出卡，但会让 sched 把 words 判成「很久没动」——要计数
+        _safe.skip("words_watch.heartbeat", e)
         log.warning("心跳写入失败（不影响出卡）：%s: %s", type(e).__name__, e)
     # 空转要显眼：连续几轮 0 张，说明候选池或登录态出了问题
     if made == 0:

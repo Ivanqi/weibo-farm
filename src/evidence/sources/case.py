@@ -11,6 +11,7 @@
 不写「疑似水军」这种结论句：档位由 ledger 给，这张卡只负责把链条摆到能逐条复核。
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import time
 
@@ -119,6 +120,7 @@ def pick(db, word: str, days: int = 7, min_uids: int = MIN_CLUSTER, limit: int =
                     burst["t"] = _t0
     except Exception as e:                               # noqa: BLE001
         print("   锚点查询失败（用本函数自己挑的）：%s" % str(e)[:60])
+        _safe.skip('case.py:121', e)
     if not _am and out and out[0]["rows"]:
         _am = next((r.get("mid") for r in [out[0]["rows"][0]] if r), "") or ""
     ev = {"word": word, "clusters": out, "burst": burst, "n_posts": len(rows),
@@ -210,6 +212,7 @@ def render(ev: dict, verdict_txt: str, rows_for_contrast=None) -> str:
         except Exception as e:                         # noqa: BLE001
             A("> 对照段跳过：%s" % e)
             A("")
+            _safe.skip('case.py:211', e)
 
     b = ev.get("burst") or {}
     if b.get("rows"):
@@ -285,6 +288,7 @@ def render(ev: dict, verdict_txt: str, rows_for_contrast=None) -> str:
         except Exception as e:                          # noqa: BLE001
             A("> 骨架复用统计跳过：%s" % e)
             A("")
+            _safe.skip('case.py:286', e)
 
     cm = ev.get("comments") or {}
     A("## 1.7 评论区（这批号发出去之后，谁在看）")

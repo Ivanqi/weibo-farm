@@ -18,6 +18,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src import det_rumor as R          # noqa: E402
+
+# 这些用例测的是「判据本身能不能认出复读」的能力，不是「默认是否报警」。
+# 2026-12-07 起议题线默认不再出「未核实说法」结论（人工 30 条 P=0.30），
+# 所以在这里把开关打开；默认值由 test_rumor_default_alarm_off 单独钉住。
+R.RUMOR_ALARM = True
 from src import det_spam as S           # noqa: E402
 from src import det_early as E          # noqa: E402
 
@@ -392,3 +397,31 @@ def test_gold_clusters_never_alarm():
             alarms.append((cells[ix["id"]], round(v.score, 3)))
     assert n >= 20, f"只读到 {n} 个簇，数据可能坏了"
     assert not alarms, f"{len(alarms)} 个真实负例报警了：{alarms}"
+
+
+def test_rumor_default_alarm_off():
+    """默认配置下，谣言判据不再对议题线下结论（人工验证 P=0.30，见 docs/rules.md R40）。
+
+    这条钉住的是「默认值」：如果哪天有人把 RUMOR_ALARM 的默认改成 True，
+    必须同时给出新的验证集，否则就是绕过 R5 直接改阈值。
+    """
+    import os, importlib
+    assert os.environ.get("RUMOR_ALARM") != "1"
+    mod = importlib.reload(importlib.import_module("src.det_rumor"))
+    assert mod.RUMOR_ALARM is False
+    mod.RUMOR_ALARM = True          # 还原，避免影响同进程其他用例
+
+
+def test_spread_facts_counts_without_verdict():
+    """表述扩散只报事实（账号数/帖数/带出处数），不带真伪判断。
+
+    这条钉住 R40 的做法：判定停用后，事实必须还能被算出来并印在卡上；
+    如果哪天有人把 spread_facts 改回去「顺手给个 verdict」，
+    就等于把没有验证的结论重新塞回来了。
+    """
+    posts = [{"mid": str(1000 + i), "uid": str(2000 + i), "name": "u%d" % i,
+              "text": "某乳业公司用皮革水解蛋白冒充奶粉，已经有人喝出问题了",
+              "when_ts": 1765000000 + i * 60} for i in range(6)]
+    f = R.spread_facts(posts)
+    assert f["n_accounts"] == 6 and f["n_posts"] == 6
+    assert set(f) == {"n_accounts", "n_posts", "n_material", "center", "claim"}

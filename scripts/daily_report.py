@@ -212,6 +212,22 @@ def main() -> int:
     print()
     print("监控线   %s" % _evidence_line())
     print(_tagstuff_line())
+    # 跳过计数跨进程落盘（src/safe.py），这里只读最近 7 天 —— 它回答的是
+    # 「哪条链路长期在安静地丢数据」，不是今天的错误。
+    from src import safe as _safe
+    for _ln in _safe.file_lines(days=7):
+        print(_ln)
+    try:
+        from scripts import check_silent_except as _CSE
+        _t1, _t2 = _CSE.count_resident()
+        print("  静默降级（常驻 9 个）：第一档 %d · 第二档 %d%s"
+              % (_t1, _t2, "  ⚠ 第一档应为 0" if _t1 else ""))
+    except Exception as _e2:
+        print("  静默降级：检查器跑不动（%s）" % type(_e2).__name__)
+        _safe.skip("daily_report.silent_except", _e2)
+    _g = _safe.gc(30)          # 跳过日志 30 天 TTL（与 family_gc 对齐），日报顺带清
+    if _g.get("dropped"):
+        print("（已清理 %d 条 30 天前的跳过记录）" % _g["dropped"])
     print()
     print("判断（对照昨天）：")
     print("  粉丝 ≥8 或 有人回复评论  → 账号开始有真实存在感")

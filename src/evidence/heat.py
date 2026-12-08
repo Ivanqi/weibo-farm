@@ -27,6 +27,7 @@ from src import attribution as AT
 from src.mongo_store import as_db
 
 from . import pipeline as PL
+from src.evidence import md as MD
 
 CST = timezone(timedelta(hours=8))
 
@@ -177,7 +178,7 @@ def render(d: dict) -> str:
             L += ["| 原帖 | 转发 | 占比 | 作者 | 粉丝 | 赞 | 原文（点开核对） |",
                   "|---|---|---|---|---|---|---|"]
             for s in seeds[:5]:
-                t = (s.get("text") or "").replace("\n", " ").replace("|", "/")[:34]
+                t = MD.cell(s.get("text") or "", 34)
                 L.append("| `{}` | {} | {} | {} | {} | {} | [{}](https://m.weibo.cn/detail/{}) |".format(
                     s.get("mid"), s.get("n"), _pct(s.get("share")),
                     s.get("author_name") or "-", s.get("author_followers"),

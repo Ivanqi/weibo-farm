@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("WF_LANE", "hot")   # 跨进程请求配额的车道
 
 from src import hotlist                                  # noqa: E402
+import src.mongo_store as MT                                    # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 
 # 2026-11-26：热搜容器接口开始**按 IP/账号维度 403**（连 weibo.com 的 hot_band 也 403，
@@ -197,7 +198,8 @@ def collect(words: list[str], per_word: int = 15) -> int:
         docs = []
         for r in rows[:per_word]:
             u = r.get("user") or {}
-            t = plain_text(r.get("text") or "")
+            _pair = MT.text_pair(r.get("text"))       # 只走一处，顺带留住 raw
+            t = _pair["text"]
             if len(t) < 8:
                 continue
             docs.append({"ts": time.time(), "word": w,
@@ -206,6 +208,7 @@ def collect(words: list[str], per_word: int = 15) -> int:
                          "name": u.get("screen_name") or "",
                          "followers": u.get("followers_count"),
                          "likes": int(r.get("attitudes_count") or 0),
+                         **({"text_raw": _pair["text_raw"]} if "text_raw" in _pair else {}),
                          "reposts": int(r.get("reposts_count") or 0),
                          "comments": int(r.get("comments_count") or 0),
                          "when": r.get("created_at") or "", "text": t[:300],

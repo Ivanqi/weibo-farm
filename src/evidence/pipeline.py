@@ -45,6 +45,7 @@ body = PL.render("buzz", data)                                      # 只要正�
   这里不再插手。
 """
 from __future__ import annotations
+from src import safe as _safe
 import os
 import sys
 
@@ -182,6 +183,8 @@ def _contrast_text(kind: str, data: dict, o: dict) -> str:
         from .sources import contrast as CT
     except Exception as e:                                   # noqa: BLE001
         print("  [pipeline] 对照段不可用：%r" % (e,))
+        _safe.skip("pipeline.py:contrast_import", e)
+        data.setdefault("warns", []).append("对照段（模块不可用）")
         return ""
     rows = list(o.get("contrast_rows") or data.get("posts") or []) + list(data.get("anchor_posts") or [])
     if not rows:
@@ -193,6 +196,8 @@ def _contrast_text(kind: str, data: dict, o: dict) -> str:
     except Exception as e:                                   # noqa: BLE001
         # 对照段是「加分项」：算不出来就空着，但必须留下痕迹（R21：不许裸 pass）
         print("  [pipeline] 对照段失败（%s）：%r" % (word, e))
+        _safe.skip("pipeline.py:contrast_section", e)
+        data.setdefault("warns", []).append("对照段（计算失败）")
         return ""
 
 
@@ -210,8 +215,23 @@ RENDER_FN: dict[str, str] = {
 
 from src.evidence import actionable as _ACT
 from src import policy_ctx as _PC
+from src.evidence import reactions as _RX
 from src.evidence.card import Card
 from src.evidence import cardid as CID
+
+
+def warn_block(data: dict) -> str:
+    """数据没取到的段落在卡上的说明（空字符串 = 没有缺失）。
+
+    2026-12-08 的教训：`db["comments"]` 不可下标抛 TypeError 被 except 吞掉，
+    「情绪结构」段一直算的是发帖正文，而卡上没有任何痕迹 —— 读卡的人以为
+    「评论没问题」，实际那段数据根本没进来。
+    """
+    ws = [str(w) for w in ((data or {}).get("warns") or []) if w]
+    if not ws:
+        return ""
+    return ("> ⚠ 本节缺数据：%s —— 相关判断未纳入本卡，不代表「没有」。"
+            % "、".join(dict.fromkeys(ws)))
 
 
 def render(kind: str, data: dict, **over) -> str:
@@ -223,8 +243,11 @@ def render(kind: str, data: dict, **over) -> str:
     if fn is None:
         raise AttributeError("%s 没有 %s()" % (m.__name__, name))
     if kind == "buzz":
-        return fn(data, contrast=_contrast_text(kind, data, o))
-    if kind == "claim":
+        # 2026-12-08：这里原来是 `return fn(...)` —— buzz 卡因此**跳过了后面所有统一注入**
+        # （段落自检、政策库核对、情绪结构、可行动项、缺数据告警）。症状是「buzz 卡什么段都没有」，
+        # 根因是同一出口上分叉了一条旁路。现在赋值后继续往下走，与 claim/subject 同路。
+        body = fn(data, contrast=_contrast_text(kind, data, o))
+    elif kind == "claim":
         body = fn(data)
     else:
         body = fn(data)
@@ -232,10 +255,62 @@ def render(kind: str, data: dict, **over) -> str:
     # 政策库核对段（L0 引用层 + 条件性的 L2）：数据里有 `policy` 才渲染。
     # 为什么放在渲染之后统一追加：三个卡型（buzz/claim/subject）都要，写进各自渲染器
     # 就是三份实现（R4）；而它读的键由 render_contract 声明，契约检查照样能看见。
+    if data.get("reactions") and "## 反应样本" not in body:
+        _rs = _RX.section(data["reactions"], data.get("reactions_src") or "评论")
+        if _rs:
+            body = body.rstrip() + NL + NL + _rs
+
+    _pol = ""
     if data.get("policy") and "## 政策库核对" not in body:
         _pol = _PC.section(data["policy"])
-        if _pol:
-            body = _pol + NL + NL + body.lstrip()
+    # 情绪结构段（2026-12-07）：三张卡共用一处，避免每张卡各写一套聚合。
+    try:
+        # 2026-12-08：buzz 的数据键叫 sample（不是 posts），只读 posts 会让
+        # buzz 卡整段消失且不报错 —— 「三张卡里只有两张有」就是这么来的。
+        _rows = (data.get("mood_rows") or data.get("posts")
+                 or data.get("sample") or [])
+        # 2026-12-08：没有专门的 mood_rows 时，先用「作者自己写的话」筛一遍
+        # （剥 //@ 链、去掉「转发微博」这类空壳），否则样本里一半是纯转发。
+        if not data.get("mood_rows") and _rows:
+            from src.evidence import reactions as _RC0
+            _own = _RC0.own_rows(_rows)
+            if _own:
+                _rows = _own
+        # 卡上必须写明**这一段用的是哪批文本**：同一个词，「评论」「转发文字」
+        # 「发帖正文」三种口径能给出完全不同的比例。2026-12-08 buzz 整段消失就是
+        # 因为没人知道它读的是哪个键。
+        if data.get("mood_src"):
+            _lbl = data["mood_src"]
+        elif data.get("mood_rows"):
+            _lbl = "评论/转发文字"
+        elif data.get("posts"):
+            _lbl = "帖子正文"
+        else:
+            _lbl = "帖样本"
+        # 2026-12-08（用户）：spam 卡只在**检出协同行为**时才展示情绪结构 ——
+        # 没有水军行为的那份情绪分布回答不了任何一个决定（蹭不蹭/驳不驳/是不是被调度），
+        # 只会让读者把「评论情绪差」误读成「有水军」。判定用唯一决策点 alarm_from_detail，
+        # 不再各卡自己判一遍（R4）。
+        _mood_ok = True
+        if kind == "subject":
+            _dd = (data.get("detail") or {})
+            try:
+                from src import det_spam as _SD
+                _mood_ok = bool(_dd.get("hit")) or bool(_SD.alarm_from_detail(_dd))
+            except Exception as _e:                      # noqa: BLE001
+                _mood_ok = bool(_dd.get("hit"))
+                print("情绪结构闸门降级：%r" % (_e,), file=sys.stderr)
+        if kind in ("buzz", "claim", "subject") and _rows and _mood_ok:
+            from src.evidence import reactions as _RC
+            _m = data.get("mood") or _RC.mood(_rows)
+            _mb = _RC.mood_block(_m, _lbl)
+            if _mb:
+                body = body + "\n" + _mb
+    except Exception as _e:  # noqa: BLE001
+        print("情绪结构段跳过：%r" % (_e,), file=sys.stderr)
+        _safe.skip('pipeline.py:280', _e)
+    if _pol:
+        body = _pol + NL + NL + body.lstrip()
     # 呈现层自检（借 SRE）：不可行动的卡不该落盘。写不出「读完能做什么」就把它标死，
     # 由 Card.write() 拒绝写文件 —— 判据说「我看到了什么」，这一行说「你能拿它做什么」。
     if "## 读完能做什么" not in body:
@@ -246,9 +321,18 @@ def render(kind: str, data: dict, **over) -> str:
             data["no_write"] = True
             data["no_write_why"] = "写不出可行动项（没有对象，或该卡型无动作建议）"
             print("  ⚠ 卡型 %s 写不出可行动项 → 不落盘" % kind, file=sys.stderr)
+    # 数据没取到的段落要在卡上说出来（不写 = 读者以为「没有异常」）。
+    _wb = warn_block(data)
+    if _wb:
+        body = body.rstrip() + NL + NL + _wb + NL
     if _miss:
         print("  ⚠ 段落自检：正文缺 %s（已由 pipeline 补上）—— 渲染函数与数据不同步"
               % "、".join(_miss), file=sys.stderr)
+    # 表格兜底（2026-12-08）：全仓 20+ 处 `"| %s |"` 拼装，逐个改成 md.cell()
+    # 必然漏；而且正文/骨架/叙事里天然带换行，一换行就把表格劈开、右侧链接整片错位。
+    # 在这条唯一出口上把「被劈开的续行」接回去，一次性覆盖三张卡与未来的新表。
+    from src.evidence import md as _MDT
+    body = _MDT.fix_tables(body)
     return body
 
 

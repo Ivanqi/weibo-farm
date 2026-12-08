@@ -11,6 +11,7 @@
 另外提供 classify_error()，把微博的风控返回码翻译成可执行动作。
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import hashlib
 import json
@@ -191,6 +192,7 @@ class AccountStore:
                                      if k in AccountState.__dataclass_fields__})
                 self.accounts[st.uid] = st
             except TypeError as e:
+                _safe.skip('antiban.py:193', e)
                 log.warning("账号记录字段异常，跳过: %s (%s)", it.get("uid"), e)
 
     def save(self) -> None:

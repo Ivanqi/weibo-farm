@@ -248,3 +248,36 @@ if __name__ == "__main__":
         stats()
     else:
         print(__doc__)
+
+
+def ask_json(text: str, key: str, system: str, retries: int = 3,
+             max_tokens: int = 200) -> dict:
+    """通用「问一句、拿一个 JSON」的入口（2026-12-07）。
+
+    为什么不在调用方自己拼 requests：解码/重试/429 退避的逻辑只该有一份（R4）。
+    `call()` 是「抽靶子」专用，返回 (targets, err)，不能拿来当通用接口用。
+    """
+    body = {"model": MODEL,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": text[:MAX_CHARS]}],
+            "temperature": 0.0, "max_tokens": max_tokens,
+            "response_format": {"type": "json_object"}}
+    for k in range(retries):
+        try:
+            r = requests.post(API_URL, json=body, timeout=45,
+                              headers={"Authorization": "Bearer " + key})
+            if r.status_code == 429 or r.status_code >= 500:
+                time.sleep(2 ** k + random.random())
+                continue
+            if r.status_code != 200:
+                raise RuntimeError("HTTP %d %s" % (r.status_code, r.text[:80]))
+            raw = r.json()["choices"][0]["message"]["content"]
+            i, j = raw.find("{"), raw.rfind("}")
+            if i < 0 or j < 0:
+                raise ValueError("非 JSON " + raw[:60])
+            return json.loads(raw[i:j + 1])
+        except Exception:
+            if k == retries - 1:
+                raise
+            time.sleep(2 ** k + random.random())
+    return {}

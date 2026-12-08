@@ -10,6 +10,7 @@
   python -m src.cli run --live                  真发
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import argparse
 import json
@@ -54,6 +55,7 @@ def cmd_doctor(cfg, args) -> int:
         print(f"requests    : {requests.__version__}")
         print(f"PyYAML      : {yaml.__version__}")
     except ImportError as e:
+        _safe.skip('cli.py:56', e)
         print(f"[!] 依赖缺失: {e}")
 
     store = _store(cfg)
@@ -73,6 +75,7 @@ def cmd_doctor(cfg, args) -> int:
         j = s.get_json("https://m.weibo.cn/api/config", referer="https://m.weibo.cn/")
         print(f"m.weibo.cn  : 可达（login={((j.get('data') or {}).get('login'))}）")
     except Exception as e:  # noqa: BLE001
+        _safe.skip('cli.py:75', e)
         print(f"[!] m.weibo.cn 不可达: {e}")
 
     for st in store.accounts.values():
@@ -204,6 +207,7 @@ def _refresh_profiles(store, cfg) -> None:
                 st.profile_at = _t.time()
                 print("账号 %s 画像：粉丝 %d · 发博 %d" % (st.uid, st.followers, st.statuses))
         except Exception as e:                       # noqa: BLE001
+            _safe.skip('cli.py:206', e)
             print("账号 %s 画像刷新失败：%s" % (st.uid, type(e).__name__))
     store.save()
 

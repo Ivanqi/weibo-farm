@@ -15,6 +15,7 @@ claim 卡要能替代另外两张回答问题的部分：它按说法取帖（�
 4 转发者画像 · 5 互动者画像 · 6 触达层画像 · 7 放大器与源头 · 8 复核与局限
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import time
 from src import safe
@@ -335,6 +336,31 @@ def _rebut_section(c: dict) -> list[str]:
     return out
 
 
+def _spread_section(A, c) -> None:
+    """把「同一表述在扩散」当**事实**印出来：几个账号、几帖、几条给了出处。
+
+    为什么不写「谣言」：2026-12-07 人工 30 条分层抽样，这个判定 P=0.30，且正负例在
+    材料比/center/spread 上不可分（见 docs/rules.md R40）—— 议题线的判定已停用。
+    但「N 个账号在说同一句、其中 K 条给了出处」是能点回原帖核对的事实，
+    用户拿它自己判断算不算在传，不需要我们替他下结论。
+    """
+    sp = c.get("spread") or {}
+    n = int(sp.get("n_accounts") or 0)
+    m = int(sp.get("n_posts") or 0)
+    if n <= 0 or m <= 0:
+        return
+    k = int(sp.get("n_material") or 0)
+    A("## 表述扩散（事实，不是结论）")
+    A("")
+    A("同一句表述出现在 **%d 个账号**、**%d 条帖**里；其中 **%d 条**给了出处或材料（%.0f%%）。"
+      % (n, m, k, 100.0 * k / max(1, m)))
+    if k == 0:
+        A("**没有人给出处** —— 这只说明这句话在扩散，不能说明它是真的还是假的。")
+    else:
+        A("给了出处的帖可以在「原始材料」里点开核对；出处本身可不可信，不在这张卡的判断范围内。")
+    A("")
+
+
 def render(c: dict, contrast: str = "") -> str:
     d = c.get("diff") or {}
     claim = c.get("claim") or {}
@@ -357,6 +383,7 @@ def render(c: dict, contrast: str = "") -> str:
     add("- **这张卡以「说法」为单元**：这一句话从哪出来、被改成多少个版本、现在谁还在搬。")
     add("- 重叠的那两段（传播分层、转发者画像）这里只给结论行，展开看 buzz 卡。")
     add("")
+    _spread_section(add, c)
 
     add("## 0. 结论：谁在推")
     # 水军总闸（六信号 + 一个总闸，与 spam / buzz 同一份实现）
@@ -366,6 +393,7 @@ def render(c: dict, contrast: str = "") -> str:
             add("> %s" % SG.line(c["sig"]))
     except Exception as e:                                   # noqa: BLE001
         print("  [claim] 水军总闸渲染失败：%r" % (e,))
+        _safe.skip('claim.py:394', e)
     # 说法传记（用户 2026-12-05：卡太单调，要有「变化」与「对立面」）
     try:
         from src.evidence import biography as BG
@@ -377,6 +405,7 @@ def render(c: dict, contrast: str = "") -> str:
         A.extend(PU.lines(c.get("pushers") or {}))
     except Exception as e:                                   # noqa: BLE001
         print("  [claim] 传记渲染失败：%r" % (e,))
+        _safe.skip('claim.py:405', e)
     add("")
     add("- **结构**：%s（强度 **%s**）" % (vd, level))
     first3 = d.get("first3") or []

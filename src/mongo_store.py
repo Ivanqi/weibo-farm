@@ -26,6 +26,8 @@
 查询直接能用，不用导入时再补一遍。
 """
 from __future__ import annotations
+import re
+from html.parser import HTMLParser
 
 import json
 import hashlib
@@ -257,26 +259,115 @@ def _is_synth_word(word: str) -> bool:
     return str(word or "").startswith("回采·")
 
 
-def plain_text(s: str) -> str:
-    """HTML → 纯文本：删标签、解实体、压空白。**长度不变的意思也保住了**（不做截断）。
+RE_IMG_ALT = re.compile(r"""<img[^>]*?alt=["']([^"']*)["'][^>]*(?:>|$)""", re.I)
 
-    为什么在写库这一层做：库里存着 `<a href="https://m.weibo.cn/search?containerid=
-    231522type%3D1...">` 这种几百字符的跳转链接，人读不了、下游每个使用者都要自己剥一遍。
-    微博正文里的 HTML 只有 `<br>` `<a>` `<img>` 和 `&quot;` 这类实体，删掉标签
-    不会损失正文内容（原文仍在 `posts.text_raw` 里）。
+
+class _ImgAlt(HTMLParser):
+    """把 <img alt="[x]"> 换成 [x]，**容忍任意位置被截断**。
+
+    为什么不用正则：微博按字节截评论，实测三种形态（完整 / 缺右尖括号 /
+    连 alt 的引号都缺）。正则每补一种就是一条补丁，而 HTMLParser 对未闭合
+    标签天然容错——这是「换掉坏的抽象」而不是「再打一个补丁」（2026-12-07）。
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            alt = dict(attrs).get("alt")
+            if alt:
+                self.out.append(alt)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_data(self, data):
+        self.out.append(data)
+
+
+def _img_alts(s: str) -> str:
+    if "<" not in s:
+        return s
+    p = _ImgAlt()
+    try:
+        p.feed(s)
+        p.close()
+    except Exception:                                             # noqa: BLE001
+        return s
+    return "".join(p.out)
+
+
+class _Plain(HTMLParser):
+    """HTML → 纯文本的**唯一实现**。只留文本与 img 的 alt，其余标签一律丢。
+
+    为什么全部交给解析器而不留一条正则（2026-12-07）：
+    1. 微博按字节截断，标签会以任意形态残缺（完整 / 缺右尖括号 / alt 也断），正则每补一种就是一条补丁；
+    2. `<a href=/n/x usercard="name=@x">` 属性没引号，`<[^>]+>` 会切错位置；
+    3. R4：清洗只许一处，`reactions.clean()` 也直接调 `plain_text`。
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            alt = dict(attrs).get("alt")
+            if alt:
+                self.out.append(alt)
+        elif tag == "br":
+            self.out.append(chr(10))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+
+    def handle_data(self, data):
+        self.out.append(data)
+
+
+def _plain_tags(s: str) -> str:
+    p = _Plain()
+    try:
+        p.feed(s)
+        p.close()
+    except Exception:
+        return re.sub(r"<[^>]+>", "", s)
+    return "".join(p.out)
+
+
+def plain_text(s: str) -> str:
+    """HTML → 纯文本：删标签、解实体、压空白（不截断）。实现在 `_Plain`。
+
+    `text_raw` 里永远留着原串，所以这个函数可以换实现、回填历史。
     """
     import html as _html
-    import re as _re
 
-    s = _html.unescape(str(s or ""))
-    s = _re.sub(r"<[^>]+>", "", s)
-    # 微博用全角空格和 &nbsp; 做缩进；行内连续空白压成一个，连续空行压成一个。
-    # `html.unescape("&nbsp;")` 给的是 U+00A0（不换行空格），不是普通空格 ——
-    # 不统一成空格的话，正文里会混着两种「看不见的字符」，比较和搜索都会漏。
-    s = s.replace("\u3000", " ").replace("\xa0", " ")
-    s = _re.sub(r"[ \t]+", " ", s)
-    s = _re.sub(r"\n{3,}", "\n\n", s)
+    if not s:
+        return ""
+    s = str(s or "")
+    s = _plain_tags(s) if "<" in s else _html.unescape(s)
+    s = s.replace(chr(0x3000), " ").replace(chr(0xA0), " ")
+    s = re.sub("[ " + chr(9) + "]+", " ", s)
+    s = re.sub(chr(10) + "{3,}", chr(10) + chr(10), s)
     return s.strip()
+
+
+def text_pair(raw) -> dict:
+    """`{"text": 纯文本}`，**当且仅当**剥完与原文不同时附带 `text_raw`。
+
+    为什么统一成一个函数（2026-12-07）：清洗逻辑换到 HTMLParser 后，历史上有
+    3,934 条评论的原文永久丢失（当时没存 raw）。规则从此固定：
+    - 写库只走 `text_pair()`，不许各处自己 `plain_text()` 后忘存 raw；
+    - 只有「真的被改过」才存 raw，避免给 95% 没有 HTML 的帖白加一个字段。
+    """
+    orig = str(raw or "")
+    clean = plain_text(orig)
+    out = {"text": clean}
+    if clean != orig:
+        out["text_raw"] = orig
+    return out
 
 
 def iso(ts: Any) -> str:
@@ -411,7 +502,7 @@ class MongoStore:
                 "topic": topic or str(r.get("topic") or ""),
                 # 正文存**纯文本**（剥 HTML、解实体、不截断）；原文另外留一份，
                 # 只在「剥完和原文不一样」时才存 text_raw —— 大多数帖没有 HTML。
-                "text": plain_text(r.get("text")),
+                **text_pair(r.get("text")),
                 "uid": str(r.get("uid") or ""),
                 "name": str(r.get("name") or ""),
                 "when": str(r.get("when") or ""),
@@ -814,15 +905,19 @@ class MongoStore:
             # 这里是「一格时间窗的新增」，分母不同，混在一张表里会被读错。
             "opinion": {"timeField": "at", "metaField": "meta", "granularity": "minutes"},
         }
+        # 先查已存在再建：时序集合已存在时 create_collection 会抛
+        # CollectionInvalid("already exists")，过去每个进程启动都记 3~6 次
+        # 「跳过」——那是噪声，会把真正的失败淹掉（2026-12-08 日报首次暴露）。
+        _have = set(self.db.list_collection_names())
         for name, opt in want.items():
-            coll = self.db[name]
+            if name in _have:
+                continue
             try:
                 self.db.create_collection(
                     name, timeseries=opt, expireAfterSeconds=OBS_KEEP_DAYS * 86400
                 )
-            except Exception as e:
+            except Exception as e:              # noqa: BLE001
                 safe.skip(__file__, e)
-                pass
 
     def add_post_stats(self, mid: str, doc: dict) -> None:
         """一条帖在这一刻的热度快照。
@@ -1108,7 +1203,7 @@ class MongoStore:
                 # 只存 mid 的话，人在库里看到一条「测不了」还得回 posts 查正文；
                 # 存 HTML 原文的话，屏幕上是一堆 `<a href=...containerid...>`。
                 if not doc.get("text"):
-                    doc["text"] = plain_text(p.get("text"))
+                    doc.update(text_pair(p.get("text")))
             # 这条帖到底属不属于这个议题（2026-11-28 治根）。
             # 实测 topic=留学生 的 1,728 条里，正文出现「留学/海归/出国」的只有 707 条（41%）
             # —— 转发链会把父帖正文一起带进来，`topic` 于是变成「用哪个词抓到的」，
@@ -1121,7 +1216,7 @@ class MongoStore:
             # module 必须写进去。同一个 `whistle.20261114` 里躺着四条判据的记录，
             # 没有这个字段就分不清哪条是议题结论、哪条是逐帖预设。
             if doc.get("text"):
-                doc["text"] = plain_text(doc["text"])
+                doc.update(text_pair(doc["text"]))
             doc["module"] = module
             doc["_det_day"] = day
             doc["_key"] = _fingerprint(doc)

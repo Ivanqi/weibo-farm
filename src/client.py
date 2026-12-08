@@ -8,6 +8,7 @@
 所有写操作统一走 _write()，便于集中做错误分类与审计。
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import json
 import logging
@@ -439,6 +440,7 @@ class WeiboClient:
                 return self.uid
         except Exception as e:  # noqa: BLE001
             log.debug("PC 端取 uid 失败: %s", e)
+            _safe.skip('client.py:441', e)
 
         for name in ("_sina_uid", "ALF", "SSOLoginState"):
             v = self.s.raw_cookie(name)

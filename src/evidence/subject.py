@@ -24,6 +24,7 @@
     print(E.render(card))
 """
 from __future__ import annotations
+from src import safe as _safe
 
 from src import nums as NU
 
@@ -307,6 +308,7 @@ def _campaign_of(db, topic: str, mids: list[str], anchor_text: str = "",
                     })
         except Exception as _e:                            # noqa: BLE001
             print("  ! 锚点叙事统计失败 %s: %s" % (type(_e).__name__, _e))
+            _safe.skip('subject.py:309', _e)
 
         if not camps:
             # 没有战役时也要说清「为什么没有」：是候选太少，还是这议题根本没聚出团。
@@ -554,14 +556,66 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
     # 政策库核对（L0/L1）：卡上回答「官方到底有没有文件、什么时候发的」。
     # 只在库里有命中时才挂，没命中就不出现这段（R2：空结果不是结论）。
     _pol = {}
+    # 静默降级是这仓库最贵的 bug 类型：`db["comments"]` 不可下标被 except 吞掉，
+    # 结果「情绪段」一直在算发帖正文而卡上毫无线索（2026-12-08）。
+    # 现在收集起来写到卡上——读卡的人要知道哪一段的数据没取到。
+    _warns: list[str] = []
     try:
         from src import policy_ctx as _PC
-        _pol = _PC.context(db, topic)
+        from src.mongo_store import as_db as _asdb0
+        _pol = _PC.context(_asdb0(db), topic)
     except Exception as _e:                                  # noqa: BLE001
-        print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
+        _warns.append("政策库核对（%s）" % (type(_e).__name__,))
+        _safe.skip('subject.py:566', _e)
+    # 反应样本（评论）：只挂样本，不挂结论 —— 段本身在 pipeline 里统一注入。
+    _rc, _rc_src = [], "评论"
+    try:
+        _mids = [m for m in (d.get("sample_mids") or [])][:200]
+        if _mids:
+            from src.mongo_store import as_db as _asdb1
+            _c1 = _asdb1(db)["comments"]
+            _rc = list(_c1.find({"mid": {"$in": _mids}},
+                                           {"text": 1, "likes": 1, "mid": 1})
+                       .sort("likes", -1).limit(400))
+            if len(_rc) < 3:                      # 评论太少就退回转发自带文字
+                _qr = list(_asdb1(db)["posts"].find({"seed": {"$in": _mids}},
+                                            {"text": 1, "likes": 1, "mid": 1})
+                           .sort("likes", -1).limit(400))
+                if len(_qr) > len(_rc):
+                    _rc, _rc_src = _qr, "转发自带文字"
+    except Exception as _e2:                      # noqa: BLE001
+        _warns.append("反应样本/情绪结构（%s）" % (type(_e2).__name__,))
+        _safe.skip('subject.py:584', _e2)
+    # 情绪段：在这里一次算完（模型推理），同时落 `monitor.mood_hist` 供以后算「本议题常态」。
+    # 2026-12-08：基线是让读数从「有」变「有用」的那一步 —— 「负面 66%」不跟过去比没有意义。
+    _mood: dict = {}
+    _mrow: list = []
+    try:
+        from src.evidence import reactions as _RC1
+        from src.mongo_store import as_db as _asdb2
+        _mrow = _RC1.own_rows(_rc) or _rc
+        if _mrow:
+            _mood = _RC1.mood(_mrow)
+            _db2 = _asdb2(db)
+            _mood["baseline"] = _RC1.baseline(_db2, topic)
+            _RC1.remember(_db2, topic, _mood, day or "")
+    except Exception as _e3:                      # noqa: BLE001
+        _warns.append("情绪结构（%s）" % (type(_e3).__name__,))
+        _safe.skip('subject.py:599', _e3)
+        _mood = {}
     return {
         "ok": True,
+        "warns": _warns,
         "policy": _pol,
+        "reactions": _rc,
+        # 情绪段的对象 = 评论（评论 <3 条时退回转发自带文字），与「反应样本」同源。
+        # 用户 2026-12-08 的原话就是「对评论信息、有内容的转发做情感分析」——
+        # 之前那段算的是发帖正文，对象错了。
+        # 2026-12-08 追加：先过 own_rows（丢「6」「支持」「转发微博」这类空壳），
+        # 否则短评论会把「有观点」的比例稀释掉。反应样本段仍用未过滤的 _rc。
+        "mood_rows": (_mrow or _rc),
+        "mood": _mood,
+        "reactions_src": _rc_src,
         "campaign": camp,
         "batch": b,
         "batch_posts": batch_posts,
@@ -636,6 +690,7 @@ def _clusters_of(posts: list, top: int = 3, min_uids: int = 3) -> list:
     except Exception as e:
         import sys as _s2
         print("  ! 锚点内聚类失败 %s: %s" % (type(e).__name__, e), file=_s2.stderr)
+        _safe.skip("subject.py:anchor_clusters", e)
         return []
 
 
@@ -720,6 +775,7 @@ def _domain_rows(w, ppl: dict, uids=None, label: str = "批次号", box: dict | 
             w("")
     except Exception as _e:                                # noqa: BLE001
         print("  ! 领域画像渲染失败 %s: %s" % (type(_e).__name__, _e))
+        _safe.skip('subject.py:752', _e)
 
 
 def _profiles_from_cache(uids: list, cap: int = 12, rows: list | None = None) -> dict:

@@ -22,6 +22,7 @@
 卡上把它印出来——读者能当场反驳，而不是只能怀疑。
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import datetime as dt
 import re
@@ -389,6 +390,7 @@ def _family_rows(db, key: str, days: float, min_posts: int) -> list[dict]:
                              "first": d.get("first") or 0, "n_uids": d.get("n") or 0})
     except Exception as e:                     # noqa: BLE001
         print("  [family] 回采词条并入失败：%r" % (e,))
+        _safe.skip('eventfamily.py:391', e)
     return sorted(rows, key=lambda r: r["first"] or 0)
 
 
@@ -431,6 +433,7 @@ def family_of(db, word: str, days: float = DAYS, min_posts: int = 4):
                          "n_uids": d.get("n") or 0})
     except Exception as e:                     # noqa: BLE001
         print("  [family] 回采词条并入失败：%r" % (e,))
+        _safe.skip('eventfamily.py:433', e)
     rows = sorted(rows, key=lambda r: r["first"] or 0)
     idx = next((i for i, r in enumerate(rows) if r["word"] == word), None)
     if idx is None:

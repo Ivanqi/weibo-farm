@@ -384,6 +384,11 @@ def clusters(posts: list[dict], thr: float = CLUSTER_THR,
             if not claim or _is_story(claim):
                 # 退一档：只要像陈述就收，能不能定罪交给 tier（要求断言句≥2 且带锚点）
                 weak = claim_sentence_weak(body)
+                # 2026-12-07 实测：不加这道闸，「弱断言」会把日记/观点/交易/招募都收进来
+                # —— 30 条命中簇人工抽看，只有 2 条含可核查信号（辟谣/通报/机构/判）。
+                # 判据问的是「有没有一条可核查的说法在传」，不是「有没有一句话被很多人说」。
+                if weak and not RE_VERIFIABLE.search(weak):
+                    weak = ""
                 if not weak or _is_story(weak):
                     continue
                 claim = weak
@@ -528,7 +533,9 @@ class Verdict:
         # 2026-11-23：报警线从「score>=0.60」改成与 verdict 同一套 tier 判据，
         # 否则会出现「结论写需核查、hit 却为 True」的自相矛盾。
         t = self.top
-        return bool(t is not None and tier(t, self.n_posts)[1])
+        # 2026-12-07：hit 必须和 verdict 同步关闭，否则出现「结论写『表述扩散』
+        # 却 hit=True」的自相矛盾（就是上面 2026-11-23 那条注释警告的情形）。
+        return bool(RUMOR_ALARM and t is not None and tier(t, self.n_posts)[1])
 
     @property
     def top(self) -> Cluster | None:
@@ -599,7 +606,16 @@ def tier(c: "Cluster", n_posts: int = 0) -> tuple[str, bool]:
     # 实测 199 行 0 命中，卡住的是 cohesion=0.503 < 0.55 —— 而 cohesion 是**两两相似度均值**，
     # 对「同一件事、各家换着写法转载」天然偏低（当前议题形态就是通稿转载）。
     # 同一批簇 center=0.871。cohesion 仍写进 detail 当参考，不再当闸门。
+    # 2026-12-07：**同稿分发 ≠ 说法在传**。实测 12-07 那 50 条「未核实说法」，
+    # 命中簇 center 全是 1.00/0.96/0.93 —— 不是「很多人用各自的话说同一件事」，
+    # 而是「同一段新闻稿被几十个号照抄」（亲子/游戏/财经通稿）。这类该归搬运线
+    # （spam 的 dup_groups / copy 型），标成「谣言·未核实」是错标签。
+    # 判据：center 是簇内被最多帖共同断言的句子所占比例，接近 1.0 = 逐字同句。
+    # 代价：真·同句复读的谣言会被一起放过 —— 那是可接受的漏检，因为
+    # 「一句话被抄 50 遍」这件事由搬运判据报告更准（R33：主语是行为不是词形）。
     _coh = max(c.cohesion, c.center)
+    if _coh >= COPY_CENTER:
+        return VERDICT_COPY, False
     if c.spread >= need_s and _coh >= SUSPECT_COH and ok_claim and ok_evidence:
         return VERDICT_HIT, True
     if c.spread >= need_c and c.cohesion >= CHECK_COH:
@@ -631,6 +647,13 @@ def _is_story(text: str) -> bool:
 # 用这种输入聚类，一篇热帖被 200 个号转发就变成「一条被 206 个号传播的断言」——
 # 那不是谣言信号，是「这篇文章很火」。所以先切句，只拿最像「可核查事实陈述」
 # 的那一句进候选；一句话都挑不出来的帖直接不进谣言线（它进别的判据）。
+RUMOR_ALARM = os.environ.get("RUMOR_ALARM") == "1"   # 议题线是否仍出「未核实说法」结论（默认关）
+VERDICT_COPY = "同稿分发"
+# 2026-12-07 实测：把门槛设成 0.95 会把两天的命中**全部**掐掉（12-06 3.1%→0、
+# 12-07 22.5%→0）—— 因为真·复读的谣言 center 同样是 1.0。所以 0.95 不能用。
+# 结论：这条闸门保留代码但**关闭**（1.01 = 永不触发），留作后续「同稿分发」
+# 独立标签的入口；不要靠它调命中率。
+COPY_CENTER = 1.01
 VERDICT_HIT = "未核实说法"          # 对外措辞：判形态，不判真伪
 CLAIM_MODE = os.environ.get("RUMOR_CLAIM_MODE", "sentence")   # sentence|post
 # 句级分类器（第二道）：库层面默认**关**，理由有两条 ——
@@ -695,6 +718,12 @@ def has_anchor(text: str) -> bool:
     if _ANCHOR.search(t):
         return True
     return len(re.findall(r"\d+(?:\.\d+)?", t)) >= 2
+
+
+RE_VERIFIABLE = re.compile(
+    r"辟谣|通报|公告|声明|据[^，。]{0,6}(报道|悉|了解)|法院|检察院|警方|公安|医院|学校"
+    r"|公司|集团|部门|机构|协会|官方|回应|宣布|发布|规定|要求|禁止|处罚|判"
+)
 
 
 def claim_sentence_weak(body: str) -> str:
@@ -803,6 +832,13 @@ def judge(posts: list[dict], min_accounts: int = MIN_CLUSTER) -> Verdict:
                        n_posts=len(rows), n_claims=len(cs), gate=gate)
 
     v, _alert = tier(top, len(rows))
+    # 2026-12-07 人工验证结论：这个判定在「议题桶」这个单位上不成立。
+    # 30 条分层抽样人判（data/rumor/labels.jsonl）：真正「可核查说法在传」只有 9/30
+    # = P 0.30，且正负例在 material/center/spread 上不可分（负例里材料比最高 0.68 反而是
+    # 游戏活动汇总）。所以议题线不再出「未核实说法」这个结论 —— 保留统计量、去掉判定，
+    # 由卡上以中性事实呈现（N 号 / M 帖 / 其中 K 帖给了出处）。RUMOR_ALARM=1 可临时开回。
+    if not RUMOR_ALARM and v == VERDICT_HIT:
+        v = "表述扩散（未判真伪）"
     return Verdict(score=best, verdict=v, clusters=cs,
                    n_posts=len(rows), n_claims=len(cs), gate=gate)
 
@@ -825,3 +861,6 @@ def _ok(self) -> bool:
 
 
 Verdict.ok = property(_ok)   # type: ignore[attr-defined]
+
+
+from src.spread import facts as spread_facts  # 兼容旧调用；实现见 src/spread.py

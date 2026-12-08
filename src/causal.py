@@ -14,6 +14,7 @@
 """
 
 from __future__ import annotations
+from src import safe as _safe
 
 import datetime as _dt
 
@@ -202,6 +203,7 @@ def ledger(rows, limit: int = 400, db=None, word: str = "") -> dict:
                 _f["first"] = _to_dt(_f.get("first"))
                 _f["last"] = _to_dt(_f.get("last"))
         except Exception as _e:               # noqa: BLE001
+            _safe.skip('causal.py:204', _e)
             print("  [causal] 池合并失败 %r" % (_e,))
     return {
         "families": _fams,
@@ -726,6 +728,7 @@ def pool_add(db, word: str, fams: list, day: str = "") -> int:
                 upsert=True)
             n += 1
         except Exception as e:                # noqa: BLE001
+            _safe.skip('causal.py:728', e)
             print("  [causal] 池写入失败 %r" % (e,))
     return n
 
@@ -745,6 +748,7 @@ def pool_votes(db, word: str, fams: list) -> int:
             coll.update_one({"_id": "%s|%s" % (word, key)}, {"$inc": {"c": c}}, upsert=True)
             n += 1
         except Exception as e:                # noqa: BLE001
+            _safe.skip('causal.py:747', e)
             print("  [causal] 评论票写入失败 %r" % (e,))
     return n
 
@@ -762,6 +766,7 @@ def pool_get(db, word: str, top: int = 40) -> dict:
                 "last": d.get("last"), "example": d.get("example") or "",
                 "c": int(d.get("c") or 0), "approx": bool(d.get("approx"))}
     except Exception as e:                    # noqa: BLE001
+        _safe.skip('causal.py:764', e)
         print("  [causal] 池读取失败 %r" % (e,))
     return out
 

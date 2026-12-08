@@ -22,6 +22,7 @@
     python -m scripts.evidence_buzz --word 两京十五日 --pages 4 --no-write
 """
 from __future__ import annotations
+from src import safe as _safe
 
 import argparse
 import datetime
@@ -307,6 +308,7 @@ def _cross(db, word: str, days: int = 7) -> dict:
         }
     except Exception as e:                                  # noqa: BLE001
         safe.skip(__file__, e)
+        _safe.skip('buzz.py:309', e)
     return out
 
 
@@ -453,6 +455,7 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         _crew = {"batch": _b, "words": _w, "lines": _CW.lines(_b, _w), "n_uids": len(_us)}
     except Exception as e:                               # noqa: BLE001
         safe.skip(__file__, e)
+        _safe.skip('buzz.py:455', e)
 
     # 事件族（2026-12-05）：词条是切片，一条事件会被切成几十个词条
     _fam = None
@@ -465,6 +468,7 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
                         "idx": _f[1], "total": _f[2]}
     except Exception as e:                     # noqa: BLE001
         print("  [buzz] 事件族失败：%r" % (e,))
+        _safe.skip('buzz.py:467', e)
 
 
     # 因果假设账本（零请求，只用本卡全样本）：把"有人在说的因果"按假设分组，
@@ -485,12 +489,52 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
                    "n_conn": 0, "err": True}
 
     _pol = {}
+    # 情绪段的样本（2026-12-08）：优先「锚点帖下面转发自带的话」，其次本卡全样本。
+    # 原来一行都没有 → 上层退回发帖正文，而发帖层是卖方/媒体，不是受众。
+    _mb_rows = []
+    _mb_src = "发帖正文"
+    try:
+        from src.evidence import reactions as _RC
+        _ap = d.get("anchor_posts") or []
+        # 受众样本优先：锚点帖下面的评论/转发语（与 subject 卡同源）。
+        _cm = []
+        if db is not None:
+            # 没有锚点就退回样本帖自身：评论永远挂在具体某条帖下面，而 buzz 常常没有唯一锚点。
+            _src_rows = _ap or posts or []
+            _amids = [str(x.get("mid")) for x in _src_rows if x.get("mid")][:40]
+            if _amids:
+                _cm = list(db["comments"].find({"mid": {"$in": _amids}},
+                                               {"text": 1, "mid": 1, "likes": 1})
+                           .sort("likes", -1).limit(400))
+        if len(_cm) >= 20:
+            _mb_rows, _mb_src = _RC.own_rows(_cm) or [], "评论/转发文字"
+        if not _mb_rows:
+            _mb_rows = _RC.own_rows(_ap) or _RC.own_rows(posts) or []
+            _mb_src = "评论/转发文字" if _ap else "发帖正文"
+    except Exception as e:  # noqa: BLE001
+        print("  [buzz] 情绪样本准备失败：%r" % (e,))
+        _safe.skip('buzz.py:487', e)
+        _mb_rows = []
+    # 情绪读数在这里一次算完，并落 `monitor.mood_hist` 供以后算「本词条常态」。
+    _mood: dict = {}
+    if _mb_rows:
+        try:
+            from src.evidence import reactions as _RC2
+            _mood = _RC2.mood(_mb_rows)
+            if db is not None:
+                _mood["baseline"] = _RC2.baseline(db, d.get("kw") or "")
+                _RC2.remember(db, d.get("kw") or "", _mood, str(d.get("day") or ""))
+        except Exception as _em:  # noqa: BLE001
+            print("  [buzz] 情绪读数失败：%r" % (_em,), file=__import__("sys").stderr)
+            _safe.skip('buzz.py:498', _em)
+            _mood = {}
     if db is not None:
         try:
             from src import policy_ctx as _PC
             _pol = _PC.context(db, d.get("kw") or "")
         except Exception as _e:                              # noqa: BLE001
             print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
+            _safe.skip('buzz.py:493', _e)
     return {
         "policy": _pol,
         "family": _fam,
@@ -516,6 +560,12 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         # 全样本：§1.5 的「谁受益」与「可点开复核的号」要按整批算，
         # 只给前 20 条会把占比算偏（2026-12-01 加）。
         "sample": posts,
+        # 情绪段的样本（2026-12-08）：buzz 之前整段消失，因为这里从来没有 mood_rows，
+        # 上层只能退回发帖正文（那是卖方/媒体层，不是受众）。改成「锚点帖的转发自带文字」
+        # 优先，没有锚点链才退回样本正文 —— 用户要的是「有内容的转发」。
+        "mood_rows": _mb_rows,
+        "mood_src": _mb_src,
+        "mood": _mood,
         # 同栈号画像（2026-12-04）：按每帖正文里的 #话题# 前两个分组，
         # 看有没有一拨号挂同一对标签（粉丝团/任务号的典型形态）。
         # 零请求，只读本卡样本。
@@ -664,6 +714,7 @@ def render(c: dict, contrast: str = "") -> str:
                 int(cl.get("hours") or 0) or "?", cl.get("rep") or ""))
     except Exception as e:                                   # noqa: BLE001
         print("  [buzz] 水军总闸渲染失败：%r" % (e,))
+        _safe.skip('buzz.py:666', e)
     # 消融（2026-12-03）：帖数 ≠ 独立作者数。把「同号复读 + 跨号同稿 + 低粉号」
     # 逐层剔掉之后还剩多少人，比「未发现协同」更能回答「这条热度是怎么起来的」。
     try:
@@ -673,6 +724,7 @@ def render(c: dict, contrast: str = "") -> str:
             A("> %s" % _ab)
     except Exception as e:                                   # noqa: BLE001
         print("  [buzz] 消融渲染失败：%r" % (e,))
+        _safe.skip('buzz.py:675', e)
     A("")
     A("- **%s**" % verdict)
     if group:
@@ -808,12 +860,14 @@ def render(c: dict, contrast: str = "") -> str:
             A(_ln)
     except Exception as e:                             # noqa: BLE001
         A("> 谁受益：渲染失败 %s" % type(e).__name__)
+        _safe.skip('buzz.py:810', e)
     try:
         A("")
         for _ln in AC.account_lines(c.get("sample") or c.get("first") or []):
             A(_ln)
     except Exception as e:                             # noqa: BLE001
         A("> 可复核账号：渲染失败 %s" % type(e).__name__)
+        _safe.skip('buzz.py:816', e)
 
     # ── 1.6 与同期词条对照（没有对照组的数字是装饰品）
     b = (c.get("base") or {}).get("base") or {}

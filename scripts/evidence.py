@@ -171,6 +171,30 @@ def main() -> int:
         # 2026-12-06：原来直接调 `E.render`（= subject.render），绕过了 pipeline 的
         # 段落自检，于是「渲染器改了、卡没变」不会被任何人发现。改走唯一出口 PL.render：
         # 它有 ensure_sections 兜底（缺段就补一行并告警），也和 buzz/claim 同一条路径。
+        # 情绪段的分母：给最热的几条帖各抓 1 页评论（幂等）。
+        # 没有这一步，spam 卡的情绪段只吃 cprobe 的存量，通常落在「样本不足」。
+        try:
+            from src.evidence import seedc as SC
+            from src.config import load as _load2
+            from scripts import hot_probe as HP2
+            # 台账卡没有批次帖也没有锚点（判定只是「痕迹很弱/无阵型」），
+            # 此时退回判定样本本身：评论永远挂在具体帖下面，卡上总得有几条。
+            _pool = ((d.get("batch_posts") or []) + (d.get("anchor_posts") or [])
+                     or (d.get("posts") or []))
+            _mids = SC.pick(_pool, cap=3)
+            if _mids:
+                _r = SC.seed(c.db, HP2._client(_load2()), _mids, pages=1, cap=3, topic=topic)
+                print("  评论种子：%d 帖 → %d 条评论入库" % (_r["posts"], _r["comments"]))
+                # 种子只是「入库」；卡上的情绪段读的是 mood_rows，这里把评论接上去，
+                # 否则抓了 42 条、卡上依旧写「样本不足 49 条」（2026-12-08 实测）。
+                _cm = list(c.db["comments"].find({"mid": {"$in": _mids}},
+                                                {"text": 1, "mid": 1, "likes": 1})
+                           .sort("likes", -1).limit(400))
+                if _cm:
+                    d["mood_rows"] = _cm
+                    d["mood_src"] = "评论/转发文字"
+        except Exception as e:                      # noqa: BLE001
+            print("  评论种子失败 %s: %s" % (type(e).__name__, e))
         text = PL.render("subject", d)
         print(text)
         print()

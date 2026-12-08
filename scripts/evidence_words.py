@@ -420,7 +420,8 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
 
 def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
              reg: bool = False, reg_budget: int = 0, reg_cache=None,
-             layers: int = 0, demog: int = 0, force: bool = False) -> dict:
+             layers: int = 0, demog: int = 0, force: bool = False,
+             seed_comments: int = 0) -> dict:
     # 品类词/意图词不是「一件事」：一张卡里会混进互不相关的主体（见 --force 说明）。
     # 定时链路已在 candidates() 过滤，这里拦**手工 --word**。
     if word in CATEGORY_WORDS and not force:
@@ -516,6 +517,21 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
                   "checked": len([a for a in accts if (cache.get(a["uid"]) or {}).get("reg_day")])}
         except Exception as e:                      # noqa: BLE001
             print("  注册日核验失败：%s: %s" % (type(e).__name__, e))
+    # 受众样本：给最热的几条锚点帖各抓 1 页评论并入库（幂等，走 comment_probe 的唯一实现）。
+    # 没有这一步，情绪段的分母永远只有发帖正文（卖方/媒体层），而受众在评论区。
+    if db is not None and seed_comments > 0:
+        try:
+            from scripts import comment_probe as CPB
+            _c2 = cli or HP._client(_load())
+            _cand = [x for x in (d.get("anchor_posts") or d.get("posts") or []) if x.get("mid")]
+            _cand.sort(key=lambda x: -int(x.get("comments") or 0))
+            _got = 0
+            for _p in _cand[:max(1, seed_comments)]:
+                _r = CPB.probe_one(db, _c2, {"mid": _p["mid"], "words": [word]}, pages=1, prof=0)
+                _got += int((_r or {}).get("n") or 0)
+            print("  评论种子：%d 帖 → %d 条评论入库" % (min(len(_cand), seed_comments), _got))
+        except Exception as e:                      # noqa: BLE001
+            print("  评论种子失败：%s: %s" % (type(e).__name__, e))
     c = BZ.build(d, db=db, dem=dem, reg=rg, spread=spread, demog=dg)
     gram = c.get("name_gram") or ""
     if c["shill"].get("hit") and gram:
@@ -589,6 +605,8 @@ def main() -> int:
     # 每条词 2 条帖 × 1 页转发 ≈ 2~4 个请求，画像 <= 12 个号（命中缓存就不发请求）。
     ap.add_argument("--layers", type=int, default=0, help="抓几条帖的转发链（0=不抓）")
     ap.add_argument("--demog", type=int, default=0, help="核几个号的性别/年龄/属地（0=不抓）")
+    ap.add_argument("--seed-comments", type=int, default=3, dest="seed_comments",
+                    help="给最热的几条锚点帖各抓 1 页评论入库（情绪段的分母；0=不抓）")
     args = ap.parse_args()
     # 交互式出卡：先给自己补 20 个令牌（见 src/ratelimit.py::burst 的注释）。
     # 后台（cards_watch 传 WF_DAEMON=1）一律不补，否则每次批量都会抢走别的车道。
@@ -617,7 +635,8 @@ def main() -> int:
             left = per_word if args.reg else 0
             info = one_word(w, args.pages, not args.no_write, db,
                             reg=args.reg, reg_budget=left, reg_cache=reg_cache,
-                            layers=args.layers, demog=args.demog, force=args.force)
+                            layers=args.layers, demog=args.demog, force=args.force,
+                            seed_comments=args.seed_comments)
             if args.reg and reg_cache is not None:
                 used = len(reg_cache)
         except Exception as e:                        # noqa: BLE001

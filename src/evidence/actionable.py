@@ -32,4 +32,11 @@ def line(kind: str, data: dict) -> str | None:
     _d = data or {}
     subj = (_d.get("subject") or _d.get("topic") or _d.get("kw")
             or _d.get("word") or _d.get("claim") or "")
+    if isinstance(subj, dict):
+        # 说法卡的 `claim` 是整簇对象（rep/variants/posts…），直接塞进 f-string 会
+        # 把 37 条帖的全文印到卡上（2026-12-08 阴阳师那张就是）。只取代表句。
+        subj = subj.get("rep") or subj.get("text") or ""
+    subj = str(subj).strip()
+    if len(subj) > 40:
+        subj = subj[:40] + "…"
     return "%s（对象：%s）" % (hint, subj) if subj else None
