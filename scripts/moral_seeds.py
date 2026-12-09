@@ -1,6 +1,6 @@
 """道德资产叙事 · 第一份种子核验集。
 
-来源：小红书两手关键词批次（`tools/xhs_batch.jsonl` / `xhs_batch2.jsonl`）经
+来源：小红书两手关键词批次（`data/xhs/xhs_batch.jsonl` / `xhs_batch2.jsonl`）经
 `scripts/xhs_moral` 判定后的 `.judged.jsonl`。
 
 为什么要单独存成「种子集」而不是继续散落在 tools/ 里：
@@ -29,8 +29,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "data", "moral", "seeds.jsonl")
 JUDGED = [
     # 注意：抓取脚本在仓库**外面**（`D:\代码\talk\tools`），不在 weibo-farm/tools 下。
-    os.path.join(ROOT, "..", "tools", "xhs_batch.judged.jsonl"),
-    os.path.join(ROOT, "..", "tools", "xhs_batch2.judged.jsonl"),
+    os.path.join(ROOT, "data", "xhs", "xhs_batch.judged.jsonl"),
+    os.path.join(ROOT, "data", "xhs", "xhs_batch2.judged.jsonl"),
 ]
 
 # 只收这两档：moral_credit=规则判「是」，victim_narrative=形似（边界样本）

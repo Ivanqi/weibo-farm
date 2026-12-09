@@ -15,6 +15,14 @@
 """
 from __future__ import annotations
 
+
+def _coll(db, name):
+    """MongoStore 不可下标（`db[c]` 会 TypeError），一律用 as_db 取集合。"""
+    from src.mongo_store import as_db
+
+    return as_db(db)[name]
+
+
 import datetime as _dt
 import re
 
@@ -62,7 +70,7 @@ def context(db, *texts: str, limit: int = 3) -> dict:
         return {}
     pat = "|".join(re.escape(k) for k in kws[:6])
     rx = re.compile(pat)
-    rows = list(db[COLL].find({"$or": [{"title": {"$regex": pat}}, {"body": {"$regex": pat}}]},
+    rows = list(_coll(db, COLL).find({"$or": [{"title": {"$regex": pat}}, {"body": {"$regex": pat}}]},
                               {"_id": 0, "title": 1, "doc_no": 1, "url": 1, "pubtime": 1,
                                "status": 1, "fetched_at": 1, "affects": 1,
                                "affects_verified": 1, "derived": 1}).limit(40))

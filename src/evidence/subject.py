@@ -666,6 +666,12 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
                               + list((anchor or {}).get("uids") or [])) if x])),
         "link_uids": uids,
         "kinds": _kind_share(uids),
+        # 原帖评论者（2026-12-09 用户问「评论者画像怎么没有了」）：
+        # 从 monitor.comments 取锚点原帖的评论者 uid，画像仍只读缓存、零请求。
+        # 注意锚点字段是 `seed`（原帖 mid）不是 `mid` —— 只有 seed 类锚点才有原帖，
+        # dup/text 类锚点是「一段话」，没有评论区可看。
+        "commenters": _commenters_of(
+            db, (anchor or {}).get("mid") or (anchor or {}).get("seed") or ""),
     }
 
 
@@ -777,6 +783,113 @@ def _domain_rows(w, ppl: dict, uids=None, label: str = "批次号", box: dict | 
     except Exception as _e:                                # noqa: BLE001
         print("  ! 领域画像渲染失败 %s: %s" % (type(_e).__name__, _e))
         _safe.skip('subject.py:752', _e)
+
+
+def _commenters_of(db, mid: str, cap: int = 600) -> dict:
+    """原帖评论者：谁在接话（不是「说了什么」）。
+
+    2026-12-09 用户问「原博文评论者画像怎么没有了」。之前这张卡只有
+    `probe`（cprobe 的前排控评观测）和「评论区实测」，两者都不回答「评论的人是谁」。
+    数据早就在库里（`monitor.comments` 已存 uid/name/fans），只是没人读。
+
+    返回 `{n, n_uids, uids, profiles}`，全程零请求（画像来自缓存）。
+    """
+    out = {"n": 0, "n_uids": 0, "uids": [], "profiles": {}}
+    if not mid:
+        return out
+    try:
+        from src.mongo_store import as_db
+        rows = list(as_db(db)["comments"].find(
+            {"mid": str(mid)}, {"uid": 1, "fans": 1, "name": 1}).limit(cap))
+    except Exception as e:                                  # noqa: BLE001
+        from src import safe as _sf
+        _sf.skip(__file__, e)
+        return out
+    if not rows:
+        return out
+    uids = [str(r.get("uid")) for r in rows if r.get("uid")]
+    out["n"] = len(rows)
+    out["uids"] = list(dict.fromkeys(uids))
+    out["n_uids"] = len(out["uids"])
+    out["profiles"] = _profiles_from_cache(out["uids"], cap=8, rows=rows)
+    out["dg"] = _dg_from_cache(out["uids"])
+    return out
+
+
+def _dg_from_cache(uids: list) -> dict:
+    """把缓存里的主页属性拼成 `demog.summarize()` 的入参，好让评论者画像
+    和 buzz 卡的「互动者画像」用**同一个渲染器**（R4：一处实现）。
+
+    只读缓存，零请求；缓存里没有的号不编（缺不是 0）。
+    """
+    if not uids:
+        return {}
+    try:
+        from src.evidence import demog as DG
+        cache = DG.load_cache()
+    except Exception:                                        # noqa: BLE001
+        return {}
+    profs, dets = [], []
+    for u in dict.fromkeys(str(x) for x in uids if x):
+        p = cache.get(u) or {}
+        d = cache.get("d:" + u) or {}
+        if not p and not d:
+            continue
+        profs.append({"ok": bool(p), "uid": u, "name": p.get("name"),
+                      "gender": p.get("gender"), "fans": p.get("fans")})
+        if d:
+            _bd = str(d.get("birthday") or "")
+            _y = 0
+            for _t in _bd.replace("-", " ").split():
+                if _t.isdigit() and 1940 <= int(_t) <= 2025:
+                    _y = int(_t)
+                    break
+            dets.append({"ok": True, "uid": u, "birthday": _bd,
+                         "ip": d.get("ip"), "created_at": d.get("created_at"),
+                         "age": (datetime.now().year - _y) if _y else None,
+                         "avatar": d.get("avatar") or p.get("avatar")})
+    if not any(x["ok"] for x in profs):
+        return {}
+    try:
+        return DG.summarize(profs, dets) or {}
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
+def _commenter_lines(c: dict) -> list[str]:
+    """评论者画像——和 buzz 卡「互动者画像」同一个渲染器（R4）。
+
+    2026-12-09 用户明确：不要「谁在评论区接话」那张自造表，
+    要的是 buzz 卡那种「性别 / 年龄 / 属地」画像。
+    """
+    cm = c.get("commenters") or {}
+    n, nu = int(cm.get("n") or 0), int(cm.get("n_uids") or 0)
+    if not n:
+        return []
+    dg = cm.get("dg") or {}
+    known = int(dg.get("n") or 0)
+    out = ["### 评论者画像（性别 / 年龄 / 属地）", ""]
+    out.append("原帖评论 **%d 条 / %d 个账号**，其中 %d 个号能问到主页属性（只读缓存，零请求）。"
+               % (n, nu, known))
+    out.append("")
+    if known < 5:
+        out.append("> **样本不足**：有属性的只有 %d 个号（门槛 5）。评论者多数是沉默号，"
+                   "主页属性本来就缺 —— **缺不是 0**。" % known)
+        out.append("")
+        return out
+    try:
+        from src.evidence import demog as DG
+        for _line in DG.lines(dg, label="评论者"):
+            out.append(_line)
+    except Exception as e:                                   # noqa: BLE001
+        from src import safe as _sf
+        _sf.skip(__file__, e)
+        out.append("> ⚠ 评论者画像渲染失败：%s" % type(e).__name__)
+    out.append("")
+    out.append("> 评论者与发帖人是两拨人：发帖人决定「这件事被怎么说」，"
+               "评论者决定「这话有没有人接」——两者合起来才是舆论，单看一边都会误判。")
+    out.append("")
+    return out
 
 
 def _profiles_from_cache(uids: list, cap: int = 12, rows: list | None = None) -> dict:
@@ -1438,6 +1551,8 @@ def render_case(c: dict) -> str:
     _ln2 = len(c.get("link_uids") or [])
     for _ln in _probe_lines(c):
         w(_ln)
+    for _ln in _commenter_lines(c):
+        w(_ln)
     w("### 批次号的账号画像（这批号是些什么号 · 证据涉及 %d 个号）" % _evn)
     w("")
     if _ln2 > _evn:
@@ -1467,8 +1582,18 @@ def render_case(c: dict) -> str:
         w("")
         _domain_rows(w, ppl, c.get("ev_uids"), label="这批号", box=c)
     elif not pf.get("n"):
-        w("已核验 **0 / %d** 个号（属性靠其他链路顺带核，没核到的不编）。"
-          % max(1, pf.get("total") or 0))
+        # 2026-12-09：原来只写「已核验 0/12」。用户看到的是一句「什么都没核到」，
+        # 既不知道是「核了没属性」还是「根本还没核」，也不知道该做什么。
+        # 真正的原因是**画像缓存里还没有这批号**（卡在 15:10 出，缓存在 18:07 才补上）——
+        # 卡的依赖项变了但卡不会自己重出，所以必须把「下一步动作」印在卡上。
+        _tot = max(1, pf.get("total") or 0)
+        w("**这批号还没进画像缓存**（0 / %d）——不是「查了没属性」，是**还没查**。" % _tot)
+        w("")
+        w("补它们（一次补齐这张卡上的所有号，跑完重出这张卡）：")
+        w("")
+        w("```bash")
+        w("bash mongo.sh fill --path \"<这张卡的路径>\" --cap %d" % max(30, _tot))
+        w("```")
     else:
         _tot = pf.get("total") or 0
         # 说清「差的那几个是还没核」还是「核了但抓不到」——只写「已核验 10 / 15」

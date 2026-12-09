@@ -1,7 +1,7 @@
 """扫描一批小红书笔记，判「恐慌营销」结构，并给出可核对的表。
 
 用法：
-    node tools/xhs_notes.mjs --kw "甲醛 超标 赶紧" ... --out tools/panic_batch.jsonl
+    node tools/xhs/xhs_notes.mjs --kw "甲醛 超标 赶紧" ... --out tools/panic_batch.jsonl
     python -m scripts.panic_scan --file ../tools/panic_batch.jsonl --ocr 6
     python -m scripts.panic_scan --file ../tools/panic_batch.jsonl --ocr 6 --json
 

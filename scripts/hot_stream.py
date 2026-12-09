@@ -45,7 +45,8 @@ from src.account_kind import kind_of as _kind_of               # noqa: E402
 from src.antiban import AccountStore                            # noqa: E402
 from src.client import WeiboClient                              # noqa: E402
 from src.cohort import shill_scan                               # noqa: E402
-from src.mongo_store import MongoStore, default_db, default_uri, parse_when  # noqa: E402, text_pair
+from src.mongo_store import (MongoStore, default_db, default_uri, parse_when,  # noqa: E402
+                             text_pair)
 from src.session import Session                                 # noqa: E402
 from src import sentinel as SENT                                # noqa: E402
 from src import fans as FS                                      # noqa: E402

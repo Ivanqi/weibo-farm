@@ -37,7 +37,11 @@ SNAP_EVERY = int(os.environ.get("HOT_SLEEP", "900"))          # 拍榜节奏
 STREAM_EVERY = int(os.environ.get("HOT_STREAM_EVERY", "300"))  # 抓帖节奏
 SNAP_LIMIT = os.environ.get("HOT_LIMIT", "60")
 SNAP_COLLECT = os.environ.get("HOT_COLLECT", "6")
-STREAM_TOP = os.environ.get("HOT_STREAM_TOP", "12")
+# 每轮抓多少个词条的帖。12 → 20（2026-12-09）：近 12 小时榜上 879 个词条，
+# 而我们只给 12 个抓了帖 —— `hot_posts` 里够 8 帖的词条只有 11 个，
+# 这是「一天只出 8 张 buzz 卡」的根因（判据/冷却都是第二层）。
+# 成本：20 词 × 1 页 = 20 请求 ≈ 192 秒（hot 车道 0.104 qps），仍在 300 秒周期内。
+STREAM_TOP = os.environ.get("HOT_STREAM_TOP", "20")
 # 领域哨点：每轮额外直搜 N 个词（不看榜，见 src/sentinel.py）。
 # 成本 1 请求/词；默认 8 → 约 +8 请求/轮（hot 车道 5%）。
 STREAM_SENTINEL = os.environ.get("HOT_STREAM_SENTINEL", "8")

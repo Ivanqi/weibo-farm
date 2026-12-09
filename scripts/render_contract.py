@@ -296,6 +296,8 @@ EXTRA.setdefault("buzz", {}).update({
     "impact": "影响段（曝光强度/受众构成/受益代理/一个人/不能说的；src/evidence/impact.py），可缺",
     "split": "这件事被切成了几条热搜（src/evidence/split_family.py::split_count），可缺",
 })
+EXTRA.setdefault("subject", {})["commenters"] = (
+    "原帖评论者（谁在评论区接话）：{n, n_uids, uids, profiles}，由 monitor.comments 取、画像只读缓存，可缺")
 EXTRA.setdefault("subject", {})["sample_src"] = (
     "样本来源：judged=卡面用的就是判定那批 mid（同一份快照）；"
     "requery=按话题重取的（老判定行没有 sample_mids）。只在 §1 口径行区分措辞。")

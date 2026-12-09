@@ -290,7 +290,8 @@ def _cross(db, word: str, days: int = 7) -> dict:
             if r:
                 hits.append((day, r))
         if not hits:
-            return {"n": 0, "checked": len(names)}
+            return {
+        "_snap": _snap,"n": 0, "checked": len(names)}
         day, r = hits[-1]                                   # 最近一次
         d0 = r.get("detail") or {}
         b = d0.get("batch") or {}
@@ -633,6 +634,12 @@ def _dom_label(c: dict) -> str:
             dom = _domain_of(c.get("kw") or "") or ""
         except Exception:                              # noqa: BLE001
             dom = ""
+    try:
+        from src.evidence import snapshot as _SN
+        _snap = _SN.dump(d.get("posts") or [], {"word": word, "kind": "buzz"})
+    except Exception as _e:
+        _snap = ""
+        print("  快照生成失败：%s: %s" % (type(_e).__name__, _e))
     return {"商业": "商业", "明星": "明星", "社会": "社会", "时政": "时政",
             "经济": "经济", "金融": "金融", "科技": "科技", "文化": "文化",
             "历史": "历史", "娱乐": "娱乐", "民生": "民生"}.get(dom, "")

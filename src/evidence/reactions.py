@@ -9,6 +9,14 @@
 """
 from __future__ import annotations
 
+
+def _coll(db, name):
+    """MongoStore 不可下标（`db[c]` 会 TypeError），一律用 as_db 取集合。"""
+    from src.mongo_store import as_db
+
+    return as_db(db)[name]
+
+
 import os
 
 NL = chr(10)   # 与其它 evidence 模块一致：显式换行，避免被编辑工具吃掉
@@ -256,7 +264,7 @@ def remember(db, topic: str, m: dict, day: str = "") -> bool:
         return False
     try:
         import datetime as dt
-        db[MOOD_HIST].update_one(
+        _coll(db, MOOD_HIST).update_one(
             {"topic": topic, "day": day or ""},
             {"$set": {"topic": topic, "day": day or "", "at": dt.datetime.utcnow(),
                       "n": int(m.get("n") or 0), "k": int((m.get("pos") or 0) + (m.get("neg") or 0)),
@@ -282,7 +290,7 @@ def baseline(db, topic: str, days: int = BASE_DAYS, min_n: int = BASE_MIN):
     try:
         import datetime as dt
         cut = dt.datetime.utcnow() - dt.timedelta(days=days)
-        rows = list(db[MOOD_HIST].find({"topic": topic, "at": {"$gte": cut}},
+        rows = list(_coll(db, MOOD_HIST).find({"topic": topic, "at": {"$gte": cut}},
                                        {"neg_share": 1, "n": 1}).limit(120))
     except Exception:  # noqa: BLE001
         return None

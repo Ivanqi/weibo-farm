@@ -414,6 +414,8 @@ def ensure_sections(kind: str, body: str, data: dict) -> tuple[str, list[str]]:
                      (_nz.get("service_ads") or 0) + (_nz.get("platform_share") or 0)))
         _nl = chr(10)
         body = body.replace(_nl + "## 1.", _nl + _line + _nl + _nl + "## 1.", 1)
+    if data.get("_snap"):
+        body = body.rstrip() + chr(10) + chr(10) + str(data["_snap"]) + chr(10)
     return body, miss
 
 

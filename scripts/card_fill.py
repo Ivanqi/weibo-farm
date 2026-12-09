@@ -166,14 +166,8 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     CID.save(uid, rec)
     print("  已写回缓存；补完后仍缺 %d 个" % len(rec["missing_after"]))
 
-    if rebuild:
-        cmd = rec.get("rebuild") or _default_rebuild(rec)
-        if not cmd:
-            print("  （这张卡没有记录重建命令，也没法从文件名推断，跳过重建）")
-        else:
-            print("  重建：%s" % cmd)
-            rc = subprocess.call(cmd, shell=True)
-            print("  重建完成 rc=%d" % rc)
+    if rebuild and todo:
+        _run_rebuild(rec)
     return {"uid": uid, "missing": len(todo), "filled": dom.get("n") or 0}
 
 
@@ -194,6 +188,66 @@ def _default_rebuild(rec: dict) -> str:
     return ""
 
 
+
+def _run_rebuild(rec: dict) -> int:
+    """按记录/文件名推断的命令重建这张卡（卡是快照，不重建就看不到新画像）。"""
+    cmd = rec.get("rebuild") or _default_rebuild(rec)
+    if not cmd:
+        print("  （这张卡没有记录重建命令，也没法从文件名推断，跳过重建）")
+        return 2
+    print("  重建：%s" % cmd)
+    rc = subprocess.call(cmd, shell=True)
+    print("  重建完成 rc=%d" % rc)
+    return rc
+
+
+
+_IMPACT_TITLES = ("曝光强度", "受众构成", "谁的内容被转得最多", "一个人名")
+
+
+def _impact_region(md: str):
+    """定位 §曝光强度 … §一个人 这一段（返回 (start, end) 字符下标）。"""
+    import re as _re
+    heads = [(m.start(), m.group(0)) for m in _re.finditer(r"^## .+$", md, _re.M)]
+    starts = [i for i, h in heads if any(t in h for t in _IMPACT_TITLES)]
+    if not starts:
+        return None
+    start = min(starts)
+    end = len(md)
+    for i, h in heads:
+        if i > start and not any(t in h for t in _IMPACT_TITLES):
+            end = i
+            break
+    return start, end
+
+
+def render_only(path: Path) -> int:
+    """从卡尾快照重算影响段（不重抓），并写回同一个文件。"""
+    from src.evidence import snapshot as SN
+    from src.evidence import impact as IM
+    md = path.read_text(encoding="utf-8")
+    snap = SN.load(md)
+    if not snap:
+        print("  ✗ 这张卡没有样本快照（2026-12-10 之前出的卡），只能重建；不猜数据。")
+        return 2
+    rows = snap.get("rows") or []
+    word = snap.get("word") or path.stem.replace("buzz-", "")
+    reg = _impact_region(md)
+    if not reg:
+        print("  ✗ 卡里没有影响段可替换。")
+        return 2
+    new = IM.render(rows, word, db=_db(), demog=None)
+    if not new:
+        print("  ✗ 重算结果为空（照理不会），保持原样。")
+        return 2
+    start, end = reg
+    out = md[:start] + new.rstrip() + chr(10) + chr(10) + md[end:]
+    path.write_text(out, encoding="utf-8")
+    print("  已用快照重算影响段：%d 行 → %s" % (len(new.splitlines()), path.name))
+    print("  样本 %d 条（来自快照，未重抓）" % len(rows))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="给卡片补画像（领域/属性），补完可重建")
     g = ap.add_mutually_exclusive_group(required=True)
@@ -203,7 +257,12 @@ def main(argv=None) -> int:
     ap.add_argument("--cap", type=int, default=0,
                     help="最多核几个号；0=全补（默认）。后台轮转另有上限")
     ap.add_argument("--dry", action="store_true", help="只报缺谁，不发请求")
-    ap.add_argument("--rebuild", action="store_true", help="补完重建这张卡")
+    ap.add_argument("--rebuild", action="store_true", default=True,
+                    help="补完重建这张卡（默认开：卡是快照，不重建看不到新画像）")
+    ap.add_argument("--render-only", action="store_true",
+                    help="只从卡尾快照重算（不重抓、不补料）：补完画像后用它")
+    ap.add_argument("--no-rebuild", dest="rebuild", action="store_false",
+                    help="只写缓存，不动卡")
     ap.add_argument("--force", action="store_true",
                     help="不管缓存有没有，全部重问（补判据新增的字段，如性别/粉丝）")
     a = ap.parse_args(argv)
@@ -244,11 +303,16 @@ def main(argv=None) -> int:
         rec = CID.load(uid)
         if not rec:
             rec = {"uid": uid, "kind": kind, "subject": subj}
+        if a.render_only:
+            return render_only(p)
         uids = rec.get("uids") or _uids_from_text(p.read_text(encoding="utf-8"))
         rec["uids"] = uids            # 关键：--dry 也要把名单记账，否则下次还得重解析
         rec.setdefault("path", str(p))
         CID.save(uid, rec)
-        fill(uid, subj, uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry, force=a.force)
+        r = fill(uid, subj, uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry, force=a.force)
+        if a.rebuild and not a.dry and not r.get("filled") and not r.get("error"):
+            print("  缓存已齐，但卡是旧快照 —— 仍然重建：")
+            _run_rebuild(rec)
         print("  卡片 uid = %s（下回可以直接 --uid %s）" % (uid, uid))
         return 0
 
@@ -256,6 +320,8 @@ def main(argv=None) -> int:
     if not rec:
         print("这个 uid 没有记录（先 --path 指一次卡文件，脚本会把账记上）")
         return 2
+    if a.render_only:
+        return render_only(Path(rec.get("path"))) if rec.get("path") else 2
     uids = rec.get("uids") or []
     fill(a.uid, rec.get("subject") or "", uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry,
          force=a.force)

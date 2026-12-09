@@ -85,8 +85,9 @@ def _known() -> set[str]:
     try:
         from src.words import CATEGORY_WORDS       # type: ignore
         known |= set(CATEGORY_WORDS)
-    except Exception:
-        pass
+    except Exception as e:                                  # noqa: BLE001
+        from src import safe as _sf
+        _sf.skip(__file__, e)      # R21：模块缺失要计数，否则「没有词表」看起来像「没有新词」
     for mod, attr in (("src.monitor", "DEFAULT_TOPICS") if False else ("scripts.monitor", "DEFAULT_TOPICS"),
                       ("scripts.monitor", "TOPIC_KEYWORDS"),
                       ("scripts.evidence_words", "CATEGORY_WORDS")):
@@ -99,7 +100,9 @@ def _known() -> set[str]:
                     known |= {str(x) for x in (vs or [])}
             else:
                 known |= {str(x) for x in (v or [])}
-        except Exception:
+        except Exception as e:                              # noqa: BLE001
+            from src import safe as _sf
+            _sf.skip(__file__, e)
             continue
     return known
 

@@ -190,15 +190,27 @@ CATEGORY_WORDS = {
     "官宣", "代言", "联名", "加盟", "文旅", "文物", "非遗", "国潮", "种草", "拔草",
 }
 DD_MIN_POSTS = 8
+# 2026-12-09：门槛 8 → 4。实测近 24h 有帖的词条只有 247 个（榜上却有 879 个），
+# 且 `hot_posts` 按 mid+30 分钟桶去重 —— 一个词被重复抓到时只入库 1~2 条新帖，
+# 于是 ≥8 帖的只剩 10 个词。放宽到 4 帖：24h 候选 10 → 26 个（12h 6 → 16）。
+# 卡上会照印「样本 N 帖 / M 号」，薄样本不藏着。
+DD_MIN_POSTS = 4
 DD_PROBE = 40
 
 
 def _data_driven(db, hours: float = 24.0, top: int = 3) -> list[dict]:
-    """数据驱动的候选（2026-12-03）：直接看 hot_posts 里「够格 + 过闸」的词。
+    """数据驱动的候选（2026-12-03；**2026-12-09 改判定口径**）。
 
-    词表驱动只覆盖 watchwords 52 单元 + 哨点 70 词，近 24 小时 hot_posts 里够格的
-    词条有 **313 个** → 覆盖率 1%，这就是「商业/影视永远没有卡」的真因。
-    过滤三条：意图/品类词（不是一件事）、游戏域不采信「同号复读」、连号段须有佐证。
+    词表驱动只覆盖 watchwords 52 单元 + 哨点 70 词，而 `hot_posts` 里有量的词条
+    上百个 —— 不靠词表才能看见「没人给它建过词」的议题（商业/影视/游戏）。
+
+    **2026-12-09**：原来要求「六信号过闸」才进候选。那是水军判据的标准，buzz 卡要的
+    是「值得看一眼的讨论」，两者不是一回事 —— 实测 41 个有量词条过闸 **0 个**（补抓
+    回来的词都是一人一帖，六信号本来就不该触发）。现在：
+      · 硬门槛 = 有量（n >= DD_MIN_POSTS）且不是品类词/意图词；
+      · 过闸只**加分**（`gated` 字段照旧透出，卡上仍会印特征）；
+      · 排序 = 帖数 + 账号数 + 是否在榜；不再用「帖/号比」当排序键（那只会挑出
+        最不像水军的一组，和「值不值得看」无关）。
     """
     try:
         import collections
@@ -216,25 +228,33 @@ def _data_driven(db, hours: float = 24.0, top: int = 3) -> list[dict]:
             uids[w].add(r.get("uid"))
         cand = [{"word": w, "n": n, "n_uids": len(uids[w])}
                 for w, n in agg.items()
-                if n >= DD_MIN_POSTS and WW.role_of(w) != "filter" and w not in CATEGORY_WORDS]
-        cand.sort(key=lambda x: -(x["n"] / max(1, x["n_uids"])))
+                if n >= DD_MIN_POSTS and WW.role_of(w) != "filter"
+                and w not in CATEGORY_WORDS]
+        cand.sort(key=lambda x: (-x["n"], -x["n_uids"]))
+        on_board: set[str] = set()
+        try:
+            items = db["hot_items"] if hasattr(db, "__getitem__") else db
+            on_board = set(items.distinct("word", {"ts": {"$gte": cut}}))
+        except Exception as e:                   # noqa: BLE001
+            # 拿不到榜单只是少一个排序依据，不该让整条候选路径失败（R2）。
+            import sys
+            print("  在榜标记跳过：%s: %s" % (type(e).__name__, e), file=sys.stderr)
         out = []
         for w in cand[:DD_PROBE]:
             rows = list(hp.find({"word": w["word"], "ts": {"$gte": cut}}).limit(400))
             sig = SG.signals(rows)
             ok, why = SG.gate(sig)
-            ratio = w["n"] / max(1, w["n_uids"])
-            cross = (sig.get("cross") or 0) if isinstance(sig, dict) else 0
-            if ok and "uid_segment" in (why or "") and "dup_text" not in (why or ""):
-                if ratio < 2.0 and (cross or 0) < 3:
-                    ok, why = False, "痕迹很弱（只有连号段；帖/号 %.1f，跨帖号 %s）" % (ratio, cross)
-            w.update(ok=ok, why=why, domain=_domain(w["word"]), ratio=ratio)
+            w.update(gated=bool(ok), gate_why=why, domain=_domain(w["word"]),
+                     on_board=bool(w["word"] in on_board))
             out.append(w)
-        gated = [w for w in out if w["ok"]]
-        gated.sort(key=lambda x: -(2.0 + min(x["n"], 50) / 50.0 + min(x["ratio"], 6) / 3.0))
+        out.sort(key=lambda x: -(2.0 * (1 if x["gated"] else 0)
+                                 + min(x["n"], 50) / 50.0
+                                 + min(x["n_uids"], 30) / 30.0
+                                 + (0.5 if x["on_board"] else 0)))
         return [{"kind": "hot", "word": w["word"], "n_posts": w["n"],
                  "n_uids": w["n_uids"], "domain": w["domain"],
-                 "gate_why": w["why"], "data_driven": True} for w in gated[:top]]
+                 "gate_why": w["gate_why"], "gated": w["gated"],
+                 "on_board": w["on_board"], "data_driven": True} for w in out[:top]]
     except Exception as e:                       # noqa: BLE001
         import sys
         print("  数据驱动候选跳过：%s: %s" % (type(e).__name__, e), file=sys.stderr)
@@ -360,6 +380,19 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
             c["score"] += 3.0                                # 有具体那一簇，排前面
         elif L["ok"]:
             c["score"] += 1.0                                # 只有词条级形态，次之
+    # 2026-12-09：**冷却要发生在「取前 N 个」之前**。
+    # 原来的顺序是先按分数取 limit 个、再剔冷却词 —— 于是冷却期内的词占掉名额，
+    # 一轮直接剩 0 个候选（当天 8 张卡的真相：每轮都只拿到唯品会两个 + 谷爱凌，
+    # 全在冷却期，剔完就空）。先剔除再排队，第 4、5 名才有机会被轮到。
+    _cool_h = float(os.environ.get("BUZZ_COOLDOWN_H", "3"))
+    _cool_cut = time.time() - _cool_h * 3600
+    if _cool_h > 0 and db is not None:
+        _before = len(pool)
+        pool = [c for c in pool
+                if _last_card_mtime(c.get("word") or "") <= _cool_cut]
+        if len(pool) != _before:
+            print("  冷却（%.0fh）剔除 %d 个，池内剩 %d 个"
+                  % (_cool_h, _before - len(pool), len(pool)))
     pool = sorted(pool, key=lambda x: -x["score"])
     # 领域轮转：同一领域内按分数排队，一轮取一个，直到满 limit。
     # 这样「时政/经济」不会因为小号率低而被娱乐词挤掉，也避免一个领域占满全部名额。
@@ -409,13 +442,63 @@ def candidates(db, hours: float = 24.0, limit: int = 3) -> list[dict]:
             _drop.append("%s(品类词)" % _w)
             continue
         _n = _c.get("n_posts")
+        # 2026-12-09：统一按帖数门槛（DD_MIN_POSTS 已从 8 降到 4，见常量注释）。
         if isinstance(_n, int) and _n < DD_MIN_POSTS:
             _drop.append("%s(%d帖)" % (_w, _n))
             continue
         _keep.append(_c)
     if _drop:
         print("  候选统一过滤：剔除 %d 个 —— %s" % (len(_drop), " / ".join(_drop[:6])))
+    # 2026-12-09：**冷却期**。电商券词（唯品会优惠券/超话）天然高频，
+    # 靠「自上一张卡以来 ≥3 条新帖」放行，会让同一批词每轮重出同一批卡
+    # —— 当天 8 张卡其实是 3 个词反复覆盖。冷却期内直接不候选。
+    _cool = float(os.environ.get("BUZZ_COOLDOWN_H", "3"))
+    if _cool > 0 and db is not None:
+        _cut = time.time() - _cool * 3600
+        # 用「卡文件 mtime」而不是游标：游标键可能是事件键（e:<hash>），
+        # 同一个词的两次出卡并不落在同一个键上（2026-12-09 因此漏掉冷却）。
+        _cooled = [c for c in _keep if _last_card_mtime(c.get("word") or "") > _cut]
+        if _cooled:
+            print("  冷却期内跳过 %d 个：%s" % (len(_cooled), " / ".join(c["word"] for c in _cooled[:5])))
+            _cooled_set = {c["word"] for c in _cooled}
+            _keep = [c for c in _keep if c["word"] not in _cooled_set]
+        # 池子见底就自动放宽（2026-12-09：一轮只剩 2 个候选时，卡数会掉到个位）
+        if len(_keep) < 5 and os.environ.get("BUZZ_DATA_DRIVEN", "1") == "1":
+            _has = {c["word"] for c in _keep}
+            _widen = _data_driven(db, hours * 2.0, top=max(8, _top * 2))
+            _add = []
+            for _e in _widen:
+                _w = _e["word"]
+                if _w in _has or _WW.role_of(_w) == "filter" or _w in CATEGORY_WORDS:
+                    continue
+                if int(_e.get("n_posts") or 0) < DD_MIN_POSTS:
+                    continue
+                if _last_card_mtime(_w) > _cut:
+                    continue
+                _add.append(_e)
+                _has.add(_w)
+            if _add:
+                print("  池子见底（%d 个）→ 放宽窗口到 %g 小时，又补 %d 个：%s"
+                      % (len(_keep), hours * 2, len(_add), " / ".join(x["word"] for x in _add[:5])))
+                _keep = _keep + _add
     return _keep
+
+
+def _last_card_mtime(word: str) -> float:
+    """这个词最近一次出 buzz 卡的时间（卡文件 mtime；没有则 0）。"""
+    if not word:
+        return 0.0
+    import glob
+    pat = str(ROOT / "article" / "evidence" / "*" / "buzz" / ("buzz-%s.md" % word))
+    ts = []
+    for f in glob.glob(pat):
+        try:
+            ts.append(os.path.getmtime(f))
+        except OSError as e:                      # noqa: BLE001
+            from src import safe as _sf
+            _sf.skip(__file__, e)                 # R21：文件被删/占用要计数
+            continue
+    return max(ts) if ts else 0.0
 
 
 def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
@@ -430,6 +513,33 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
     # 出卡口径改由游标决定（2026-12-01）：墙钟阈值分不清「采样稀疏」与「事件已结束」，
     # 而游标问的是「自上一张卡以来有没有新东西」。见 src/cardcursors.py。
     _all = d.get("posts") or []
+    # 2026-12-09：直搜不限时间 —— 搜「唯品会优惠券」会把 12-04 的老帖当热门捞回来，
+    # 于是卡上出现四天前的锚点，读者第一句就是「怎么 12-04 的数据也出来了」。
+    # 卡只对「近窗口」负责：窗口外的帖留在 d["posts_all"] 里备查，不进判定与时间线。
+    _win_h = float(os.environ.get("BUZZ_WINDOW_H", "72"))
+    if _win_h > 0 and _all:
+        _cut_ts = time.time() - _win_h * 3600
+        _fresh = [x for x in _all if float(x.get("when_ts") or 0) >= _cut_ts]
+        if _fresh and len(_fresh) < len(_all):
+            print("  %s：窗口 %gh 内 %d 条，另有 %d 条更早（只备查，不进卡）"
+                  % (word, _win_h, len(_fresh), len(_all) - len(_fresh)))
+        d["posts_all"] = _all
+        d["n_old"] = len(_all) - len(_fresh)
+        _all = _fresh if _fresh else _all
+        d["posts"] = _all
+    # 落库：直搜拿到的帖进 monitor.posts（topic=「搜·<词>」），可复核/可复用。
+    # 原来 probe 完全不写库，一张卡写完就没了证据链。
+    if db is not None and _all:
+        try:
+            _rows = [{"mid": x.get("mid"), "uid": x.get("uid"), "name": x.get("name"),
+                      "text": x.get("text"), "when": x.get("when"),
+                      "when_ts": x.get("when_ts"), "likes": x.get("likes"),
+                      "reposts": x.get("reposts"), "comments": x.get("comments"),
+                      "followers": x.get("followers"), "src": "probe"} for x in _all]
+            db.add_posts(_rows, topic="搜·" + word, keywords=[word])
+        except Exception as e:                  # noqa: BLE001
+            from src import safe as _sf
+            _sf.skip(__file__, e)
 
     # 事件，不是词条（TDT 的做法，2026-12-01）：一个词条是一段时间里的一堆事
     # （「泥面人今日上映」= 11-27 上映 + 11-30 抽奖长尾）。水位线按**主导事件**记，

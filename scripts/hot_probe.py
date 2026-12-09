@@ -49,7 +49,7 @@ OUT = ROOT / "data" / "probe"
 TAG_RE = re.compile(r"#([^#\s]{2,30})#")
 
 # 样本只看最近 N 天：搜索会混进几年前的老爆款，跨年比较「谁先发」没有意义
-MAX_AGE_DAYS = float(__import__("os").environ.get("PROBE_MAX_AGE_DAYS", "7"))
+MAX_AGE_DAYS = float(__import__("os").environ.get("PROBE_MAX_AGE_DAYS", "3"))
 
 
 def _cfg():

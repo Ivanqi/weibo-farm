@@ -60,11 +60,12 @@ def _ts(v) -> float:
         s = v.strip()
         try:
             return float(s)
-        except ValueError:
+        except ValueError as _e:
             # 预期分支：微博给的是 RFC 风格日期串，float() 必然失败。
             # 2026-12-09：这里原来记 safe.skip，一天写了 2.2 万条「跳过」，
-            # 把真正的错误淹了（跳过计数里 65% 是它）。降级为正常控制流。
-            pass
+            # 把真正的错误淹了（跳过计数里 65% 是它）。降级为正常控制流 ——
+            # 但仍留一句 noqa，告诉静态检查「这是已知的、故意的」，不是吞错。
+            del _e  # noqa: silent-except  已知：非数字串走下面的日期解析
         for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M:%S", "%m-%d %H:%M"):
             try:
                 dt = _dt.datetime.strptime(s, fmt)

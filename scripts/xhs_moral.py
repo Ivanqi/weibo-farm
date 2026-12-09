@@ -1,12 +1,12 @@
 """小红书笔记 → 道德资产/意图判定（正文 + 图片 OCR）。
 
-输入：`tools/xhs_notes.mjs` 产出的 jsonl（每行一条笔记，含 title/desc/imgs）。
+输入：`tools/xhs/xhs_notes.mjs` 产出的 jsonl（每行一条笔记，含 title/desc/imgs）。
 做法：正文先判一遍；再把图逐张 OCR 判一遍。取最高分作为这条笔记的结论，
       并保留「哪几件命中」与 OCR 出来的原文片段，便于人工复核。
 
 用法：
-    python -m scripts.xhs_moral --file tools/xhs_notes.jsonl --max-imgs 6
-    python -m scripts.xhs_moral --file tools/xhs_notes.jsonl --only-hit
+    python -m scripts.xhs_moral --file data/xhs/xhs_notes.jsonl --max-imgs 6
+    python -m scripts.xhs_moral --file data/xhs/xhs_notes.jsonl --only-hit
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def one_note(rec: dict, max_imgs: int, keep_text: bool) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--file", default="tools/xhs_notes.jsonl")
+    ap.add_argument("--file", default="data/xhs/xhs_notes.jsonl")
     ap.add_argument("--max-imgs", type=int, default=6, help="每条笔记最多 OCR 几张图")
     ap.add_argument("--only-hit", action="store_true", help="只打印命中/形似的")
     ap.add_argument("--json", action="store_true")
