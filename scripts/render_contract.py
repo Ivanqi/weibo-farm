@@ -293,6 +293,8 @@ EXTRA.setdefault("buzz", {}).update({
     "reach": "触达三层（§2.8）", "span_min": "样本时间跨度（分钟）",
     "spread": "扩散分层与转发者画像（锚点链优先）", "word": "词条名（与 kw 同值，旧代码兼容）",
     "cluster": "簇级定位：过闸且最大的那一簇（scripts/evidence_words.py::_locate），可缺",
+    "impact": "影响段（曝光强度/受众构成/受益代理/一个人/不能说的；src/evidence/impact.py），可缺",
+    "split": "这件事被切成了几条热搜（src/evidence/split_family.py::split_count），可缺",
 })
 EXTRA.setdefault("subject", {})["sample_src"] = (
     "样本来源：judged=卡面用的就是判定那批 mid（同一份快照）；"

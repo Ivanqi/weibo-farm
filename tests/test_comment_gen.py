@@ -133,7 +133,11 @@ def test_compose_accepts_grounded_comment():
 
 
 def test_length_guard():
-    """过长（像营销长文）要被拒绝，最终返回 None 而不是硬发。
+    """过长要**被截断到上限以内**（2026-12-09 改了契约：不再整条丢弃重写）。
+
+    旧契约是「太长 → 拒绝 → 重新调模型」，实测模型稳定写 41~47 字，
+    一次任务 5 稿全废、耗掉几分钟。长度是机械约束，现在由 `_fit()` 在标点处截断。
+    新契约：发出去的评论长度必须 ≤ MAX_LEN；截断不得短于 MIN_LEN。
 
     阈值 28 字：真人评论中位 15 字（100 条实测），但「有观点 + 一条理由」会到 20 字上下，
     28 字留余量。四十字以上一定是写作文了，这里用 45 字触发。
@@ -148,7 +152,8 @@ def test_length_guard():
                                 "作者", retries=1)
     finally:
         restore()
-    assert c is None and "太长" in why, (c, why)
+    assert c is not None, why
+    assert CG.MIN_LEN <= len(c) <= CG.MAX_LEN, (len(c), c)
 
 
 def test_prompt_carries_post_body():

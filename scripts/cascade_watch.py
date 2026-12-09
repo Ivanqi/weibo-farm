@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+from datetime import timezone as _tz
 import os
 import sys
 import time
@@ -160,7 +161,7 @@ def _dwell(db, mids: list[str], hours: float = 2.0, need_points: int = 12) -> di
         if not mid or n >= need_points:
             continue
         try:
-            f_ts = (f.replace(tzinfo=datetime.timezone.utc) if getattr(f, "tzinfo", None) is None
+            f_ts = (f.replace(tzinfo=_tz.utc) if getattr(f, "tzinfo", None) is None
                     else f).timestamp() if hasattr(f, "timestamp") else float(f)
         except Exception as e:                               # noqa: BLE001
             safe.skip(__file__, e)

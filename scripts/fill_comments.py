@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,6 +45,9 @@ from src.antiban import AccountStore                 # noqa: E402
 from src import safe
 
 LOCK = ROOT / "data" / ".fill_comments.lock"
+
+# 开跑前的抖动区间（秒）。整点冷会话直接发，403 概率最高。
+WARMUP_JITTER = (20.0, 60.0)
 
 
 def _locked() -> bool:
@@ -79,6 +84,8 @@ def main(argv=None) -> int:
     ap.add_argument("--target", type=int, default=0, help="今日目标条数（默认取 config）")
     ap.add_argument("--dry", action="store_true", help="只打印还差几条，不真的执行")
     ap.add_argument("--force-hours", action="store_true", help="无视活跃时段")
+    ap.add_argument("--no-warmup", action="store_true",
+                    help="不做开跑前抖动（调试用；正式补额别关）")
     args = ap.parse_args(argv)
 
     cfg = load()
@@ -108,6 +115,16 @@ def main(argv=None) -> int:
            "--live", "--yes", "--limit", str(left)]
     if args.force_hours:
         cmd.append("--force-hours")
+
+    # 开跑前抖一下再动手（2026-12-09）。
+    # 根因：补额窗口是「到点就跑」，第一条评论在进程启动 30 秒内就发出去，
+    # 此时会话是冷的、且同一个 Cookie 正被 monitor/cascade 共用 —— 403 概率最高。
+    # 真人也不会一到 18:00 整点就发，会先刷一会儿再留言。
+    if not args.no_warmup:
+        jitter = random.uniform(*WARMUP_JITTER)
+        print(f"预热：先等 {jitter:.0f} 秒（避免整点冷会话直接发）")
+        time.sleep(jitter)
+
     print("→", " ".join(cmd[2:]))
     LOCK.write_text(str(os.getpid()), encoding="utf-8")
     try:

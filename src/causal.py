@@ -379,7 +379,14 @@ def mined(rows, limit: int = 400, top: int = 5) -> list[dict]:
 
 
 def _render_fams_guard(fams):
-    """把解释族列表里的脏值（None / 字符串数字 / 非 dict）清洗掉，保证渲染不炸。"""
+    """把解释族列表里的脏值（None / 字符串数字 / 非 dict / 碎片）清洗掉，保证渲染不炸。
+
+    2026-12-09：用户看卡时指出「解释族」整列是 `三名年龄分别全文` 这种碎片 ——
+    它们不是「原因」，是分句切坏后的残渣。原表还带「累计/其中评论」两列，
+    读者反馈「不知道这些数字在说什么」。现在两件事一起改：
+    ① 碎片在这里统一丢弃（`_fam_ok`）；
+    ② 表格改成「谁 | 说了什么原因」两列，计数只留「出现」。
+    """
     out = []
     for b in fams or []:
         if not isinstance(b, dict):
@@ -391,8 +398,39 @@ def _render_fams_guard(fams):
                 b[k] = int(b.get(k) or 0)
             except Exception:
                 b[k] = 0
+        if not _fam_ok(b["key"]):
+            continue
         out.append(b)
     return out
+
+
+# 明显的分词残渣（不是一句话）：出现任何一个就说明这句被切坏了
+_FAM_JUNK = ("全文", "…", "...", "分别", "如图", "如下", "详情", "阅读", "点击",
+             "网页链接", "展开", "收起")
+# 解释语里常见的关系词 —— 一个都没有的「原因」，多半只是名词堆
+_FAM_REL = ("因为", "由于", "系", "是", "为", "导致", "造成", "引发", "源于",
+            "出于", "怕", "想", "要", "怕被", "所以", "才", "让")
+
+
+def _fam_ok(s: str) -> bool:
+    """这条「解释」够不够格当一句话。
+
+    判据（都是被真实碎片逼出来的）：
+      - 6~40 字（短于 6 字是词不是句；长于 40 字是整段，读不了）；
+      - 有中文、不含「全文/分别/如图」这类模板残渣；
+      - 不能是纯数字/日期；
+      - 至少有一个关系词（否则是名词堆，读者看不出因果方向）。
+    """
+    s = (s or "").strip()
+    if len(s) < 6 or len(s) > 40:
+        return False
+    if not re.search(r"[\u4e00-\u9fa5]", s):
+        return False
+    if any(j in s for j in _FAM_JUNK):
+        return False
+    if re.fullmatch(r"[\d\s\.\-年月日%]+", s):
+        return False
+    return any(r in s for r in _FAM_REL)
 
 
 def _fmt_t(v) -> str:
@@ -453,23 +491,27 @@ def lines(led: dict, cap: int = 3) -> list[str]:
     # `data/causal_priors.json` 时才印（2026-12-06 从硬编码降级为先验）。
     _fams = led.get("families") or []
     if _fams:
+        _raw_n = len(_fams)
         try:
             _fams = _render_fams_guard(_fams)
         except Exception:
             _fams = []
-        from src.times import fmt as _f2
-        _HEAD += ["**解释族**（正文 + 评论里的说法，出现 ≥2 次的才列）：", "",
-                  "| 解释 | 出现 | 累计 | 其中评论 | 最早 | 谁先说 |",
-                  "|---|---|---|---|---|---|"]
+        _HEAD += ["**解释族**（正文 + 评论里说「因为/由于…」的句子，≥2 次才列）：", "",
+                  "| 谁 | 说了什么原因 | 出现 | 最早 |",
+                  "|---|---|---|---|"]
         for b in _fams[:6]:
-            _HEAD.append("| %s | %s | %s | %d | %s | %s |" % (
-                b["key"][:24],
-                ("%d" % b["n"]) if b.get("n") else ("0（历史）" if b.get("from_pool") else "0"),
-                ("%d" % b["n_pool"]) if b.get("n_pool") else "-",
-                int(b.get("n_comment") or 0) + int(b.get("n_comment_pool") or 0),
-                (("≈" if b.get("first_approx") else "") + _fmt_t(b.get("first") or b.get("first_pool"))),
-                "%s（%s）" % (b.get("first_name") or "-", b.get("first_kind") or "-")))
-        _st = _fams[0]
+            _who = "%s（%s）" % (b.get("first_name") or "未署名",
+                                b.get("first_kind") or "未知")
+            _n = ("%d" % b["n"]) if b.get("n") else ("0（历史）" if b.get("from_pool") else "0")
+            _HEAD.append("| %s | %s | %s | %s |" % (
+                _who, b["key"][:40], _n,
+                ("≈" if b.get("first_approx") else "") + _fmt_t(b.get("first") or b.get("first_pool"))))
+        if not _fams:
+            # 全被判成碎片时要说出来：空表会让读者以为「没人给原因」（R2）
+            _HEAD += ["", "> 解释族：抽到 %d 条说法，但没有一条是完整句子"
+                          "（`三名年龄分别全文` 这类碎片直接丢弃），所以这张表为空 —— "
+                          "**不是「没有人解释」**。" % _raw_n]
+        _st = _fams[0] if _fams else {}
         if (_st.get("n_comments") or 0) == 0:
             _HEAD += ["", "> 评论通道：这批帖的评论没采到（0 条）——"
                           "「评论区在支持还是反驳」这一列暂时是空的，不是「没人表态」。"]

@@ -231,7 +231,11 @@ class Card:
             "",
             f"对象 **{self.subject}** · 抓取时刻 **{self.at.strftime('%m-%d %H:%M:%S')}**",
             "",
-            f"> 结论（词表口径）：**{self.verdict}**" + (f" · 规模 {self.scale}" if self.scale else ""),
+            # 结论行只在议题/说法卡保留（2026-12-09 用户：buzz 卡里的「词表口径」要去掉；
+            # 但 spam 卡靠它一眼看到判据结论，删了反而少信息）。
+            ("" if self.kind == "buzz" else
+             f"> 结论（词表口径）：**{self.verdict}**" + (f" · 规模 {self.scale}" if self.scale else "")
+             + "\n"),
             f"> 这个词最容易被反驳的地方：{self.caveat}",
             "",
         ]

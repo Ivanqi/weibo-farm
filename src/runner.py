@@ -18,6 +18,14 @@ from src import safe
 
 log = logging.getLogger("wf.runner")
 
+# 连续几次「软失败」（限流/风控/未知）就换下一个目标。
+# 2026-12-09：403 连吃三次耗掉整个会话窗口，而真人遇到发不出去会换一条试。
+SOFT_FAIL_SWITCH = 2
+
+# 换目标时的间隔（秒）。不能沿用常态 180~900 秒（那等于把窗口让给死目标），
+# 也不能压到 2 秒（5 个目标 15 秒内连发，就是机器节奏）。15~35 秒是折中。
+SWITCH_GAP = (15.0, 35.0)
+
 
 @dataclass
 class Target:
@@ -320,6 +328,11 @@ class Runner:
             log.info("没有可处理的目标")
             return stats
 
+        # 连续「软失败」（限流/风控/未知）计数。
+        # 2026-12-09：403 连吃三次会把整个会话窗口耗在同一个目标上。
+        # 真人遇到「发不出去」会换一条试试，不会对着同一条微博重试六分钟。
+        consec_soft = 0
+
         for i, t in enumerate(targets, 1):
             if time.time() > self.deadline:
                 log.info("达到会话时长上限，收工")
@@ -375,6 +388,7 @@ class Runner:
 
                 cli.create_comment(t.mid, text)
                 stats["commented"] += 1
+                consec_soft = 0
                 self.antiban.record_success(st, t.blogger_id, text)
                 self.done_mids.add(t.mid)
                 self._record(uid=st.uid, mid=t.mid, content=text,
@@ -386,6 +400,10 @@ class Runner:
 
             except WeiboError as e:
                 kind, reason = classify_error(e.payload, None)
+                # 软失败 = 不是内容问题、也不是对方设限，而是我们这一侧被挡
+                # （限流 / 风控 / 未知）。这类失败重试同一目标收益极低。
+                _soft = kind in ("rate_limit", "account_risk", "unknown")
+                consec_soft = consec_soft + 1 if _soft else 0
                 if kind == "blocked":
                     # 博主限制评论（code=20210）—— 抄到别人头上不是我们的错，
                     # 计 skip 不计 failed，也不扣健康分/进冷却。
@@ -393,6 +411,7 @@ class Runner:
                     self.audit.write(kind="comment_blocked", uid=st.uid, mid=t.mid,
                                      err=str(e)[:200], risk=kind)
                     log.info("  跳过（%s）: %s", reason, t.blogger_name or t.mid)
+                    consec_soft = 0          # 对方设限不是我们被挡，计数器不参与判断
                     continue
                 stats["failed"] += 1
                 self.antiban.record_failure(st, kind if kind != "unknown" else "unknown", reason)
@@ -405,6 +424,18 @@ class Runner:
                 log.exception("  未预期错误")
             finally:
                 self.store.save()
+
+            # ---- 连续被挡：换下一个目标，不在这里等 ----
+            # 每个目标后面本来要 sleep 180~900 秒；被挡两次还硬等，等于
+            # 把「今天还剩 3 条」的机会让给一个发不出去的目标。
+            # 但不能把 180 秒压成 2 秒：连着换 5 个目标 = 5 次请求挤在十几秒里，
+            # 那是机器的节奏，正好是我们想避开的形态。折中 15~35 秒。
+            if consec_soft >= SOFT_FAIL_SWITCH:
+                log.warning("连续 %d 次被挡，换下一个目标（不在同一个目标上重试）",
+                            consec_soft)
+                self.store.save()
+                time.sleep(random.uniform(*SWITCH_GAP))
+                continue
 
             # ---- 节奏：常态间隔 / 连发后长休息 ----
             if self.antiban.needs_long_rest(st):

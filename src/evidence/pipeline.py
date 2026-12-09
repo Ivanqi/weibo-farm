@@ -46,6 +46,7 @@ body = PL.render("buzz", data)                                      # 只要正�
 """
 from __future__ import annotations
 from src import safe as _safe
+import re
 import os
 import sys
 
@@ -234,6 +235,20 @@ def warn_block(data: dict) -> str:
             % "、".join(dict.fromkeys(ws)))
 
 
+_SEC = re.compile(r"^## (\d+(?:\.\d+)?)[.、]?\s+", re.M)
+
+
+def renumber(md: str) -> str:
+    """按出现顺序把 `## N.` 重排成 1,2,3…（各段来自不同渲染器，编号必乱）。"""
+    n = [0]
+
+    def _f(m):
+        n[0] += 1
+        return "## %d. " % n[0]
+
+    return _SEC.sub(_f, md)
+
+
 def render(kind: str, data: dict, **over) -> str:
     """从 data 到正文的唯一出口。默认值来自 DEFAULTS，入口只做显式覆盖。"""
     o = options(kind, **over)
@@ -333,7 +348,7 @@ def render(kind: str, data: dict, **over) -> str:
     # 在这条唯一出口上把「被劈开的续行」接回去，一次性覆盖三张卡与未来的新表。
     from src.evidence import md as _MDT
     body = _MDT.fix_tables(body)
-    return body
+    return renumber(body)
 
 
 def _stamp_uid(kind: str, subject: str, body: str) -> tuple[str, str]:

@@ -24,6 +24,7 @@
     print(E.render(card))
 """
 from __future__ import annotations
+import os
 from src import safe as _safe
 
 from src import nums as NU
@@ -1508,9 +1509,15 @@ def render_case(c: dict) -> str:
     w("")
 
     _cm = c.get("comments") or {}
-    w("## 3.5 评论区（这批号发出去之后，谁在看）")
-    w("")
-    if not _cm or not _cm.get("n"):
+    _show_comments = os.environ.get("SPAM_SHOW_COMMENTS") == "1"
+    # 2026-12-09 用户：spam 卡不要评论区那段（评论抓得稀，读了也判断不了什么）。
+    # 保留原实现，改成开关；要恢复设 SPAM_SHOW_COMMENTS=1。
+    if _show_comments:
+        w("## 3.5 评论区（这批号发出去之后，谁在看）")
+        w("")
+    if not _show_comments:
+        pass
+    elif not _cm or not _cm.get("n"):
         w("**没采到**。评论区要靠 `scripts/comment_probe.py`（常驻 `cprobe`）按帖抓，"
           "它目前只采热搜帖；这个议题的帖不在它的候选里。")
         w("")

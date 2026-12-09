@@ -60,7 +60,7 @@ SYSTEM = """你在模仿一个普通微博用户留评论。他的特点：话�
 %s
 
 硬要求：
-1. **8~40 个字**。太短没人点赞，太长没人看。
+1. **8~32 个字**（硬限制，超过 32 字整条作废）。太短没人点赞，太长没人看。
 2. **必须有一个明确判断**（不是中立复述、不是「值得思考」这种废话），而且**要有点争议**——就是把大多数人不敢说的那句说出来，或者温和地反驳主流说法。目标是让人想点赞或想回一句。
 3. **有条理**：判断 + 一条理由（或一个反问），理由要具体到正文里的事，不要讲大道理。
 4. 不许复述正文，不许把正文换个说法再说一遍。
@@ -162,6 +162,24 @@ def _is_repeat(comment: str, post: str) -> bool:
         if c[i:i + REPEAT_N] in body:
             return True
     return False
+
+
+def _fit(s: str, limit: int = None) -> str:
+    """超长就按标点截断，而不是整条丢掉重写。
+
+    2026-12-09：模型稳定写 41~47 字，而 MAX_LEN=40 —— 每次打回都要再调一次模型，
+    一次任务里 5 稿全废、白白耗掉几分钟。长度是**机械约束**，用机械手段解决：
+    在 limit 内找最后一个标点（，。？！…、）截断；找不到就硬截。
+    """
+    lim = MAX_LEN if limit is None else limit
+    s = (s or "").strip()
+    if len(s) <= lim:
+        return s
+    head = s[:lim]
+    cut = max(head.rfind(ch) for ch in "，。？！…、；")
+    if cut >= MIN_LEN:
+        return head[:cut]
+    return head
 
 
 def _reject(comment: str, post: str) -> str | None:
@@ -269,6 +287,7 @@ def compose(post_text: str, author: str = "", retries: int = 3,
             last = f"没读懂正文（无 gist）: {c}"
             log.info("  %s", last[:60])
             continue
+        c = _fit(c)
         why = _reject(c, text)
         if not why and _persona == "chuanzi" and _TROLL_BAD.search(c):
             why = "串子不许编来历/数字（会变成造谣）"

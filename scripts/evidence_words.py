@@ -532,6 +532,16 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
             print("  评论种子：%d 帖 → %d 条评论入库" % (min(len(_cand), seed_comments), _got))
         except Exception as e:                      # noqa: BLE001
             print("  评论种子失败：%s: %s" % (type(e).__name__, e))
+    # 影响段要词条名（2026-12-09）：probe 的 d 里没有 word，显式补上，
+    # 否则 build 里的影响段会静默跳过（首张卡就是这么没出现的）。
+    if isinstance(d, dict):
+        d.setdefault("word", word)
+        # 「这件事被切成了几条热搜」：必须在这里算，因为只有这一层知道词条名与 db。
+        try:
+            from src.evidence import split_family as _SF
+            d["split"] = _SF.split_count(db, word)
+        except Exception as e:                      # noqa: BLE001
+            print("  切分统计失败：%s: %s" % (type(e).__name__, e))
     c = BZ.build(d, db=db, dem=dem, reg=rg, spread=spread, demog=dg)
     gram = c.get("name_gram") or ""
     if c["shill"].get("hit") and gram:

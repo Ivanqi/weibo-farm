@@ -400,6 +400,22 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     """
     posts = d["posts"]
     n = max(1, len(posts))
+    # 影响段（2026-12-09）：曝光强度 / 受众构成 / 谁的内容被转最多 / 一个人。
+    # 必须挂在 buzz 卡里而不是另开一种卡 —— 用户 2026-12-09 明确「不要新卡，改造 buzz」。
+    _impact = ""
+    try:
+        from src.evidence import impact as IM
+        _w = str(d.get("word") or d.get("subject") or "")
+        if not _w and isinstance(d.get("probe"), dict):
+            _w = str(d["probe"].get("word") or "")
+        if db is None:
+            _impact = "> ⚠ 影响段：这次没有拿到 db（读不到位次与基线），所以没算。"
+        elif not _w:
+            _impact = "> ⚠ 影响段：这次没拿到词条名（build 的入参里没有 word），所以没算。"
+        else:
+            _impact = IM.render(db, _w, posts, hours=48, demog=demog)
+    except Exception as _e:                                  # noqa: BLE001
+        _impact = "> ⚠ 影响段没算出来：%s: %s" % (type(_e).__name__, _e)
     sh = shill_signal(posts)
     # 打榜组里的号，逐个带上「发布时刻 / 粉丝 / 赞 / 链接」，读者能自己点开
     by_uid = {p["uid"]: p for p in posts if p.get("uid")}
@@ -587,6 +603,11 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "stuffed": stuffed or {},
         "base": BL.read(dbref(db), d["kw"]) if db is not None else {},
         "cross": _cross(db, d["kw"]) if db is not None else {},
+        "impact": _impact,
+        # 「这件事被切成了几条热搜」：由 evidence_words 算好放进来（只有那层知道词条名）。
+        # 必须在 build 的返回里显式转发 —— build 是白名单式组装，没列出的键会被丢掉，
+        # 渲染端于是永远拿到 None 且不报错（2026-12-09 首跑就是这么静默没出现）。
+        "split": d.get("split") or {},
         "shapes": _shapes(db, d.get("sample") or []) if db is not None else [],
         "spread": spread or {},
         # 需求侧（评论区）：谁被推到了「要花钱」那一步。转发链不算受众——
@@ -615,6 +636,55 @@ def _dom_label(c: dict) -> str:
     return {"商业": "商业", "明星": "明星", "社会": "社会", "时政": "时政",
             "经济": "经济", "金融": "金融", "科技": "科技", "文化": "文化",
             "历史": "历史", "娱乐": "娱乐", "民生": "民生"}.get(dom, "")
+
+
+_ORDER = ("附录：特征", "结论", "首发时序", "曝光强度", "受众构成",
+          "谁的内容被转得最多", "一个人名", "一个人（材料里能指认的当事人）", "不能说的", "在推什么",
+          "谁在为它花钱", "触达层画像", "同稿", "这一类热搜先看什么", "怎么自己复核")
+_RENAME = {"一个人（材料里能指认的当事人）": "一个人名，一个数字，一个后果"}
+
+
+def _split_h2(md):
+    head, blocks, cur = [], [], None
+    for ln in md.splitlines():
+        if ln.startswith("## "):
+            if cur is not None:
+                blocks.append(cur)
+            cur = [ln]
+        elif cur is None:
+            head.append(ln)
+        else:
+            cur.append(ln)
+    if cur is not None:
+        blocks.append(cur)
+    return head, blocks
+
+
+def _rank(title):
+    for i, k in enumerate(_ORDER):
+        if k in title:
+            return i
+    return len(_ORDER)
+
+
+def reorder(md):
+    head, blocks = _split_h2(md)
+    if not blocks:
+        return md
+    out, n = [], 0
+    for b in sorted(blocks, key=lambda b: _rank(b[0])):
+        title = b[0][3:].strip()
+        for k, v in _RENAME.items():
+            if k in title:
+                title = v
+        while title[:1].isdigit():
+            title = title.split(" ", 1)[1] if " " in title else title.lstrip("0123456789.")
+        n += 1
+        out.append(["## %d. %s" % (n, title)] + b[1:])
+    lines = list(head)
+    for b in out:
+        lines.extend(b)
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def render(c: dict, contrast: str = "") -> str:
@@ -675,13 +745,39 @@ def render(c: dict, contrast: str = "") -> str:
         for _ln in _bl:
             A(_ln)
     A("")
+    # 影响段（2026-12-09）：先给「影响了谁」，再给「有没有形态」。
+    _imp = c.get("impact") or ""
+    if _imp:
+        A("")
+        for _ln in _imp.splitlines():
+            A(_ln)
+        A("")
+    # 这一条热搜被切成了几条（2026-12-09）：榜单是词条、事件是事情，
+    # 同一件事被切成几十条词条，读者会误以为「榜上很热闹」。卡上自己说清楚。
+    try:
+        _sp = c.get("split")
+        if _sp:
+            from src.evidence import split_family as _SF
+            _secx = _SF.section(_sp)
+            if _secx:
+                A("")
+                A(_secx)
+    except Exception as e:                                   # noqa: BLE001
+        from src import safe as _sf
+        _sf.skip(__file__, e)       # 计数（R21）：段消失要能在日报里看见
+        print("  [buzz] 切分统计渲染失败：%r" % (e,))
     # 水军总闸（六信号 + 一个总闸，与 det_spam 同一套判据）——
     # buzz 自己的判定是「这个词条是不是被组织化推送」，这里补一句「过没过水军闸」，
     # 免得读者要自己去 spam 卡里找（2026-11-30 用户问「buzz 也遵循六信号吗」）。
     try:
         if c.get("sig"):
             A("")
-            A("> %s" % SG.line(c["sig"]))
+            A("## 附录：特征（不是结论）")
+            A("")
+            A("> 六项特征只说明「有没有形态」，**不能证明「有人在操纵」**——"
+              "2026-12-01 事件级验收准确率 22%。这一段已经不再充当结论。")
+            A("")
+            A("> 六信号明细已移出卡面（它们只说明形态）：`bash mongo.sh hits <议题>` 可看全量。")
         # 样本口径（2026-12-01）：这张卡讲的是「什么时候发生的事」，不是「我们什么时候抓到的」。
         for _k in ("event_line", "sample_line", "cursor_line"):
             if c.get(_k):
@@ -1195,4 +1291,4 @@ def render(c: dict, contrast: str = "") -> str:
       "都超出这份数据能支持的范围。")
     A("- 抓取时刻的账号数据是快照，粉丝数会变；跨天复核会出现差异。")
     A("")
-    return "\n".join(w)
+    return reorder("\n".join(w))
