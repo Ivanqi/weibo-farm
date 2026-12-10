@@ -574,11 +574,26 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
                 _cm = list(db["comments"].find({"mid": {"$in": _amids}},
                                                {"text": 1, "mid": 1, "likes": 1})
                            .sort("likes", -1).limit(400))
-        if len(_cm) >= 20:
-            _mb_rows, _mb_src = _RC.own_rows(_cm) or [], "评论/转发文字"
-        if not _mb_rows:
-            _mb_rows = _RC.own_rows(_ap) or _RC.own_rows(posts) or []
-            _mb_src = "评论/转发文字" if _ap else "发帖正文"
+        # 2026-12-11：原来「评论 ≥20 条就无条件用它」，实测会造成「越补越少」——
+        # 梁杰财那张卡 `--slow` 补了评论之后，可判文本从 38 条（转发自带文字）掉到 17 条，
+        # 情绪段依旧判「样本不足」。改成**取最大的那一份**：数据多一份就多一份说服力，
+        # 层次优先只用来打破平手（评论 > 转发自带 > 发帖正文）。
+        _cand: list[tuple[int, int, list, str]] = []
+        _crow = _RC.own_rows(_cm) or []
+        if _crow:
+            _cand.append((len(_crow), 2, _crow, "评论/转发文字"))
+        _arow = _RC.own_rows(_ap) or []
+        if _arow:
+            _cand.append((len(_arow), 1, _arow, "评论/转发文字"))
+        _prow = _RC.own_rows(posts) or []
+        if _prow:
+            _cand.append((len(_prow), 0, _prow, "发帖正文"))
+        if _cand:
+            _cand.sort(key=lambda x: (x[0], x[1]))
+            _n_best, _, _mb_rows, _mb_src = _cand[-1]
+            if len(_cand) > 1:
+                print("  情绪样本：评论 %d / 转发自带 %d / 发帖正文 %d → 取 %s %d 条"
+                      % (len(_crow), len(_arow), len(_prow), _mb_src, _n_best))
     except Exception as e:  # noqa: BLE001
         print("  [buzz] 情绪样本准备失败：%r" % (e,))
         _safe.skip('buzz.py:487', e)
