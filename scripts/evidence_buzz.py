@@ -414,8 +414,10 @@ def main() -> int:
     # 出卡时给卡内帖子定向抓评论（默认 0 = 不抓）。为什么需要：`monitor.comments`
     # 里的评论来自 cprobe 的选帖，与 buzz 卡样本从不重叠 —— 实测四张卡 290 条帖
     # 「有评论的帖 0 条」，因果账本的「评论通道」永远是空的（2026-12-06）。
+    # 2026-12-11：默认 0 → 6。情绪段门槛是 50 条可判文本，实测 0 帖时只有
+    # 发帖正文 17~39 条，永远判「样本不足」；6 帖约 60~90 条才够出比例。
     ap.add_argument("--comment-mids", type=int,
-                    default=int(os.environ.get("BUZZ_COMMENT_MIDS", "0")),
+                    default=int(os.environ.get("BUZZ_COMMENT_MIDS", "6")),
                     help="给卡内前 N 条帖各抓 1 页评论（每帖 ~1 请求）")
     ap.add_argument("--no-comments", dest="no_comments", action="store_true",
                     help="不抓评论区（默认抓首页 1 页 × 2 帖，补 §2.7 的评论层）")
