@@ -68,17 +68,22 @@ LOCK_STALE_S = 5.0
 # 一轮 8 个请求 / 2 分钟，等于 0.067 qps 的需求），monitor / hot / act / other 不动。
 # 采集侧配比 hot 0.26 : monitor 0.17 仍是 60 : 40。
 WEIGHTS = {
-    "monitor": float(os.environ.get("WF_W_MONITOR", "0.23")),
+    "monitor": float(os.environ.get("WF_W_MONITOR", "0.19")),
     # cascade 只做「采样」不做「预测」（Hawkes 三次实证都输给线性外推：
     # MAE 1.542 vs 0.720、Spearman 0.608 vs 0.709、n 在 0.69~1.00 漂），
     # 权重 0.11 → 0.05，省下的 0.06 给 monitor —— 缺的是采集覆盖，不是模型。
     "cascade": float(os.environ.get("WF_W_CASCADE", "0.05")),
-    "hot": float(os.environ.get("WF_W_HOT", "0.26")),
+    "hot": float(os.environ.get("WF_W_HOT", "0.27")),
+    # 2026-12-10：实体层采集（scripts.entity_stream）。它原来继承 hot 车道，
+    # 与抓帖/哨点抢同一个桶 → 一轮 300 秒只有 36 个请求，实体永远排到超时。
+    # 单开一条窄车道（0.05 → 0.02 qps），让它慢慢排，不拖死 hot。
+    # 这 0.05 从 hot 匀出（0.30→0.27），总配额不变。
+    "entity": float(os.environ.get("WF_W_ENTITY", "0.05")),
     # card 是「证据卡补料」专用车道：转发链 + 评论 + 主页属性 + 注册日，
     # 一次出卡 40~80 个请求。放在 other 车道（0.035/s）时每个请求等 28 秒，
     # 一张卡要 30 分钟，命令超时后卡片永远停在「只有发帖层有样本」。
     "card": float(os.environ.get("WF_W_CARD", "0.34")),
-    "act": float(os.environ.get("WF_W_ACT", "0.06")),
+    "act": float(os.environ.get("WF_W_ACT", "0.04")),
     "other": float(os.environ.get("WF_W_OTHER", "0.06")),
 }
 

@@ -60,6 +60,30 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 FRESH_DAYS = 3.0
 
 
+def _maoyan_movies(limit: int = 20) -> list[str]:
+    """影视：猫眼票房榜（`dashboard-ajax/movie`，2026-12-10 接的替代源）。
+
+    豆瓣整域被反爬挡住了（`movie/book/m.douban.com` 全部 302 到
+    `sec.douban.com/b?r=…`，本机 IP 无解，返回 403）—— 原来 `_douban_tv`
+    的 403 让「影视」域天天沿用旧词。猫眼这个接口不校验登录，
+    但 `dashboard-ajax`（不带 /movie）会 403，要用带 /movie 的那条。
+    """
+    import requests
+    r = requests.get("https://piaofang.maoyan.com/dashboard-ajax/movie",
+                     headers={**UA, "Referer": "https://piaofang.maoyan.com/dashboard"},
+                     timeout=12)
+    r.raise_for_status()
+    lst = ((r.json() or {}).get("movieList") or {}).get("list") or []
+    out: list[str] = []
+    for it in lst:
+        t = str((it.get("movieInfo") or {}).get("movieName") or "").strip()
+        if 2 <= len(t) <= 20 and t not in out:
+            out.append(t)
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _douban_tv(limit: int = 20) -> list[str]:
     """豆瓣在播剧集名（不需要登录，type=tv 的 tag 列表）。"""
     import requests
@@ -185,6 +209,11 @@ def _culture_words(limit: int = 10) -> list[str]:
 HISTORY_SEEDS = ["文物", "博物馆", "考古", "非遗", "古城", "遗址", "抗战", "民国",
                  "长征", "故宫", "敦煌", "秦陵"]
 
+# 文化域同理（豆瓣读书 2026-12-10 起 403）：热搜里挑不到词时用手写种子，
+# 每条都是「文化版块常见话题词」，不依赖任何外部源。
+CULTURE_SEEDS = ["非遗", "古籍", "博物馆", "传统节日", "民俗", "书法", "国画",
+                 "戏曲", "民乐", "二十四节气", "文化遗产", "文创"]
+
 
 def _hot_words_of(db, domain: str, hours: float = 48.0, limit: int = 12) -> list[str]:
     """从已采热搜里挑某个域的词条（零请求兜底，语义同商业域）。"""
@@ -217,11 +246,17 @@ def refresh(db=None, dry: bool = False) -> dict:
     src_at = dict((old.get("sources") or {}))
     got: dict[str, tuple[bool, list[str], str]] = {}
 
+    # 影视：猫眼优先（豆瓣已整域 403），豆瓣只作次选。
     try:
-        tv = [w for w in _douban_tv(20) if len(w) >= 2]
-        got["影视"] = (bool(tv), tv, "")
+        tv = [w for w in _maoyan_movies(20) if len(w) >= 2]
+        got["影视"] = (bool(tv), tv, "" if tv else "猫眼没给出片名")
     except Exception as e:                                 # noqa: BLE001
-        got["影视"] = (False, [], "%s: %s" % (type(e).__name__, e))
+        try:
+            tv = [w for w in _douban_tv(20) if len(w) >= 2]
+            got["影视"] = (bool(tv), tv, "" if tv else "豆瓣没给出剧名")
+        except Exception as e2:                            # noqa: BLE001
+            got["影视"] = (False, [], "%s: %s / 豆瓣 %s: %s"
+                           % (type(e).__name__, e, type(e2).__name__, e2))
 
     # 三个「日更」域：科技 / 文化 / 历史。失败沿用旧词并记 err（R21：不许静默变空）。
     for dm, fn in (("科技", _tech_words), ("文化", _culture_words),
@@ -233,6 +268,19 @@ def refresh(db=None, dry: bool = False) -> dict:
             got[dm] = (False, [], "%s: %s" % (type(e).__name__, e))
 
     # 历史域兜底：维基在中国大陆常被重置连接，改从已采热搜里挑历史词（零请求）。
+    # 文化域同理（豆瓣读书 2026-12-10 起也是 403，整域被反爬挡住）。
+    # 「刷到 1 个」也算不够：豆瓣被挡住时常返回半页 HTML，只能刮到一个书名。
+    if len((got.get("文化") or (False, [], ""))[1]) < 3 and db is not None:
+        try:
+            cw = _hot_words_of(db, "文化", hours=48.0, limit=10)
+            # 热搜里挑到的常是跨域串词（`甲亢哥C罗博物馆复刻SIU`），
+            # 不足 3 个就补种子，宁可混着也别让一个词撑起整个域。
+            if len(cw) < 3:
+                cw = cw + [w for w in CULTURE_SEEDS if w not in cw]
+            got["文化"] = (bool(cw), cw,
+                           "" if cw else "豆瓣与近 48 小时热搜都没给文化词")
+        except Exception as e:                             # noqa: BLE001
+            got["文化"] = (False, [], "%s: %s" % (type(e).__name__, e))
     if not got.get("历史", (False,))[0] and db is not None:
         try:
             hw = _hot_words_of(db, "历史", hours=48.0, limit=12)

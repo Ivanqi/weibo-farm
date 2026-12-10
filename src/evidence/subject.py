@@ -88,6 +88,36 @@ def _load_row(db, day: str, topic: str, module: str):
 SAMPLE_LIMIT = 400          # `_sample_posts` 议题分支的取数上限（卡上要标出来）
 
 
+def _row_counts(db, day: str, topic: str, module: str, back: int = 3):
+    """今日判定行数 + 最近一个有该议题的检测日的行数。
+
+    2026-12-10（用户 D 项）：卡上原来只说「今天有判定」，读者分不清
+    「今天只有 5 行判定（帖子少）」和「今天链路断了（0 行）」。
+    两个数并列印出来，「行数变少」本身就是信息。
+    """
+    coll_name = module if module != "abstract" else "whistle"
+    try:
+        today = db.client[coll_name][day].count_documents(
+            {"topic": topic, "module": module})
+    except Exception as e:                              # noqa: BLE001
+        _safe.skip(__file__, e)
+        today = 0
+    prev_day, prev_n = None, None
+    try:
+        d0 = datetime.strptime(day, "%Y%m%d")
+        for i in range(1, back + 1):
+            nd = (d0 - timedelta(days=i)).strftime("%Y%m%d")
+            n = db.client[coll_name][nd].count_documents(
+                {"topic": topic, "module": module})
+            if n:
+                prev_day, prev_n = nd, n
+                break
+    except Exception as e:                              # noqa: BLE001
+        _safe.skip(__file__, e)
+    return today, prev_day, prev_n
+
+
+
 def _cap_note(n: int) -> str:
     """重取样本数是否被上限截断。
 
@@ -438,6 +468,8 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
     # 判定时的样本量（判定行自己记的），与「卡面重取」的样本量并列印在卡上：
     # 两者不一致时读者能看见，而不是读到「结论说 0 帖、下面列 21 条」（2026-12-06）。
     _judged_n = int(((row.get("detail") or {}).get("n_posts") or 0))
+    # 今日/前日判定行数只查一次（build 里两处要用），别每处都 count 一遍。
+    _rc_today, _rc_pday, _rc_pn = _row_counts(db, day, topic, module)
     # 2026-12-07：判定行存了 `sample_mids` 就用它（同一份样本），
     # 老行没有这个键 → 回落到按话题重取，并在卡上注明「本卡样本是重取的」。
     _det0 = (row.get("detail") or {})
@@ -653,6 +685,10 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
         # 判定时的样本量（判定行自己记的）。与卡面 `len(posts)` 不同时，
         # 「样本口径」那一行会把两个数都印出来（2026-12-06）。
         "judged_n": _judged_n,
+        # 今日/前日判定行数（2026-12-10 用户 D 项）：行数变少本身就是信息，
+        # 读者不该把「今天只判了 5 行」误读成「链路断了」。
+        "judged_rows": _rc_today,
+        "judged_prev": {"day": _rc_pday, "n": _rc_pn},
         # 样本来源：judged=用的就是判定那批 mid（同一份快照）；requery=按话题重取的（老行）。
         "sample_src": sample_src,
         "sample_mids_n": len(_jm),
@@ -1333,6 +1369,19 @@ def render_case(c: dict) -> str:
           % (_nz0.get("n_raw") or 0,
              (_nz0.get("service_ads") or 0) + (_nz0.get("platform_share") or 0),
              round(100 * (1 - (_nz0.get("share") or 0)))))
+        # D 项（2026-12-10）：判定行数。议题今天只判了 5 行、前日 5 行，
+        # 与「今天链路断了」是两件事，卡上必须能分清。
+        _jr0 = int(c.get("judged_rows") or 0)
+        _jp0 = (c.get("judged_prev") or {})
+        if _jr0 or _jp0.get("n"):
+            if _jp0.get("n"):
+                _pd0 = str(_jp0.get("day") or "")
+                _pd0 = ("%s-%s" % (_pd0[4:6], _pd0[6:8])) if len(_pd0) == 8 else _pd0
+                w("> 判定行数：今日 **%d 行** · 前日（%s）**%d 行**；行数变少只说明"
+                  "今天这个话题的新帖少，不是链路断了。"
+                  % (_jr0, _pd0, int(_jp0["n"])))
+            else:
+                w("> 判定行数：今日 **%d 行**（前 3 天没有该议题的判定行）" % _jr0)
         w("")
     if kind == "text":
         w("**同一段话被同一个号反复发** —— %s（uid %s）在本窗口发了 %d 条，"
@@ -1768,8 +1817,9 @@ def render_ledger(c: dict) -> str:
     w("|---|---|")
     w("| 结论 | **%s** |" % (c["verdict"] or "（无）"))
     _nz = (c.get("detail") or {}).get("noise") or {}
-    if _nz:
-        _jn = int(c.get("judged_n") or 0)
+    # 2026-12-10 修：`_jn` 原来只在 `if _nz:` 里面赋值，没有 noise 的卡走到下面
+    # 就 `UnboundLocalError` —— 整个 `scripts.evidence` 因此中断，今天只出了 10 张卡。
+    _jn = int(c.get("judged_n") or 0)
     _rn = len(c.get("posts") or [])
     if "judged_n" in c and _jn != _rn:
         # 判定时与重取的样本量不同时必须并列印（2026-12-06 那 8 张「证据过期」卡：
@@ -1780,6 +1830,18 @@ def render_ledger(c: dict) -> str:
           % (_nz.get("n_raw") or 0,
              (_nz.get("service_ads") or 0) + (_nz.get("platform_share") or 0),
              round(100 * (1 - (_nz.get("share") or 0)))))
+    # D 项（2026-12-10）：判定行数。今天只判了 5 行 ≠ 今天链路断了 ——
+    # 两个数并列，读者才分得清「帖子少」和「没跑」。
+    _jr = int(c.get("judged_rows") or 0)
+    _jp = (c.get("judged_prev") or {})
+    if _jr or _jp.get("n"):
+        if _jp.get("n"):
+            _pd = str(_jp.get("day") or "")
+            _pd = ("%s-%s" % (_pd[4:6], _pd[6:8])) if len(_pd) == 8 else _pd
+            w("| 判定行数 | 今日 **%d 行** · 前日（%s）**%d 行** |"
+              % (_jr, _pd, int(_jp["n"])))
+        else:
+            w("| 判定行数 | 今日 **%d 行**（前 3 天没有该议题的判定行）|" % _jr)
     w("| 分值 | %s |" % _s(c["score"]))
     w("| 是否报警 | %s |" % ("是" if c["alarm"] else "否"))
     if not c["alarm"]:

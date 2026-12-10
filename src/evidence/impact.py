@@ -295,7 +295,8 @@ def person(rows: list[dict]) -> str:
 # ---------- 渲染 ----------
 
 def render(db, word: str, rows: list[dict], hours: float = 48,
-           demog: dict | None = None) -> str:
+           demog: dict | None = None, skip_ben: bool = False) -> str:
+    """`skip_ben=True`：不印「谁的内容被转得最多」那一节（buzz 卡把它合进需求侧一节）。"""
     demog = demog if demog is not None else load_demog()
     base = baseline(demog)
     cur = rank_curve(db, word, hours)
@@ -362,7 +363,7 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
         A(">")
         A("> 它会补卡上出现过的账号（发帖号、批次号、转发者/评论者只要在卡里印过 uid 都会带上）。")
         A("")
-        return _tail(L, ben, who, rows)
+        return _tail(L, ben, who, rows, skip_ben=skip_ben)
     A("| 维度 | 这个词 | 平台基线 | 差 |")
     A("|---|---|---|---|")
     if aud["gender"]["f"] or aud["gender"]["m"]:
@@ -395,31 +396,45 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
     A("> 基线 = 库内 %d 个已核验账号的整体分布；差值为正表示这个词的受众里这类人更多。"
       "「未知」不进分母，缺失不当作 0。" % base["n"])
     A("")
-    return _tail(L, ben, who, rows)
+    return _tail(L, ben, who, rows, skip_ben=skip_ben)
 
 
 MIN_KNOWN = 20
 
 
-def _tail(L: list[str], ben: list[dict], who: str, rows: list[dict]) -> str:
+def ben_lines(ben: list[dict]) -> list[str]:
+    """「谁的内容被转得最多」的表（2026-12-10 起合进 buzz 的「谁在传、谁在买」一节）。
+
+    单独抽出来是为了两处共用一个实现：impact 自己的卡用 `_tail`，
+    buzz 卡把它放进需求侧那一节（传播 vs 转化并排看，读者才分得清）。
+    """
+    L: list[str] = []
+    if not ben:
+        L.append("> 没有可列的账号。")
+        return L
+    L.append("| 账号 | uid | 帖 | 转 | 赞 | 评 |")
+    L.append("|---|---|---|---|---|---|")
+    for it in ben:
+        # uid 必须印出来（2026-12-09）：`bash mongo.sh fill` 靠卡面上的 uid
+        # 去补画像，只印昵称时它一个号都找不到（这就是「补了没反应」的原因）。
+        L.append("| %s | %s | %d | %d | %d | %d |"
+                 % (it["name"] or "-", it["uid"], it["posts"], it["reposts"],
+                    it["likes"], it["comments"]))
+    return L
+
+
+def _tail(L: list[str], ben: list[dict], who: str, rows: list[dict],
+          skip_ben: bool = False) -> str:
     """§3/§4/§5：两个入口（补得够不够）共用，避免两处写法漂移。"""
     A = L.append
-    A("## 3. 谁的内容被转得最多（代理指标，不是收益）")
-    A("")
-    if ben:
-        A("| 账号 | uid | 帖 | 转 | 赞 | 评 |")
-        A("|---|---|---|---|---|---|")
-        for it in ben:
-            # uid 必须印出来（2026-12-09）：`bash mongo.sh fill` 靠卡面上的 uid
-            # 去补画像，只印昵称时它一个号都找不到（这就是「补了没反应」的原因）。
-            A("| %s | %s | %d | %d | %d | %d |"
-              % (it["name"] or "-", it["uid"], it["posts"], it["reposts"],
-                 it["likes"], it["comments"]))
+    if not skip_ben:
+        A("## 3. 谁的内容被转得最多（代理指标，不是收益）")
+        A("")
+        for ln in ben_lines(ben):
+            A(ln)
         A("")
         A("> 这是「转发与点赞的分布」，不是谁付了钱、谁赚了钱——两者之间需要证据，我们没有。")
-    else:
-        A("> 没有可列的账号。")
-    A("")
+        A("")
 
     A("## 4. 一个人（材料里能指认的当事人）")
     A("")

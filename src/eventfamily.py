@@ -25,8 +25,11 @@ from __future__ import annotations
 from src import safe as _safe
 
 import datetime as dt
+import os
 import re
 from collections import defaultdict
+
+from src import eventid as _EID
 
 # 泛义词：出现在词条里但不指向任何具体事件/主体
 STOP = {
@@ -124,6 +127,7 @@ ALIAS = {
 }
 MIN_KEY = 2      # 实体键最短字数
 MAX_KEY = 8
+MAX_SUBJECT = 14  # 主实体最长字数（`中国今年石油消费` 8 字已到边界，长于此的不是实体）
 MIN_WORDS = 2    # 至少被这么多个词条共享才算一个事件族
 SYNTH_PREFIX = "回采·"      # 回采子事件词条（我们自己造的名字，不参与族键投票）
 _RE_SYNTH = re.compile(r"^回采·")   # 统计口径用它排除合成词条（前缀仅作回退，主口径是 synthetic 字段）
@@ -214,22 +218,48 @@ def mine(db, days: float = DAYS, min_posts: int = 4) -> dict[str, list[dict]]:
             if not str(r["word"]).startswith(SYNTH_PREFIX)]
     by_word = {r["word"]: r for r in rows}
     df: dict[str, set] = defaultdict(set)
-    for r in rows:
-        for s in set(_substrings(r["word"])):
-            if s in STOP or s in ROLE_NOUNS or s in GENERIC or s in ACTION_NOUNS:
+    ent_of: dict[str, str] = {}     # 词条 → 主实体（v3 才有，legacy 为空）
+    if os.environ.get("EF_LEGACY_SUBSTR") == "1":
+        for r in rows:
+            for s in set(_substrings(r["word"])):
+                if s in STOP or s in ROLE_NOUNS or s in GENERIC or s in ACTION_NOUNS:
+                    continue
+                # 双向：键是类别词的一部分（博物 ⊂ 博物馆）或类别词是键的一部分，都不能当键。
+                # 2026-12-05 只判了前一个方向，结果「博物」当上了族键。
+                if any(g != s and (g in s or s in g) for g in (GENERIC | ROLE_NOUNS)):
+                    continue
+                if any(ch.isdigit() for ch in s):
+                    continue
+                # 英文碎片（iP / vs / PS）没有主体意义：长度 <4 的拉丁串一律不当键
+                if len(s) < 4 and any(ord(ch) < 128 for ch in s):
+                    continue
+                if any(t in s for t in ("的", "了", "是", "在", "和", "与", "个", "次")):
+                    continue
+                df[s].add(r["word"])
+    else:
+        # v3（2026-12-10）：族键 = **主实体**（`eventid.entity_norm`），不再切任意子串。
+        # 为什么必须换：v2 实测把「纪录片 / 唐钱婷破世界纪录 / 克莱单场14记三分纪录 /
+        # 小鹏GX吉尼斯世界纪录 / 中国今年石油消费降幅预计创纪录」并成一族【界纪录】、
+        # 「好莱坞对梁杰财遇害集体冷漠」并进【遇害】族 —— 它们共享的只是**类别词**
+        # （纪录/遇害），四件事互不相干。反过来真同事件（梁杰财 7 个词条）反而聚不全。
+        # 判据的差别不在词形，在**主体是不是同一个**：拿实体当键，泛词当不了键，
+        # 不相干的事自然各成一族（族大小 1 → 不出段，比错并更诚实）。
+        for r in rows:
+            try:
+                _e = _EID.entity_norm(r["word"])
+            except Exception as e:              # noqa: BLE001
+                _safe.skip("eventfamily.py:mine/entity_norm", e)
                 continue
-            # 双向：键是类别词的一部分（博物 ⊂ 博物馆）或类别词是键的一部分，都不能当键。
-            # 2026-12-05 只判了前一个方向，结果「博物」当上了族键。
-            if any(g != s and (g in s or s in g) for g in (GENERIC | ROLE_NOUNS)):
+            if not _e or len(_e) < MIN_KEY or len(_e) > MAX_SUBJECT:
                 continue
-            if any(ch.isdigit() for ch in s):
+            if _e in STOP or _e in ROLE_NOUNS or _e in GENERIC or _e in ACTION_NOUNS:
                 continue
-            # 英文碎片（iP / vs / PS）没有主体意义：长度 <4 的拉丁串一律不当键
-            if len(s) < 4 and any(ord(ch) < 128 for ch in s):
+            if any(g != _e and (g in _e or _e in g) for g in (GENERIC | ROLE_NOUNS)):
                 continue
-            if any(t in s for t in ("的", "了", "是", "在", "和", "与", "个", "次")):
+            if any(ch.isdigit() for ch in _e):
                 continue
-            df[s].add(r["word"])
+            df[_e].add(r["word"])
+            ent_of[r["word"]] = _e
 
     score: dict[str, float] = {}
     for tok, ws in df.items():
@@ -249,7 +279,7 @@ def mine(db, days: float = DAYS, min_posts: int = 4) -> dict[str, list[dict]]:
     for w in by_word:
         best = None
         for tok in df:
-            if tok not in w:
+            if tok not in w and ent_of.get(w) != tok:
                 continue
             if len(df[tok]) < MIN_WORDS:
                 # 主题级键：词条少但体量大（币圈：2 个词条 / 171 帖）也要能当键

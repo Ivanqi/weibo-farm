@@ -689,6 +689,30 @@ def _note_repeat(day_dir: Path, card) -> None:
         fh.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _chg_note(f: Path, out: Path, text: str) -> str:
+    """这张卡与「上一次同名卡」相比有没有变（B 项，2026-12-10）。
+
+    没有这列的时候，用户看到「今天只有 10 张 spam 卡」会以为覆盖塌了；
+    真实原因是卡按天落盘、多数对象今天与前一日**逐字相同**。
+    比较用 `_substance_lines`（去掉标题/元信息/空行），纯格式变动不算变化。
+    """
+    try:
+        day = out.name
+        cand = [p for p in EVID.glob("*/*/%s" % f.name)
+                if p.parent.parent.name.isdigit() and p.parent.parent.name < day]
+        if not cand:
+            return "首次"
+        prev = max(cand, key=lambda p: p.parent.parent.name)
+        a = _substance_lines(prev.read_text(encoding="utf-8", errors="replace"))
+        b = _substance_lines(text)
+        _pd = prev.parent.parent.name
+        _pd = "%s-%s" % (_pd[4:6], _pd[6:8]) if len(_pd) == 8 else _pd
+        return ("与 %s 相同" % _pd) if a == b else ("有变化（比 %s）" % _pd)
+    except Exception as e:                              # noqa: BLE001
+        safe.skip(__file__, e)
+        return "-"
+
+
 def rebuild_index(day: str | None = None) -> Path:
     """按目录里实际存在的卡片重写 index.md（表格由文件自己说了算，不由追加顺序决定）。
 
@@ -715,16 +739,20 @@ def rebuild_index(day: str | None = None) -> Path:
         at = m_o.group(2) if m_o else "-"
         verd = m_v.group(1) if m_v else "-"
         scale = (m_v.group(2) or "-").strip() if m_v else "-"
-        rows.append((at, obj, verd, scale, _rel))
+        rows.append((at, obj, verd, scale, _rel, _chg_note(f, out, text)))
     rows.sort()
     head = (
         "# 今日证据卡索引\n\n"
         "一次抓取只是一次快照；**未命中的卡也在这里**——它们是负样本，"
         "证明我们不是只挑中的报。\n\n"
-        "| 时刻 | 对象 | 结论 | 规模 | 卡片 |\n|---|---|---|---|---|\n"
+        "「与上次相比」这列是 B 项（2026-12-10）：没有这列时，读者只能按"
+        "「今天出了几张卡」估覆盖，而卡片按天落盘、内容常常与前一日逐字相同 ——"
+        "**卡数不是覆盖数**。\n\n"
+        "| 时刻 | 对象 | 结论 | 规模 | 与上次相比 | 卡片 |\n|---|---|---|---|---|---|\n"
     )
     body = "".join(
-        "| %s | %s | %s | %s | [%s](%s) |\n" % (a, o, v, sc, n, n) for a, o, v, sc, n in rows
+        "| %s | %s | %s | %s | %s | [%s](%s) |\n" % (a, o, v, sc, ch, n, n)
+        for a, o, v, sc, n, ch in rows
     )
     rep = []
     _bad = 0

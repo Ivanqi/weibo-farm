@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 from src import evidence as E                                  # noqa: E402
 from src.evidence import Card                                  # noqa: E402
 from src.evidence import pipeline as PL
+from src import safe as _safe
 from src.evidence import cardid as CID                        # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 
@@ -27,6 +28,42 @@ from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 def _days(c: MongoStore, module: str) -> list[str]:
     return sorted([x for x in c.client[module].list_collection_names() if x.isdigit()],
                   reverse=True)
+
+
+def _card_path(day: str, topic: str, kind: str = "subject") -> Path:
+    from src.evidence.card import EVID, _slug
+    return EVID / day / "spam" / ("%s-%s.md" % (kind, _slug(topic)))
+
+
+def _has_card_today(day: str, topic: str) -> bool:
+    """今天这个对象已经出过卡没有（只看文件在不在，不看内容）。
+
+    2026-12-10 修：卡名是 `subject-<议题>-<module>.md`（例 `subject-卫生巾-spam.md`），
+    按 `subject-<议题>.md` 精确找会**全部落空** —— 轮转排序因此退化成按分数，
+    与旧行为没有区别（实测 8 个名额还是卫生巾/同性恋来回占）。
+    改成前缀 glob。
+    """
+    try:
+        from src.evidence.card import EVID, _slug
+        base = EVID / day / "spam"
+        return bool(list(base.glob("subject-%s*.md" % _slug(topic))))
+    except Exception as e:                              # noqa: BLE001
+        _safe.skip(__file__, e)
+        return False
+
+
+def _last_card_mtime(topic: str) -> float:
+    """这个对象上一张卡是什么时候写的（没有卡给 0，让它排最前）。"""
+    try:
+        from src.evidence.card import EVID, _slug
+        pat = "subject-%s*.md" % _slug(topic)
+        best = 0.0
+        for f in EVID.glob("*/*/" + pat):
+            best = max(best, f.stat().st_mtime)
+        return best
+    except Exception as e:                              # noqa: BLE001
+        _safe.skip(__file__, e)
+        return 0.0
 
 
 def _rows(c: MongoStore, module: str, days: int, topic: str = "") -> list[dict]:
@@ -66,6 +103,9 @@ def main() -> int:
     ap.add_argument("--latest", type=int, default=0, help="分最高的 N 条")
     ap.add_argument("--alarms", action="store_true", help="所有报警格")
     ap.add_argument("--days", type=int, default=3, help="在最近几个检测日里找（默认 3）")
+    ap.add_argument("--no-rotate", dest="rotate", action="store_false",
+                    help="`--latest` 按分数取前 N（旧行为）。默认轮转："
+                         "今天没出过卡的优先、上次出卡最久远的优先")
     ap.add_argument("--no-write", action="store_true")
     ap.add_argument("--prof", type=int, default=0,
                     help="逐个核验批次号主页（性别/年龄/属地/注册日），0=只读缓存")
@@ -108,8 +148,26 @@ def main() -> int:
             return v.startswith(("证据过期", "样本太薄", "没有可比对象", "剔除商业服务"))
         rows = [r for r in rows if not _no_judgement(r)]
         if args.latest:
+            if args.rotate:
+                # C 项（2026-12-10）：原来直接 `rows[:N]`，而 rows 是
+                # `(day desc, -score)` 排的 —— 分数低的议题**永远轮不到**。
+                # 今天 51 个对象里分数最低的 11 个就是这样被吃掉的
+                # （它们恰好是「今天帖子少、结论没变」的那批，也就是最该被
+                # 看见「今天没事」的那批）。
+                # 改成：今天没出过卡的排前面，其中**上次出卡最久远的优先**，
+                # 同档内仍按分数。这样 40 个名额会轮着覆盖全部对象。
+                rows = sorted(rows, key=lambda r: (
+                    1 if _has_card_today(r["day"], r["topic"]) else 0,
+                    _last_card_mtime(r["topic"]),
+                    -(r.get("score") or 0)))
             rows = rows[:args.latest]
         todo = [(r["day"], r["topic"]) for r in rows]
+
+    # 2026-12-10：同一议题一天有 5 行判定（每轮一行），`rows` 里就是 5 条同 (day, topic)
+    # → 一张卡被重复构建 5 次。40 个名额里其实只有 8 个不同对象，
+    # 这也是「今天只出了 10 张卡、而且都是同几个议题」的一半原因。
+    _seen: set[tuple[str, str]] = set()
+    todo = [t for t in todo if not (t in _seen or _seen.add(t))]
 
     if not todo:
         print("没有符合条件的判定行")

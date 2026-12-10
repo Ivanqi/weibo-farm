@@ -236,7 +236,8 @@ def render_only(path: Path) -> int:
     if not reg:
         print("  ✗ 卡里没有影响段可替换。")
         return 2
-    new = IM.render(rows, word, db=_db(), demog=None)
+    from src.mongo_store import MongoStore, as_db, default_db, default_uri
+    new = IM.render(as_db(MongoStore(default_uri(), default_db())), word, rows, demog=None)
     if not new:
         print("  ✗ 重算结果为空（照理不会），保持原样。")
         return 2

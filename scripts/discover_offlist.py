@@ -125,6 +125,52 @@ _CAMPAIGN = re.compile(
 )
 
 
+
+# 事件型 / 板块型（2026-12-10）——「拼豆」和「小城良方」都满足「很多号在说 + 不在榜」，
+# 但前者是事件（几天内冒出来、带动作），后者是板块（剧/游戏，几个月都在）。不加这一刀，
+# 榜单头部全是剧名和游戏名。
+_RE_ACTION = re.compile(
+    "曝|通报|身亡|遇难|中毒|溺水|坍塌|爆炸|起火|被查|落马|免职|双开|回应|道歉|判刑|获刑|"
+    "拘留|立案|起诉|下架|召回|涨价|降价|叫停|取消|出台|新规|辟谣|澄清|退赛|受伤|复出|"
+    "辞退|开除|停业|查封|罚款|赔付|道歉|致歉|整改|调查中|约谈")
+_RE_BOARD = re.compile(
+    "消消乐|原神|崩坏|星穹|王者荣耀|第五人格|明日方舟|阴阳师|鸣潮|蛋仔|"
+    "超话|追剧|剧集|综艺|番组|新番|角色|名场面|开播|播出|更新至|定档|路透|杀青|预告|"
+    "手游|端游|版本更新|皮肤|抽卡|限定池|角色池|演唱会|巡演|电影|票房|单曲|专辑|舞台")
+
+
+_RE_COLUMN = re.compile("聚焦|新鲜事|科普|蓝朋友|同行|观察|速报|播报|早知道|推荐|热点|话题|"
+                        "视界|微评|图鉴|合集|盘点|提醒|指南|提示")
+
+
+def _classify(days: float, texts: list[str]) -> tuple[str, str]:
+    """返回 (类型, 依据)。类型 ∈ {事件, 板块, 栏目, 不确定}。
+
+    2026-12-10 第一版只数动作词，结果通稿类栏目（「热点聚焦」「应急科普」）全被判事件
+    —— 新闻体裁天生带动作词。改成**时间跨度当主信号**，动作词只做辅助：
+      跨 ≥30 天      → 板块（剧/游戏/长期话题）
+      跨 ≤7 天 + 有动作 → 事件
+      其余动作虽多但跨得久 → 不确定
+    「栏目」是运营标签（#应急科普#/#热点聚焦#），不是一件事，单列并排到最后。
+    """
+    n = len(texts) or 1
+    act = sum(1 for t in texts if _RE_ACTION.search(t))
+    board = sum(1 for t in texts if _RE_BOARD.search(t))
+    col = sum(1 for t in texts if _RE_COLUMN.search(t))
+    ar, br = act / n, board / n
+    if col / n >= 0.30:
+        return "栏目", "栏目词 %.0f%%（运营标签，不是一件事）" % (col / n * 100)
+    if board / n >= 0.4:
+        return "板块", "板块词 %.0f%%" % (br * 100)
+    if days >= 30:
+        return "板块", "跨 %.0f 天" % days
+    if days <= 7 and ar >= 0.20:
+        return "事件", "跨 %.1f 天 · 动作词 %.0f%%" % (days, ar * 100)
+    if ar >= 0.50 and days <= 21:
+        return "事件", "动作词 %.0f%% · 跨 %.1f 天" % (ar * 100, days)
+    return "不确定", "跨 %.1f 天 · 动作词 %.0f%%" % (days, ar * 100)
+
+
 def _subject_rows(docs: list[dict], hot: set[str], hot_sorted: list[str], a) -> list[dict]:
     """从话题标签里剥出的「主体」候选 —— 比滑窗切片更像「一件事的名字」。
 
@@ -136,7 +182,8 @@ def _subject_rows(docs: list[dict], hot: set[str], hot_sorted: list[str], a) -> 
     for d in docs:
         for sub in SE.subjects_of(d["text"]):
             r = acc.setdefault(sub, {"n": 0, "uids": set(), "first": d["ts"],
-                                     "last": d["ts"], "topics": set(), "samp": ""})
+                                     "last": d["ts"], "topics": set(), "samp": "",
+                                     "texts": []})
             r["n"] += 1
             r["uids"].add(d["uid"])
             r["first"] = min(r["first"], d["ts"])
@@ -144,6 +191,8 @@ def _subject_rows(docs: list[dict], hot: set[str], hot_sorted: list[str], a) -> 
             r["topics"].add(d["topic"])
             if not r["samp"]:
                 r["samp"] = " ".join(str(d["text"]).split())[:60]
+            if len(r["texts"]) < 40:                 # 只留几十行算比例，不存全量
+                r["texts"].append(str(d["text"]))
 
     out: list[dict] = []
     for sub, r in acc.items():
@@ -156,9 +205,10 @@ def _subject_rows(docs: list[dict], hot: set[str], hot_sorted: list[str], a) -> 
             continue
         if _CAMPAIGN.search(sub):
             continue
+        kind, why = _classify(days, r["texts"])
         out.append({"term": sub, "n": r["n"], "uids": len(r["uids"]),
                     "days": round(days, 1), "first": r["first"],
-                    "tag_n": r["n"], "src": "subj",
+                    "tag_n": r["n"], "src": "subj", "kind": kind, "kind_why": why,
                     "topics": sorted(x for x in r["topics"] if x)[:3],
                     "sample": r["samp"]})
     return out
@@ -224,6 +274,62 @@ def _verify(rows: list[dict]) -> None:
         r["verify"] = {"n": len(got), "uids": len(uids), "verdict": verdict}
         print("%-12s %6d %6d %-11s %s" % (r["term"], len(got), len(uids), whn[:11], verdict))
     print("（%d / %d 个候选直搜有量；搜不到不代表不存在，只代表这一页没量）" % (ok, len(rows)))
+
+
+def _lcs(a: str, b: str) -> str:
+    """最长公共子串（只用于判断「两个主体是不是同一件事」）。"""
+    if not a or not b:
+        return ""
+    best, bi = 0, 0
+    prev = [0] * (len(b) + 1)
+    for i in range(1, len(a) + 1):
+        cur = [0] * (len(b) + 1)
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                cur[j] = prev[j - 1] + 1
+                if cur[j] > best:
+                    best, bi = cur[j], i
+        prev = cur
+    return a[bi - best:bi]
+
+
+def _merge_events(rows):
+    """主体 -> 事件（2026-12-10 用户定：榜外榜只出事件表）。
+
+    同一件事会被切成多个主体（「女友去世后」/「女友去世后男子」）。合并规则：
+    最长公共子串 >=2 字且不是泛词。帖数取**主主体**的，不求和 —— 求和会把同一批
+    帖重复计入（早先 284 帖虚报成 800+ 就是栽在这）。
+    """
+    from src.entities import STOP_FRAG
+    n = len(rows)
+    par = list(range(n))
+
+    def find(x):
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            f = _lcs(rows[i]["term"], rows[j]["term"])
+            if len(f) >= 2 and f not in STOP_FRAG:
+                par[find(i)] = find(j)
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(i)
+    out = []
+    for idx in groups.values():
+        idx.sort(key=lambda i: -rows[i]["n"])
+        lead = dict(rows[idx[0]])
+        lead["members"] = [rows[i]["term"] for i in idx[1:]]
+        lead["n_members"] = len(idx)
+        lead["uids"] = max(rows[i]["uids"] for i in idx)
+        lead["days"] = max(rows[i]["days"] for i in idx)
+        out.append(lead)
+    _rank = {"事件": 3, "不确定": 2, "板块": 1, "栏目": 0}
+    out.sort(key=lambda r: (-_rank.get(r.get("kind"), 1), -r["n"]))
+    return out
 
 
 def main() -> int:
@@ -294,8 +400,9 @@ def main() -> int:
     _subj = _subject_rows(docs, hot, hot_sorted, a)
     _seen = {r["term"] for r in _subj}
     keep = _subj + [r for r in keep if r["term"] not in _seen]
-    keep.sort(key=lambda x: (x["src"] == "subj", x["tag_n"] > 0,
-                             x["tag_n"], x["uids"], x["n"]), reverse=True)
+    _rank = {"事件": 3, "不确定": 2, "板块": 1, "栏目": 0}
+    keep.sort(key=lambda x: (_rank.get(x.get("kind"), 0), x["src"] == "subj",
+                             x["tag_n"] > 0, x["tag_n"], x["uids"], x["n"]), reverse=True)
     print("主体候选 %d 个（从话题标签剥出），滑窗候选 %d 个"
           % (len(_subj), len([r for r in keep if r["src"] != "subj"])))
     if not keep:
@@ -304,14 +411,20 @@ def main() -> int:
               "也可能该窗口里确实都在热搜里。" % a.min_uids)
         return 0
 
-    print("\n%-12s %4s %4s %3s %4s  %-18s %s"
-          % ("候选", "帖", "号", "天", "标签", "出现在哪些话题里", "例文"))
-    for r in keep[:a.top]:
-        print("%-12s %4d %4d %3.1f %4d  %-18s %s"
-              % (r["term"], r["n"], r["uids"], r["days"], r["tag_n"],
-                 ",".join(r["topics"])[:18], r["sample"][:34]))
-    print("\n读法：号多、天数≥2、不在任何热搜词条里、且不是半截句子 = 候选。")
-    print("它仍是**片段**不是结论：要人判「是不是一件事」，再直搜验帖量。")
+    events = _merge_events(keep)
+    print("并成 %d 个事件（主体 %d 个）\n" % (len(events), len(keep)))
+    print("%-16s %4s %4s %3s %-6s %-8s %s"
+          % ("事件（主主体）", "帖", "号", "天", "型", "同族", "例文"))
+    for e in events[:a.top]:
+        print("%-16s %4d %4d %3.1f %-6s %-8s %s"
+              % (e["term"][:16], e["n"], e["uids"], e["days"],
+                 e.get("kind", "-"),
+                 ("%d 个" % e["n_members"]) if e["n_members"] > 1 else "-",
+                 e["sample"][:34]))
+    if a.top < len(events):
+        print("…另有 %d 个事件（--top 调大或 --json 全量）" % (len(events) - a.top))
+    print("\n读法：一行是一个**事件**（「女友去世后」与「女友去世后男子」这类同族已合并）。")
+    print("「型」= 事件（短期+动作）／板块（剧/游戏，长期）／栏目（运营标签）／不确定。")
     print("注意：只覆盖我们已采到的语料（16 议题 + 评论），不在采集面上的看不见。")
 
     if a.verify > 0:

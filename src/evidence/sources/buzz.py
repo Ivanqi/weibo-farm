@@ -22,6 +22,8 @@
     python -m scripts.evidence_buzz --word 两京十五日 --pages 4 --no-write
 """
 from __future__ import annotations
+
+from src import safe
 from src import safe as _safe
 
 import argparse
@@ -39,6 +41,7 @@ from src.cohort import shill_signal                                # noqa: E402
 from src import promo as _PR                                        # noqa: E402
 
 from src.evidence import demog as DG
+from src.evidence import snapshot as _SN  # noqa: E402
 from src.evidence import regday as RD
 from src.evidence import demand as DM
 from src.evidence import reach as RE
@@ -291,7 +294,7 @@ def _cross(db, word: str, days: int = 7) -> dict:
                 hits.append((day, r))
         if not hits:
             return {
-        "_snap": _snap,"n": 0, "checked": len(names)}
+            "n": 0, "checked": len(names)}
         day, r = hits[-1]                                   # 最近一次
         d0 = r.get("detail") or {}
         b = d0.get("batch") or {}
@@ -348,6 +351,27 @@ def bluf_lines(c: dict) -> list[str]:
     return out
 
 
+def _p_hint(c: dict, kw: str) -> str:
+    """§1 里某个比例后面的「同期对照」短句（2026-12-10 设计，12-11 重做）。
+
+    数据源与 §1.6 那张表**同一份**（`c["base"]["base"]["metrics"]`），不另算基线，
+    也不查库——所以零请求。没有基线时返回空串：不编百分位（R5）。
+    """
+    m = ((c.get("base") or {}).get("base") or {}).get("metrics") or {}
+    for v in m.values():
+        if kw not in str(v.get("label") or ""):
+            continue
+        try:
+            pct = float(v.get("pctile"))
+            med = float(v.get("base_median")) * 100
+        except (TypeError, ValueError):
+            return ""
+        read = "偏高" if pct >= 70 else ("偏低" if pct <= 30 else "常态")
+        return "%s 第 %.0f 百分位（同期中位 %.0f%%）· %s" % (
+            str(v.get("label")), pct, med, read)
+    return ""
+
+
 def baseline_lines(c: dict) -> list[str]:
     """把卡片上的比例换算成「在同类词条里排第几」（P1 基线，2026-12-02）。"""
     out = []
@@ -401,6 +425,33 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     """
     posts = d["posts"]
     n = max(1, len(posts))
+    # 争论地图 / 争夺点（2026-12-10、12-11）。
+    # 2026-12-11 事故：本文件被一次 `str.replace` 补丁删掉 `build()` 之后约 650 行，
+    # 已用 `git checkout` 回滚到 12-10 00:24 的提交；当晚做的「解释框架」接线与 §12
+    # 基线改写还没提交，随事故一起丢失。这里按原设计先接回「争论地图」与「争夺点」，
+    # 解释框架与 §12 基线改写待重做。
+    # 解释框架（2026-12-10 设计，12-11 重做）：把「这件事被放进哪个故事里解释」抽出来。
+    # 规则版，未经人工核验，卡上会写明；样本不足时 section() 自己说明原因。
+    _fw: dict = {}
+    try:
+        from src.evidence import frameworks as _FW
+        _fw = _FW.analyze(posts)
+    except Exception as _e:                                  # noqa: BLE001
+        safe.skip("buzz.frameworks", _e)
+    _debate: dict = {}
+    try:
+        from src.evidence import debate as _DBU
+        _debate = _DBU.analyze(posts)
+    except Exception as _e:                                  # noqa: BLE001
+        safe.skip("buzz.debate", _e)
+    _duel: dict = {}
+    try:
+        from src import duel as _DU
+        _dw = str(d.get("word") or d.get("subject") or d.get("kw") or "")
+        if db is not None and _dw:
+            _duel = _DU.analyze(_DU.rows_from_comments(db, _dw, limit=600), (_dw,))
+    except Exception as _e:                                  # noqa: BLE001
+        safe.skip("buzz.duel", _e)
     # 影响段（2026-12-09）：曝光强度 / 受众构成 / 谁的内容被转最多 / 一个人。
     # 必须挂在 buzz 卡里而不是另开一种卡 —— 用户 2026-12-09 明确「不要新卡，改造 buzz」。
     _impact = ""
@@ -582,7 +633,15 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         # 优先，没有锚点链才退回样本正文 —— 用户要的是「有内容的转发」。
         "mood_rows": _mb_rows,
         "mood_src": _mb_src,
+        # 样本快照（2026-12-10）：`card_fill --render-only` 靠它原地重算影响段，
+        # 不再重抓。2026-12-11 修过一次位置错误——这段与 `_dom_label()` 里那段
+        # 都被 patch 工具塞进了别人的函数体（`NameError: name 'd' is not defined`）。
+        "_snap": _SN.dump(posts, {"word": str(d.get("word") or d.get("kw") or ""),
+                                  "kind": "buzz"}),
         "mood": _mood,
+        "frameworks": _fw,
+        "debate": _debate,
+        "duel": _duel,
         # 同栈号画像（2026-12-04）：按每帖正文里的 #话题# 前两个分组，
         # 看有没有一拨号挂同一对标签（粉丝团/任务号的典型形态）。
         # 零请求，只读本卡样本。
@@ -634,20 +693,15 @@ def _dom_label(c: dict) -> str:
             dom = _domain_of(c.get("kw") or "") or ""
         except Exception:                              # noqa: BLE001
             dom = ""
-    try:
-        from src.evidence import snapshot as _SN
-        _snap = _SN.dump(d.get("posts") or [], {"word": word, "kind": "buzz"})
-    except Exception as _e:
-        _snap = ""
-        print("  快照生成失败：%s: %s" % (type(_e).__name__, _e))
     return {"商业": "商业", "明星": "明星", "社会": "社会", "时政": "时政",
             "经济": "经济", "金融": "金融", "科技": "科技", "文化": "文化",
             "历史": "历史", "娱乐": "娱乐", "民生": "民生"}.get(dom, "")
 
 
-_ORDER = ("附录：特征", "结论", "首发时序", "曝光强度", "受众构成",
+_ORDER = ("附录：特征", "结论", "协同度", "解释框架", "首发时序", "曝光强度", "受众构成",
           "谁的内容被转得最多", "一个人名", "一个人（材料里能指认的当事人）", "不能说的", "在推什么",
-          "谁在为它花钱", "触达层画像", "同稿", "这一类热搜先看什么", "怎么自己复核")
+          "谁在为它花钱", "触达层画像", "同稿", "争论地图", "争夺点",
+          "这一类热搜先看什么", "怎么自己复核")
 _RENAME = {"一个人（材料里能指认的当事人）": "一个人名，一个数字，一个后果"}
 
 
@@ -838,6 +892,12 @@ def render(c: dict, contrast: str = "") -> str:
                                           "、".join(_n(g["likes"]) for g in group[:6])))
     A("- 账号结构：粉丝 <500 的号占 **%.0f%%**，≥5 万的号占 **%.0f%%**，零赞占 **%.0f%%**"
       % (c["small_share"] * 100, c["bigv_share"] * 100, c["zero_share"] * 100))
+    # 同期对照（2026-12-10）：一个百分数单独看没有意义，必须能回答「这在热搜里算不算异常」。
+    # 只在有基线时印，且只印非常态的项——三项都常态时不占版面（§1.6 有完整表）。
+    _hints = [x for x in (_p_hint(c, "小号"), _p_hint(c, "大V"), _p_hint(c, "零赞"))
+              if x and not x.endswith("常态")]
+    if _hints:
+        A("- 同期对照：%s" % "；".join(_hints))
     # 首发时差只在「样本确实很短」时才配叫首发。
     # 2026-11-28 事故：搜索混进 2024 年的老爆款，这一行印出「早 19860.2 小时」= 825 天。
     _gap = c.get("gap_small_bigv_h")
@@ -1298,4 +1358,29 @@ def render(c: dict, contrast: str = "") -> str:
       "都超出这份数据能支持的范围。")
     A("- 抓取时刻的账号数据是快照，粉丝数会变；跨天复核会出现差异。")
     A("")
+    # 争夺点 / 争论地图（2026-12-11 重建）。两段都只在**有对象、有两侧原句**时才印，
+    # 空着不印 —— 但也不假装「没人吵」：section() 自己在没配对时说明了口径。
+    try:
+        _fwc = c.get("frameworks") or {}
+        if _fwc:
+            from src.evidence import frameworks as _FW2
+            _sc = _FW2.section(_fwc)
+            if _sc:
+                A(_sc)
+                A("")
+        _dule = (c.get("duel") or {}).get("duels") or []
+        if _dule:
+            from src import duel as _DU
+            A(_DU.section(_dule))
+            A("")
+        _db = c.get("debate") or {}
+        if _db.get("pairs") or _db.get("demands") or _db.get("defenses"):
+            from src.evidence import debate as _DBU
+            _sc = _DBU.section(_db)
+            if _sc:
+                A(_sc)
+                A("")
+    except Exception as _e:                                  # noqa: BLE001
+        A("> ⚠ 争夺点/争论地图渲染失败：%s: %s" % (type(_e).__name__, _e))
+        A("")
     return reorder("\n".join(w))

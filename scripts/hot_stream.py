@@ -263,7 +263,42 @@ def _hot_words(db, top: int, board_top: int = 3) -> list[str]:
                     "、".join(_follow[:4]), _fh))
     except Exception as e:                    # noqa: BLE001
         print("  出榜续跟跳过（%s: %s）" % (type(e).__name__, e))
-    return list(dict.fromkeys(out))
+
+    # 轮转补位（2026-12-10 用户批准「采集面铺满」）：上面几条都在**当前榜**里挑词，
+    # 结果每天被反复抓的永远是最前面那几个 —— 实测 12 小时 879 个上榜词条，
+    # 有帖的只有 40 个（4.5%）。这里按「最久没抓过」补一批：候选 = 当前榜上
+    # 所有词（含主榜 20~50 名、各分类榜），按 hot_posts 里最后一次抓取时间升序，
+    # 取最久没抓的 K 个顶掉队尾 K 个。**只换词、不加请求**。
+    try:
+        from os import environ as _env2
+        _k = int(_env2.get("HOT_ROTATE", "0") or 0) or max(1, len(out) // 3)
+        _bw = list(dict.fromkeys(r["word"] for rs in by_board.values()
+                                 for r in rs if r.get("word")))
+        _bw = [w for w in _bw if w and w not in out]
+        if _bw and _k > 0:
+            _seen_at: dict[str, float] = {}
+            for _r in db.client["monitor"]["hot_posts"].aggregate([
+                    {"$match": {"word": {"$in": _bw}}},
+                    {"$group": {"_id": "$word", "t": {"$max": "$ts"}}}]):
+                _seen_at[_r["_id"]] = float(_r.get("t") or 0.0)
+            # 没抓过的词排最前（0.0），其次是最久没抓的
+            _bw.sort(key=lambda w: _seen_at.get(w, 0.0))
+            _add = _bw[:_k]
+            _keep = out[:max(0, len(out) - len(_add))]
+            out = _keep + _add
+            _never = sum(1 for w in _add if w not in _seen_at)
+            print("  轮转补位：%d 个（其中从没抓过 %d 个）· 例：%s" % (
+                len(_add), _never, "、".join(_add[:3])))
+    except Exception as e:                    # noqa: BLE001
+        from src.safe import skip
+        skip("hot_stream.rotate", e)
+        print("  轮转补位跳过（%s: %s）" % (type(e).__name__, e))
+    # 容量上限（2026-12-10）：轮转/保底/续跟都在往 out 里加词，实测一轮涨到 35 个，
+    # 而 hot 车道 0.108 qps → 35 个请求 ≈ 324 秒 > 300 秒周期，于是一轮永远跑不完。
+    # 硬截断到 28（≈260 秒），多出来的词下一轮靠轮转自然轮到。
+    _max = int(os.environ.get("HOT_STREAM_MAX", "28"))
+    out = list(dict.fromkeys(out))[:_max]
+    return out
 
 
 # 值得不看排名就盯的领域。「游戏营销/影视娱乐」是用户 11-30 点名的盲区；
@@ -284,7 +319,7 @@ def _priority_words(rs: list[dict]) -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="词条连续采样 + 打榜信号")
-    ap.add_argument("--top", type=int, default=12, help="每轮抓热榜前 N 个词")
+    ap.add_argument("--top", type=int, default=25, help="每轮抓热榜前 N 个词")
     ap.add_argument("--pages", type=int, default=2)
     ap.add_argument("--words", nargs="*", help="指定词（不读热榜）")
     ap.add_argument("--sentinel", type=int, default=None,
@@ -345,6 +380,9 @@ def main() -> int:
                      "comments": p["comments"],
                      "when": time.strftime("%a %b %d %H:%M:%S %z %Y", time.localtime(p["when"]))
                      if p["when"] else "", "text": p["text"],
+                     # 2026-12-10：tags 从来没写进 hot_posts，下游实体抽取只能从正文
+                     # 再正则一遍。抓的时候就有，直接存。
+                     "tags": p["tags"],
                      "src": "realtime_stream"}
                     for p in r["posts"]])
                 _docs = FS.fill(_docs)

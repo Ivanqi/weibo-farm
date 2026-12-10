@@ -45,7 +45,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "z", "z_uids", "dup_share", "likes_median", "followers_median", "n_fresh",
         "stale_share", "after_gap", "after_backfill", "abstract_share", "attr",
         "attr_error")},
-    "buzz": {
+    "buzz#0": {
         # 水军总闸（六信号 + 一个总闸，见 src/signals.py）。可选：sig 没算出来就不印，
         # 但**不能**让渲染器自己猜（那样又会变成两套口径）。
         "sig": "水军总闸读数（src/signals.py::signals），可缺",
@@ -70,8 +70,12 @@ EXTRA: dict[str, dict[str, str]] = {
         "n_bot": "被核验的搬运号数",
         "mid": "词条位次（热搜排名）",
         "word": "词条名（与 kw 同值，旧代码兼容）",
+        # 词条生命史（2026-12-10 方案 A，见 src/evidence/lifehist.py）：从哪上榜、
+        # 谁先发、谁在接力、有没有方向相反的词条同时在榜。缺 db 时为空，
+        # 卡上会明说「没算出来」而不是悄悄不印（R2）。
+        "life": "词条生命史（lifehist.build 的返回：birth + relay + counter）",
     },
-    "claim": {
+    "claim#0": {
         "anchor": "锚点（anchor.find 的返回）",
         "contrast": "§0.25 两拨人并排",
         "trail": "说法轨迹（跨天同说法出现）",
@@ -84,7 +88,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "link": "可点链接",
         "notes": "附注",
     },
-    "case": {
+    "case#0": {
         "rows": "样本帖",
         "camps": "战役（按 seed 分轮次）",
         "anchor_mid": "锚点 mid",
@@ -97,7 +101,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "word": "议题/词条",
         "verdict": "档位",
     },
-    "subject": {
+    "subject#0": {
         "detail": "判据明细（依据表用）",
         "anchor": "锚点",
         "anchor_posts": "锚点内帖",
@@ -112,7 +116,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "people": "画像（people.verify 结果）",
         "rows": "样本帖",
     },
-    "domain": {
+    "domain#0": {
         "posts": "样本帖",
         "word": "词条",
         "playbook": "本领域该看什么",
@@ -122,9 +126,12 @@ EXTRA: dict[str, dict[str, str]] = {
         "counter": "反证",
         "days": "窗口天数",
     },
-    "buzz": {
+    "buzz#1": {
         "demog": "互动者画像（§2.75）", "domain": "领域（决定 §0.5 侧重）",
         "dropped_old": "时间窗剔除的旧帖数", "ev_sum": "events.summary() 汇总行",
+        "frameworks": "解释框架份额（src/evidence/frameworks.py::analyze，规则判定 71%）",
+        "debate": "争论地图（src/evidence/debate.py::analyze：要求/辩护/论证链/比喻）",
+        "duel": "争夺点（src/duel.py::analyze：同一对象下「要求 × 挡回」配对，来自评论）",
         "events": "events.cluster() 结果（§2 同一件事的时间线）", "link_case": "案卷互引 + 对账（§0.7）",
         "n_bot": "核验出的搬运号数", "reach": "触达三层（§2.8）", "span_min": "样本时间跨度（分钟）",
         "spread": "扩散分层与转发者画像（锚点链优先）", "word": "词条名（与 kw 同值，旧代码兼容）",
@@ -132,13 +139,13 @@ EXTRA: dict[str, dict[str, str]] = {
     "event_line": "主导事件（说法簇）的时间跨度与代表句",
         "actors": "同批号列表（§4 同稿）",
     },
-    "claim": {
+    "claim#1": {
         "anchor": "锚点（anchor.find 返回）", "reach": "触达三层（§6）", "sample": "抽样与不确定性",
         "contrast": "§0.25 两拨人并排", "trail": "说法轨迹", "peer": "同日分母",
         "hist": "同类卡历史兑现率", "joint": "联合特征", "dem": "互动者意愿", "link": "可点链接",
         "notes": "附注",
     },
-    "actor": {
+    "actor#0": {
         "uid": "账号 uid",
         "posts": "该号全部帖",
         "name": "昵称",
@@ -147,7 +154,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "profiles": "主页画像",
         "days": "窗口",
     },
-    "buzz": {
+    "buzz#2": {
         "actors": "同批号列表（§4 同稿）",
         "at": "时间字段（逐帖/逐边）",
         "base": "基线对照初值（§1.6 已停用，留兼容）",
@@ -160,7 +167,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "span_h": "样本跨度（小时）",
         "stuffed": "贴标/堆话题标记",
     },
-    "claim": {
+    "claim#2": {
         "at": "边的时间",
         "blocked_at": "接口最深可翻页位置",
         "complete": "链是否取全",
@@ -177,14 +184,14 @@ EXTRA: dict[str, dict[str, str]] = {
         "uid": "账号 uid",
         "word": "词条名（与 claim 同源）",
     },
-    "case": {
+    "case#1": {
         "n_posts": "簇内帖数",
         "gap_min": "簇内最大间隔（分钟）",
         "n_uids": "簇内号数",
         "sk": "骨架键",
         "bone": "骨架文本",
     },
-    "subject": {
+    "subject#1": {
         "comments": "评论区（§3.5）",
         "kinds": "判据命中种类",
         "n_posts": "窗口帖数",
@@ -194,7 +201,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "verdict": "判定文案",
         "probe": "评论区观测（cprobe：评论条数/账号数/同句齐发/零赞占比）",
     },
-    "domain": {
+    "domain#1": {
         "domain": "域",
         "kind": "卡型",
         "n": "样本数",
@@ -202,7 +209,7 @@ EXTRA: dict[str, dict[str, str]] = {
         "top": "最大簇",
         "top_kind": "最大簇类型",
     },
-    "actor": {
+    "actor#1": {
         "domain": "主领域",
         "domain_n": "领域样本数",
         "domain_share": "领域占比",
@@ -294,7 +301,9 @@ EXTRA.setdefault("buzz", {}).update({
     "spread": "扩散分层与转发者画像（锚点链优先）", "word": "词条名（与 kw 同值，旧代码兼容）",
     "cluster": "簇级定位：过闸且最大的那一簇（scripts/evidence_words.py::_locate），可缺",
     "impact": "影响段（曝光强度/受众构成/受益代理/一个人/不能说的；src/evidence/impact.py），可缺",
+    "ben": "传播表（谁的内容被转得最多）：2026-12-10 起从影响段里挪到「谁在传、谁在买」一节，可缺",
     "split": "这件事被切成了几条热搜（src/evidence/split_family.py::split_count），可缺",
+    "coord": "协同度分位（src/coord.py::score_cached）：同稿簇占比与集中度的量级内分位，可缺",
 })
 EXTRA.setdefault("subject", {})["commenters"] = (
     "原帖评论者（谁在评论区接话）：{n, n_uids, uids, profiles}，由 monitor.comments 取、画像只读缓存，可缺")
@@ -303,6 +312,11 @@ EXTRA.setdefault("subject", {})["sample_src"] = (
     "requery=按话题重取的（老判定行没有 sample_mids）。只在 §1 口径行区分措辞。")
 EXTRA.setdefault("subject", {})["judged_n"] = (
     "判定时的样本量（detail.n_posts）；与卡面重取的 len(posts) 不同时并列印出")
+EXTRA.setdefault("subject", {})["judged_rows"] = (
+    "今日判定行数（spam.<day> 里该议题的 module 行数，D 项 2026-12-10）："
+    "与「链路断了」区分开，行数少只说明新帖少")
+EXTRA.setdefault("subject", {})["judged_prev"] = (
+    "前一个有该议题的检测日的判定行数 {day, n}；卡上印「今日 N 行 · 前日 M 行」")
 EXTRA.setdefault("claim", {})["rebut"] = "同事件辟谣帖计数（n/a/ratio/samples）"
 EXTRA.setdefault("claim", {}).update({
     "pushers": "「谁在推」名单：账号/粉丝/类型/帖数/首发/跨议题数（src/evidence/pushers.py）",
@@ -389,6 +403,25 @@ def _keys_in(path: Path) -> set[str]:
 # 但 sig 是**可选**的：算不出来（样本不足 / 边表不够）就不印，绝不让渲染器自己编。
 # 注意：必须写在 `def check(` 之前 —— 放到文件末尾 `__main__` 之后就永远不会执行
 # （第一次就是这么写的，preflight 继续报「未声明」，查了十分钟）。
+
+def _merge_kinds(extra: dict) -> None:
+    """把 `buzz#0/#1/#2` 这类为绕开重复键而改名的块合并回 `buzz`。
+
+    2026-12-10 发现的真 bug：`EXTRA` 是一个字面量字典，`"buzz"` 写了 3 次
+    （`"claim"` 也 3 次），Python 只保留**最后一份**，前面声明的键全部静默失效。
+    表现是「明明登记了，preflight 还报未声明」（life 就是这样）。改成带序号的键
+    再合并，既不丢声明，也仍是一张表。
+    """
+    out: dict = {}
+    for k, v in extra.items():
+        base = k.split("#", 1)[0]
+        out.setdefault(base, {}).update(v or {})
+    extra.clear()
+    extra.update(out)
+
+
+_merge_kinds(EXTRA)
+
 for _k in ("buzz", "claim"):
     EXTRA.setdefault(_k, {})["sig"] = "水军总闸读数（src/signals.py::signals），可缺"
 # 2026-12-01：§1.5 新加「谁受益 / 可点开复核的号」，两节都读全样本 `sample`。
@@ -408,10 +441,36 @@ EXTRA.setdefault("subject", {})["posts"] = "本卡证据帖（渲染画像/样�
 EXTRA.setdefault("subject", {})["uid"] = "卡片编号（可见行与 sidecar 用）"
 EXTRA.setdefault("buzz", {})["cross"] = ("spam 线近 7 天对同一词条的报警（n/checked/day/hit_by/coverage/seg/cross_n/signals），用来交叉核对「未发现协同」是不是分母不够")
 
+def dup_literal_keys(path: "Path | None" = None) -> list[str]:
+    """`EXTRA` 字面量里重复的顶层键（2026-12-10 事故：`"buzz"` 写了 3 次，
+    后一份静默覆盖前一份，于是「登记了却报未声明」）。已用 `buzz#0/#1` 合并，
+    这里留一道闸，防止以后再加一个 `"buzz": {…}` 又把它盖掉。"""
+    import ast as _ast
+
+    src = (path or Path(__file__)).read_text(encoding="utf-8")
+    tree = _ast.parse(src)
+    for node in tree.body:
+        if isinstance(node, _ast.AnnAssign) and getattr(node.target, "id", "") == "EXTRA":
+            d = node.value
+            if not isinstance(d, _ast.Dict):
+                continue
+            seen, dup = set(), []
+            for k in d.keys:
+                if isinstance(k, _ast.Constant) and isinstance(k.value, str):
+                    if k.value in seen:
+                        dup.append(k.value)
+                    seen.add(k.value)
+            return dup
+    return []
+
+
 def check() -> tuple[dict[str, list[str]], list[str]]:
     """返回（{卡型: [未声明键]}，其他问题）。"""
     bad: dict[str, list[str]] = {}
     problems: list[str] = []
+    for k in sorted(set(dup_literal_keys())):
+        problems.append("EXTRA 字面量里有重复键 %r —— 后一份会静默覆盖前一份，请改成 %r"
+                        % (k, k + "#N"))
     for kind, mod in PL.KINDS.items():
         f = SRC_DIR / (mod.rsplit(".", 1)[-1] + ".py")
         if not f.exists():                       # subject 在 src/evidence/ 下，不在 sources/

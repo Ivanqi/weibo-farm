@@ -51,6 +51,9 @@ import os
 import sys
 
 NL = "\n"
+# 情绪结构段的插入位（2026-12-10）：卡体里出现这个标记，情绪段就填到那儿；
+# 没有标记的卡追加在末尾。标记本身永远不留在成品卡上。
+_MOOD_SLOT = "<!-- MOOD_SLOT -->"
 
 KINDS: dict[str, str] = {
     "buzz": "src.evidence.sources.buzz",
@@ -320,10 +323,19 @@ def render(kind: str, data: dict, **over) -> str:
             _m = data.get("mood") or _RC.mood(_rows)
             _mb = _RC.mood_block(_m, _lbl)
             if _mb:
-                body = body + "\n" + _mb
+                # 2026-12-10：卡上可以指定插入位置（`<!-- MOOD_SLOT -->`）。
+                # buzz 卡把它放在「因果假设账本」后面 —— 解释族说「谁在给什么原因」，
+                # 情绪结构说「这批人什么立场」，两段挨着才有意义。
+                if _MOOD_SLOT in body:
+                    body = body.replace(_MOOD_SLOT, _mb)
+                else:
+                    body = body + "\n" + _mb
     except Exception as _e:  # noqa: BLE001
         print("情绪结构段跳过：%r" % (_e,), file=sys.stderr)
         _safe.skip('pipeline.py:280', _e)
+    # 无论有没有情绪段，标记都不能留在卡上（它是给渲染器看的，不是给读者的）
+    if _MOOD_SLOT in body:
+        body = body.replace(_MOOD_SLOT + "\n", "").replace(_MOOD_SLOT, "")
     if _pol:
         body = _pol + NL + NL + body.lstrip()
     # 呈现层自检（借 SRE）：不可行动的卡不该落盘。写不出「读完能做什么」就把它标死，

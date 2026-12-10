@@ -210,6 +210,9 @@ def ledger(rows, limit: int = 400, db=None, word: str = "") -> dict:
         "hyp": hyp,
         "presence": presence(rows, limit=limit),
         "mined": mined(rows, limit=limit),
+        # A（2026-12-10）：本样本里**没有重复**的解释也要能列（每条只说一次是常态）。
+        # 只取 3 条：它们的用途是让读者看到「理由长什么样」，不是统计。
+        "mined1": mined(rows, limit=limit, top=3, min_n=1),
         "missing": missing(rows, limit=limit),
         "order": order(rows, limit=limit),
         "imply": implications(rows, limit=limit),
@@ -340,7 +343,7 @@ def _similar(a: str, b: str, min_shared: int = 6) -> bool:
     return len(ga & gb) / len(ga | gb) >= 0.45
 
 
-def mined(rows, limit: int = 400, top: int = 5) -> list[dict]:
+def mined(rows, limit: int = 400, top: int = 5, min_n: int = 2) -> list[dict]:
     """把「因为/由于…」后面的短语抽出来聚类，得到**语料自己的解释族**。
 
     与 HYPS 的区别：HYPS 是人写的五条（只适配人事任免）；这里是数据长的，
@@ -373,7 +376,7 @@ def mined(rows, limit: int = 400, top: int = 5) -> list[dict]:
                 buckets.append({"key": cl, "n": 1, "first": t,
                                 "first_name": r.get("name") or "", "first_kind": kind,
                                 "samples": [sent[:80]]})
-    out = [b for b in buckets if b["n"] >= 2]
+    out = [b for b in buckets if b["n"] >= max(1, min_n)]
     out.sort(key=lambda b: (-b["n"], b["key"]))
     return out[:top]
 
@@ -468,11 +471,11 @@ def lines(led: dict, cap: int = 3) -> list[str]:
             _out += ["", "这些帖只在描述现象，没有解释原因 —— 这本身是结论。"]
         _out.append("")
         _md = led.get("mined") or []
-        # 有「解释族」（数据驱动、带评论通道）时不再印旧的 mined 表：
-        # 两张表内容重叠，且旧表的 key 是半句话，读者会以为两个结论（2026-12-06）。
-        if _md and not (led.get("families") or []):
-            from src.times import fmt as _f
-            _out.append("**语料里长出来的解释**（出现 ≥2 次的才列）：")
+        # A（2026-12-10）：原来这里是 `if _md and not families` —— 而 `families`
+        # 里只有跨卡池的旧说法，于是「本样本里真出现过的解释」被池子挡住了，
+        # 卡上只剩一堆 12-08 的碎片。mined 才是本样本的东西，无条件印。
+        if _md:
+            _out.append("**语料里长出来的解释**（本样本里出现 ≥2 次的才列）：")
             _out.append("")
             _out.append("| 解释 | 出现 | 最早 | 谁先说 |")
             _out.append("|---|---|---|---|")
@@ -486,6 +489,21 @@ def lines(led: dict, cap: int = 3) -> list[str]:
                 if b.get("samples"):
                     _out.append("> %s" % b["samples"][0])
                     _out.append("")
+        elif pre.get("n_expl"):
+            # 样本里有因果句，但没有任何一条说法重复出现 —— 这是常态（每条只说一次）。
+            # 空着会让读者以为「没人给原因」，把 3 条原始理由印出来（A，2026-12-10）。
+            _one = led.get("mined1") or []
+            if _one:
+                _out.append("**这批人各自给的原因**（没有一条重复出现 ≥2 次）：")
+                _out.append("")
+                _out.append("| 谁 | 说了什么 |")
+                _out.append("|---|---|")
+                for b in _one[:3]:
+                    _out.append("| %s（%s） | %s |"
+                                % (b.get("first_name") or "未署名",
+                                   b.get("first_kind") or "未知",
+                                   (b.get("samples") or [b["key"]])[0][:60]))
+                _out.append("")
         _HEAD = _out
     # 解释族（数据驱动）优先于「预设假设族」：后者只在用户显式放了
     # `data/causal_priors.json` 时才印（2026-12-06 从硬编码降级为先验）。
@@ -493,26 +511,40 @@ def lines(led: dict, cap: int = 3) -> list[str]:
     if _fams:
         _raw_n = len(_fams)
         try:
-            _fams = _render_fams_guard(_fams)
+            _all = _render_fams_guard(_fams)
         except Exception:
-            _fams = []
-        _HEAD += ["**解释族**（正文 + 评论里说「因为/由于…」的句子，≥2 次才列）：", "",
-                  "| 谁 | 说了什么原因 | 出现 | 最早 |",
-                  "|---|---|---|---|"]
-        for b in _fams[:6]:
-            _who = "%s（%s）" % (b.get("first_name") or "未署名",
-                                b.get("first_kind") or "未知")
-            _n = ("%d" % b["n"]) if b.get("n") else ("0（历史）" if b.get("from_pool") else "0")
-            _HEAD.append("| %s | %s | %s | %s |" % (
-                _who, b["key"][:40], _n,
-                ("≈" if b.get("first_approx") else "") + _fmt_t(b.get("first") or b.get("first_pool"))))
-        if not _fams:
+            _all = []
+        # A（2026-12-10）：`families` 里 **只有** 跨卡累积池的旧说法（`n=0, from_pool=True`），
+        # 本样本里重复出现的解释在 `mined` 里。原实现「有 families 就不印 mined」，
+        # 于是谷爱凌卡上 5 行全是 12-08/12-09 的残留碎片、还印「出现 0（历史）」，
+        # 而真正想回答的「这批人说因为什么」一句都没有。
+        # 现在：本样本（mined）优先成表；池子只留一行计数。
+        _fams = [b for b in _all if not b.get("from_pool") and int(b.get("n") or 0) >= 1]
+        _hist = [b for b in _all if b.get("from_pool") or int(b.get("n") or 0) < 1]
+        if _fams:
+            _HEAD += ["**解释族**（本样本里说「因为/由于…」的句子，≥1 次才列）：", "",
+                      "| 谁 | 说了什么原因 | 出现 | 最早 |",
+                      "|---|---|---|---|"]
+            for b in _fams[:6]:
+                _who = "%s（%s）" % (b.get("first_name") or "未署名",
+                                    b.get("first_kind") or "未知")
+                _HEAD.append("| %s | %s | %d | %s |" % (
+                    _who, b["key"][:40], int(b.get("n") or 0),
+                    ("≈" if b.get("first_approx") else "") + _fmt_t(b.get("first"))))
+        if _hist:
+            # 历史池只报数量与最早一条：它不是「这批人在说」，读者不该读成证据。
+            _h0 = min((b.get("first_pool") or b.get("first") for b in _hist
+                       if (b.get("first_pool") or b.get("first"))), default=None)
+            _HEAD += ["", "> 另有 **%d 条历史说法**（跨天累积池，本样本里 0 次，最早 %s），"
+                          "不参与本次判定；它们说明这类解释**过去有人说过**，不代表现在有人这么说。"
+                      % (len(_hist), _fmt_t(_h0))]
+        if not _all:
             # 全被判成碎片时要说出来：空表会让读者以为「没人给原因」（R2）
             _HEAD += ["", "> 解释族：抽到 %d 条说法，但没有一条是完整句子"
                           "（`三名年龄分别全文` 这类碎片直接丢弃），所以这张表为空 —— "
                           "**不是「没有人解释」**。" % _raw_n]
-        _st = _fams[0] if _fams else {}
-        if (_st.get("n_comments") or 0) == 0:
+        _st = _fams[0] if _fams else (_all[0] if _all else {})
+        if (led.get("presence") or {}).get("n_comments", 1) == 0:
             _HEAD += ["", "> 评论通道：这批帖的评论没采到（0 条）——"
                           "「评论区在支持还是反驳」这一列暂时是空的，不是「没人表态」。"]
         _HEAD.append("")

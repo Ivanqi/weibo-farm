@@ -80,7 +80,17 @@ def _row_ts(v) -> float:
         d = v if v.tzinfo else v.replace(tzinfo=CST)
         return float(d.timestamp())
     if isinstance(v, str):
-        return _from_str(v)
+        # 字符串数字先按 epoch 读：`hot_posts.when_ts` / `hot_items.ts` 在库里就是
+        # "1796896541.5" 这种形态（2026-12-10 实测）。之前只走 _from_str，日期格式
+        # 全不匹配 → 返回 0.0，于是「发布时刻」看起来像缺失（R7：缺失被当成没有）。
+        s = v.strip()
+        try:
+            f = float(s)
+        except ValueError:
+            f = None
+        if f is not None:
+            return f / 1000.0 if f > 1e11 else f
+        return _from_str(s)
     return 0.0
 
 
