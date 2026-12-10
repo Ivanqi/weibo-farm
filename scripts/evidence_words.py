@@ -725,7 +725,9 @@ def main() -> int:
     # 每条词 2 条帖 × 1 页转发 ≈ 2~4 个请求，画像 <= 12 个号（命中缓存就不发请求）。
     ap.add_argument("--layers", type=int, default=0, help="抓几条帖的转发链（0=不抓）")
     ap.add_argument("--demog", type=int, default=0, help="核几个号的性别/年龄/属地（0=不抓）")
-    ap.add_argument("--seed-comments", type=int, default=3, dest="seed_comments",
+    # 2026-12-11：3 → 6。情绪段门槛 50 条可判文本，实测 3 帖只够 17~38 条，
+    # 永远判「样本不足」；6 帖约 60~90 条，才够出比例（多 3 个请求/张卡）。
+    ap.add_argument("--seed-comments", type=int, default=6, dest="seed_comments",
                     help="给最热的几条锚点帖各抓 1 页评论入库（情绪段的分母；0=不抓）")
     args = ap.parse_args()
     # 交互式出卡：先给自己补 20 个令牌（见 src/ratelimit.py::burst 的注释）。
