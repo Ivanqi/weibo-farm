@@ -311,9 +311,13 @@ def mood_block(m: dict, label: str = "这些帖子") -> str:
     # 且它答不了「大家怎么想」——那不是信息，是噪声。
     if m.get("n", 0) < MIN_MOOD_N:
         # 注意括号：`"a" + "b" % t` 只对最后一个字符串做格式化，会抛 TypeError。
+        # 2026-12-11：提示原来写 `bash mongo.sh fill` —— 那条命令只补账号画像、不抓评论，
+        # 照着做也补不到样本。改成真能补到样本的那条（buzz 出卡时的 --comment-mids）。
         return ("## 情绪结构（样本不足）" + NL + NL
                 + ("> 只有 %d 条可判文本（门槛 %d 条），本节不给比例。"
-                   " 想要结论就把评论抓够（`bash mongo.sh fill`）。" % (m["n"], MIN_MOOD_N))
+                   " 补样本：`python -m scripts.evidence_buzz --word \"<词条>\" "
+                   "--pages 2 --comment-mids 10`（给前 10 条帖各抓 1 页评论）。"
+                   % (m["n"], MIN_MOOD_N))
                 + NL
                 + ("> 计数：负面 %d · 正面 %d · 未表态 %d。"
                    % (m.get("neg", 0), m.get("pos", 0), m.get("neu", 0)))
