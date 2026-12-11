@@ -154,3 +154,28 @@ def test_order_and_numbering_normalized_at_exit():
         t = h[3:].strip()
         nums.append(int(t.split(".", 1)[0]) if t[:1].isdigit() else 0)
     assert nums == list(range(1, len(nums) + 1)), nums
+
+
+def test_mood_merged_into_causal():
+    """情绪结构并进「因果账本」（2026-12-11 用户要求）：3 级标题、紧跟其小节之后。
+
+    两节同源（都来自评论/转发文字）：解释族=「他们在说为什么」，情绪结构=「他们站哪边」。
+    分成两段时读者要来回翻，还得自己对「是不是同一批人」。
+    """
+    data = _buzz_data()
+    data["mood_rows"] = [{"text": "丙"}]
+    data["causal"] = {"lines": ["### 因果账本（报道里的说法，不是本卡的因果判断）",
+                                "", "| 谁 | 说了什么原因 |", "|---|---|",
+                                "| 甲 | 乙 |", ""], "n_conn": 1}
+    data["mood"] = {"n": 60, "neg": 20, "pos": 20, "neu": 20, "neg_share": .5,
+                    "pos_share": .5, "neu_share": .34, "recognized": .6,
+                    "intensity_med": .3, "oppose_index": .2, "ver": "test-v1"}
+    body = PL.render("buzz", data)
+    assert "### 因果账本" in body, body[:400]
+    assert "### 情绪结构" in body, "情绪结构没有并进因果账本（还是 2 级标题或没出现）"
+    assert not [l for l in body.splitlines() if l.startswith("## ")
+                and "情绪结构" in l], "又出现独立段了"
+    i_c = body.index("### 因果账本")
+    i_m = body.index("### 情绪结构")
+    assert i_m > i_c and (i_m - i_c) < 1200, (i_c, i_m)
+    assert "同源" in body[i_m:i_m + 400], "没有说明「与上面的原因同源」"

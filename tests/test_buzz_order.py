@@ -69,12 +69,16 @@ def test_merge_first_what_to_watch_with_baseline():
     assert order[0].startswith("这一类热搜先看什么"), order
 
 
-def test_mood_after_causal():
-    md = _md("情绪结构（评论 80 条）", "同稿", "因果假设账本")
+def test_mood_no_longer_standalone():
+    """2026-12-11：情绪结构并进「因果账本」，不再单独成段（故 _ORDER 里没有它）。
+
+    真卡里它出现在 `### 因果账本` 之后、作为 3 级标题（插入在 pipeline 做，
+    见 tests/test_pipeline.py::test_mood_merged_into_causal）。这里只钉死
+    「reorder 不再把它当独立段安排位置」——若又冒出来，说明合并没生效。
+    """
+    md = _md("情绪结构（评论 80 条）", "同稿")
     order = _titles(BZ.reorder(md))
-    a = next(i for i, t in enumerate(order) if "因果假设账本" in t)
-    b = next(i for i, t in enumerate(order) if "情绪结构" in t)
-    assert b == a + 1, order
+    assert "情绪结构" not in "".join(order[:-1]), order
 
 
 def test_numbering_is_continuous():

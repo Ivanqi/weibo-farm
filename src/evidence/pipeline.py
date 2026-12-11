@@ -55,6 +55,32 @@ NL = "\n"
 # 没有标记的卡追加在末尾。标记本身永远不留在成品卡上。
 _MOOD_SLOT = "<!-- MOOD_SLOT -->"
 
+
+def _attach_after_h3(body: str, anchor: str, block: str, lead: str = "") -> str:
+    """把 `block` 插到「标题里含 anchor 的 `###` 小节」结尾，返回新正文；找不到返回 ""。
+
+    2026-12-11：buzz 卡要把情绪结构并进「因果账本」（`### 因果账本` 是结论下的
+    小节，不是 `##` 段），`_split_h2` 的段级合并管不到它，所以单独给一个小节级插入。
+    小节结束的位置 = 下一个 `##` / `###` 标题；插入后前后各留一个空行。
+    """
+    lines = (body or "").split(NL)
+    for i, ln in enumerate(lines):
+        if ln.startswith("### ") and anchor in ln:
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith(("## ", "### ")):
+                j += 1
+            ins = (block or "").rstrip(NL).split(NL)
+            if lead:
+                ins = [ins[0], "", lead] + ins[1:]
+            head = lines[:j]
+            while head and not head[-1].strip():
+                head.pop()
+            tail = lines[j:]
+            while tail and not tail[0].strip():
+                tail.pop(0)
+            return NL.join(head + [""] + ins + ([""] + tail if tail else [])) + NL
+    return ""
+
 KINDS: dict[str, str] = {
     "buzz": "src.evidence.sources.buzz",
     "claim": "src.evidence.sources.claim",
@@ -322,10 +348,23 @@ def render(kind: str, data: dict, **over) -> str:
             from src.evidence import reactions as _RC
             _m = data.get("mood") or _RC.mood(_rows)
             _mb = _RC.mood_block(_m, _lbl)
-            if _mb:
+            _placed = False
+            if kind == "buzz" and _mb:
+                # 2026-12-11（用户要求）：情绪结构**并进「因果账本」**，不单独成段。
+                # 理由：两者同源 —— 解释族是「他们在说为什么」，情绪结构是「他们站哪边」，
+                # 都来自评论/转发文字；分成两段读者要来回翻，还得自己对齐「同一批人」。
+                # 并进去时降为 3 级标题，成为「结论」下的小节，紧跟在解释族后面。
+                _mb3 = _RC.mood_block(_m, _lbl, level=3)
+                if _mb3:
+                    _nb = _attach_after_h3(
+                        body, "因果账本", _mb3,
+                        "> 与上面的「解释族」同源：都来自评论/转发文字 —— "
+                        "上面是「他们在说为什么」，这里是「他们站哪边」。")
+                    if _nb:
+                        body = _nb
+                        _placed = True
+            if _mb and not _placed:
                 # 2026-12-10：卡上可以指定插入位置（`<!-- MOOD_SLOT -->`）。
-                # buzz 卡把它放在「因果假设账本」后面 —— 解释族说「谁在给什么原因」，
-                # 情绪结构说「这批人什么立场」，两段挨着才有意义。
                 if _MOOD_SLOT in body:
                     body = body.replace(_MOOD_SLOT, _mb)
                 else:

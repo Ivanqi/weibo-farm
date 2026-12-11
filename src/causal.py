@@ -429,6 +429,10 @@ def _fam_ok(s: str) -> bool:
         return False
     if not re.search(r"[\u4e00-\u9fa5]", s):
         return False
+    if "#" in s:
+        # 2026-12-11：实卡出现 `岚图梦想家#`（话题标签被截断的尾巴）当成解释族，
+        # 还标「出现 13 次」——标签不是一句解释。带 `#` 的一律不是句子。
+        return False
     if any(j in s for j in _FAM_JUNK):
         return False
     if re.fullmatch(r"[\d\s\.\-年月日%]+", s):

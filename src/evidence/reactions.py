@@ -303,8 +303,14 @@ def baseline(db, topic: str, days: int = BASE_DAYS, min_n: int = BASE_MIN):
             "hi": round(vals[min(len(vals) - 1, (3 * len(vals)) // 4)], 3)}
 
 
-def mood_block(m: dict, label: str = "这些帖子") -> str:
-    """把 mood() 渲染成卡上一段（没有数据就返回空串，让上层不印）。"""
+def mood_block(m: dict, label: str = "这些帖子", level: int = 2) -> str:
+    """把 mood() 渲染成卡上一段（没有数据就返回空串，让上层不印）。
+
+    `level` 决定标题层级：默认 2（独立一段）。buzz 卡把这一节**并进「因果账本」**
+    （2026-12-11 用户要求：两者同源——解释族是「他们在说为什么」，情绪结构是
+    「他们站哪边」，都来自评论/转发文字），并进去时用 3，成为结论下的一个小节。
+    """
+    H = "#" * max(2, int(level or 2))
     if not MOOD_ENABLED or not m or not m.get("n"):
         return ""
     # 识别率太低就不印（2026-12-07）：6% 识别率的段落只会让人怀疑整张卡，
@@ -313,7 +319,7 @@ def mood_block(m: dict, label: str = "这些帖子") -> str:
         # 注意括号：`"a" + "b" % t` 只对最后一个字符串做格式化，会抛 TypeError。
         # 2026-12-11：提示原来写 `bash mongo.sh fill` —— 那条命令只补账号画像、不抓评论，
         # 照着做也补不到样本。改成真能补到样本的那条（buzz 出卡时的 --comment-mids）。
-        return ("## 情绪结构（样本不足）" + NL + NL
+        return (H + " 情绪结构（样本不足）" + NL + NL
                 + ("> 只有 %d 条可判文本（门槛 %d 条），本节不给比例。"
                    " 补样本：`python -m scripts.evidence_buzz --word \"<词条>\" "
                    "--pages 2 --comment-mids 10`（给前 10 条帖各抓 1 页评论）。"
@@ -328,7 +334,7 @@ def mood_block(m: dict, label: str = "这些帖子") -> str:
         # 空结果≠失败（R2），但也≠无事发生：把原因写在卡上。
         # 2026-12-09：补上计数 —— 不给比例，也要让人看到「看过多少条、其中多少有表态」，
         # 否则读者无法判断是「没人说话」还是「我们没看懂」。
-        return ("## 情绪结构（不给比例）" + NL + NL
+        return (H + " 情绪结构（不给比例）" + NL + NL
                 + ("> 样本 %d 条，其中**作者表了态**的只有 %.0f%%（门槛 %.0f%%）——"
                    "这批文本多是新闻通稿、纯转述或空壳转发，给不出「大家怎么想」。"
                    % (m["n"], m.get("recognized", 0) * 100, MIN_RECOGNIZED * 100))
@@ -337,7 +343,7 @@ def mood_block(m: dict, label: str = "这些帖子") -> str:
                    "占比不印是因为分母太小，差几条就翻倍）。"
                    % (m.get("neg", 0), m.get("pos", 0), m.get("neu", 0)))
                 + NL)
-    L = ["## 情绪结构（%s %d 条）" % (label, m["n"]), ""]
+    L = [H + " 情绪结构（%s %d 条）" % (label, m["n"]), ""]
     L.append("| 项 | 值 |")
     L.append("|---|---|")
     _neg_ci = m.get("neg_ci")
