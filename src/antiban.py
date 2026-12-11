@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 from src import safe as _safe
+from src import filelock as _FL
 
 import hashlib
 import json
@@ -173,20 +174,44 @@ class AccountStore:
     def __init__(self, path: Path):
         self.path = path
         self.accounts: dict[str, AccountState] = {}
+        self._seen: dict[str, dict] = {}      # 上次读/写时磁盘上的样子（算脏字段用）
         self._load()
 
-    def _load(self) -> None:
+    def _read_disk(self) -> dict[str, dict]:
+        """读磁盘上的账号文件 → `{uid: 原始 dict}`。读不到/损坏都返回空，但要说清原因。
+
+        为什么单独抽出来：`save()` 也要读（合并前先看别人写了什么），两处对「文件不存在」
+        「损坏」「被占用」的处理必须一致（R4）。
+        """
         if not self.path.exists():
-            return
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            log.error("账号文件损坏，跳过加载: %s", self.path)
-            return
+            return {}
+        raw = None
+        for i in range(6):
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                break
+            except PermissionError:
+                # Windows：另一个进程正在 replace 它，读会被拒（共享冲突）。
+                # 这不是「文件坏了」，退避重试即可。
+                if i >= 5:
+                    log.warning("账号文件被占用，本次按空文件处理: %s", self.path)
+                    return {}
+                time.sleep(0.1 * (i + 1))
+            except json.JSONDecodeError:
+                log.error("账号文件损坏，跳过加载: %s", self.path)
+                return {}
         items = raw.get("accounts", raw) if isinstance(raw, dict) else raw
         if isinstance(items, dict):
             items = list(items.values())
-        for it in items:
+        out: dict[str, dict] = {}
+        for it in items or []:
+            uid = str(it.get("uid") or "")
+            if uid:
+                out[uid] = it
+        return out
+
+    def _load(self) -> None:
+        for uid, it in self._read_disk().items():
             try:
                 st = AccountState(**{k: v for k, v in it.items()
                                      if k in AccountState.__dataclass_fields__})
@@ -194,27 +219,77 @@ class AccountStore:
             except TypeError as e:
                 _safe.skip('antiban.py:193', e)
                 log.warning("账号记录字段异常，跳过: %s (%s)", it.get("uid"), e)
+        # 记下「磁盘上原本长什么样」，save() 用它算「本进程改过哪些字段」。
+        self._seen = {uid: dict(doc) for uid, doc in
+                      ((u, asdict(a)) for u, a in self.accounts.items())}
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": 1, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                   "accounts": [asdict(a) for a in self.accounts.values()]}
-        # 2026-12-11：runner 与常驻 monitor 会同时保存，原来共用一个 `accounts.tmp` ——
-        # 一个进程刚写完 tmp、另一个把它覆盖，先到的 `replace` 就报 WinError 5，
-        # 那一轮健康分/信用/冷却全丢（今晚 18:37 评论档踩到，日志里是
-        # `PermissionError: accounts.tmp -> accounts.json`）。改成每个进程自己的临时名 + 重试。
-        tmp = self.path.with_name("%s.%d.tmp" % (self.path.stem, os.getpid()))
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        for i in range(6):
-            try:
-                tmp.replace(self.path)
-                return
-            except PermissionError as e:                      # 目标文件被别的进程短暂占用
-                if i >= 5:
-                    _safe.skip("antiban.save", e)
-                    log.warning("账号状态保存失败（文件被占用）：%s", e)
-                    return
-                time.sleep(0.15 * (i + 1))
+        """落盘 —— 按**字段**合并，不是整份覆盖。
+
+        第一性原理：这个文件有多个进程在写（runner、常驻 monitor、一次性脚本），
+        而它承载的是**各账号各自的计数器**。整份覆盖等于「谁最后写谁说话」：两个进程
+        改不同字段（一个改健康分、一个改信用）会互相抹掉。这一点在 2026-12-11 之前
+        一直存在，只是没被看见 —— 覆盖失败时 Windows 先抛出 WinError 5 把问题盖住了。
+
+        于是：拿跨进程锁 → 读磁盘 → 只把「本进程改过的字段」写回去 → 原子替换。
+        「改过」= 与上次读/写时的快照（`_seen`）不同。别的进程改过、我们没动的字段
+        保持磁盘值（并回填到内存，避免下一次保存把旧值写回去）。
+
+        Windows 上「替换一个正被别的进程读的文件」仍可能 100ms 内失败（杀软/读句柄），
+        所以替换本身带退避重试；真失败就保留 `.tmp` 并告警 —— 数据可人工恢复，
+        不静默丢（R2）。
+        """
+        cur = {uid: asdict(st) for uid, st in self.accounts.items()}
+        dirty: dict[str, dict] = {}
+        for uid, doc in cur.items():
+            old = self._seen.get(uid) or {}
+            dif = {k: v for k, v in doc.items() if old.get(k) != v}
+            if dif:
+                dirty[uid] = dif
+        if self._seen and not dirty:
+            return                                  # 没改动就不写，少一次锁竞争
+
+        with _FL.locked(self.path) as lk:
+            disk = self._read_disk()
+            for uid, dif in dirty.items():
+                base = dict(disk.get(uid) or {})
+                base.update(dif)
+                base["uid"] = uid
+                disk[uid] = base
+            payload = {"version": 1, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                       "accounts": list(disk.values())}
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # 临时文件名带 pid：两个进程同时写也不会互相覆盖同一个 .tmp
+            tmp = self.path.with_name("%s.%d.tmp" % (self.path.stem, os.getpid()))
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+            for i in range(6):
+                try:
+                    tmp.replace(self.path)
+                    break
+                except PermissionError as e:
+                    if i >= 5:
+                        _safe.skip("antiban.save", e)
+                        log.warning("账号状态保存失败（文件被占用），已保留 %s：%s", tmp, e)
+                        return
+                    time.sleep(0.15 * (i + 1))
+            # 内存与磁盘对齐：我们没动的字段取磁盘值（否则下一次保存会把别的进程的写入盖掉）
+            for uid, doc in disk.items():
+                st = self.accounts.get(uid)
+                if st is None:
+                    continue
+                dif = dirty.get(uid) or {}
+                for k, v in doc.items():
+                    if k in dif or k not in AccountState.__dataclass_fields__:
+                        continue
+                    try:
+                        setattr(st, k, v)
+                    except (AttributeError, TypeError) as e:
+                        _safe.skip("antiban.adopt", e)
+            self._seen = {uid: dict(doc) for uid, doc in disk.items()}
+            if not lk.acquired:
+                # 抢占放行（stale_s 到点）：写是写了，但要留痕 —— 下一次遇到文件异常先看这里
+                log.warning("账号状态保存未拿到锁（超时放行），可能有并列写入: %s", self.path)
 
     def add(self, uid: str, **kw) -> AccountState:
         st = self.accounts.get(uid) or AccountState(uid=uid)

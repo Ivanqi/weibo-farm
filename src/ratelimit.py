@@ -146,43 +146,20 @@ def _save(state: dict) -> None:
 
 
 class _Lock:
-    """跨进程互斥：Windows 用 `msvcrt.locking`，POSIX 用 `fcntl.flock`。
+    """跨进程互斥 —— 实现搬到 `src/filelock.py`（账号状态也用同一把锁，R4 一处实现）。
 
-    不用「独占创建 + 删除」那套：那需要锁文件本身被删/重建，而删文件在 Windows 上
-    与并发打开抢共享冲突；锁柄常开则没有这一步。
+    这里保留类名与 `with _Lock():` 的调用形态，行为不变：
+    拿不到锁最多等 `LOCK_STALE_S` 秒，然后放行（宁可这一次可能超发，也不堵死采集）。
     """
 
-    def __enter__(self) -> "_Lock":
-        p = _lock_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        self.f = open(p, "a+b")
-        deadline = time.time() + LOCK_STALE_S
-        while True:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-                    self.f.seek(0)
-                    msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except OSError:
-                if time.time() > deadline:
-                    return self          # 抢占：宁可这一次可能超发，也不要让采集卡死
-                time.sleep(0.02)
+    def __enter__(self):
+        from src.filelock import FileLock
+        self._lk = FileLock(_lock_path(), stale_s=LOCK_STALE_S)
+        self._lk.__enter__()
+        return self
 
     def __exit__(self, *exc) -> None:
-        try:
-            if os.name == "nt":
-                import msvcrt
-                self.f.seek(0)
-                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.f.fileno(), fcntl.LOCK_UN)
-        finally:
-            self.f.close()
+        self._lk.__exit__(*exc)
 
 
 def _refill(slot: dict, name: str, state: dict, now: float) -> dict:
