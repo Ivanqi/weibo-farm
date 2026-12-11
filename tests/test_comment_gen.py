@@ -20,6 +20,11 @@ if str(ROOT) not in sys.path:
 
 from src import comment_gen as CG                              # noqa: E402
 
+# 2026-12-11：评论生成现在带「风格 + 已发文本」记忆（data/.comment_styles.json）。
+# 测试必须关掉记忆：否则用例之间互相污染（第二条被第一条判成重复），
+# 还会把测试里的假评论写进真实台账。记忆本身由 tests/test_comment_memory.py 单独验。
+os.environ["COMMENT_MEMORY"] = "0"
+
 
 class _Env:
     """临时设置/删除环境变量，退出时还原。"""

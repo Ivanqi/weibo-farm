@@ -89,6 +89,15 @@ class ContentGen:
                 text = text.rstrip("。！!. ") + random.choice(["。", "～", "！", "…"])
             ok, why = self.guard.check(text)
             if ok:
+                # 2026-12-11：池子只有 200 多条，随机抽会在一天之内反复发出同一句
+                # （「重复率太高」是平台折叠的直接嫌疑）。查重与记忆统一走
+                # comment_gen 那一份实现（R4），不在这里另写一套。
+                from . import comment_gen as CG
+                dup = CG._near_dup(text)
+                if dup:
+                    why = dup
+                    continue
+                CG._remember("", text)
                 return text, "ok"
         return None, f"连续 {max_tries} 次未生成合规内容（最后一次: {why}）"
 

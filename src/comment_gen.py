@@ -82,14 +82,19 @@ PERSONAS = {
         "用对方的逻辑往下推一步，推到他自己也不认的地方（归谬，不点名不骂人）",
         "先顺着夸一句，紧接着把那个夸奖变成反问，让人回味过来是在戳",
         "假装认真求解，问一个对方答不上来的具体细节",
-        "用一句「那照这么说」把对方观点接过去，接出一个更极端的结论",
+        "把对方的标准套回他自己的例子上，看他过不过得去",
+        "只承认他那半句，再问剩下那半句怎么办",
+        "用一个更极端的结论回敬（不许用固定句式开头）",
     ],
 }
 
+# 2026-12-11：这两行原来直接教了「再用「那照这么说」」——模型照着写，连发三条全是
+# 同一个开头，三条在平台上都没进前三页（判据：翻页找不到 = 内容太模板）。
+# 提示词只给**手法**、不给**句式**；句式多样性交给 _pick_style 的记忆机制。
 PERSONA_HINT = """这一条要带「串子」味：**用对方自己的逻辑推到荒谬处，再把话递回去**。
-先认可他的前半句，再用「那照这么说」推到一个他也不会认的结论；
-或者假装很认真地问一个他答不上来的细节。语气可以欠一点，但不许骂人、
-不许编数字、不许冒充对方阵营去陈述假事实——串子靠逻辑让人接不住，不靠脏话。"""
+可以用归谬、可以把他的标准套回他自己、可以假装很认真地问一个细节。
+语气可以欠一点，但不许骂人、不许编数字、不许冒充对方阵营去陈述假事实。
+**不要用固定句式开头**：别每条都是「那照这么说」这一腔，换个说法接他的话。"""
 
 
 def persona() -> str:
@@ -110,6 +115,135 @@ def persona() -> str:
 
 def _styles_for(p: str) -> list[str]:
     return STYLES + (PERSONAS.get(p) or [])
+
+
+# ── 风格记忆（2026-12-11）────────────────────────────────────────────────
+# 事故：三条评论全是「照这么说」开头，三条在平台上都没进前三页（翻页找不到）。
+# 根因不是模型不会换腔，是**没人记得上一条用了什么**：style 每轮 random.choice，
+# 一条任务 3 次里连中同一个风格的概率并不低，加上提示词里正好教了那个句式。
+# 做法：把「最近用过的风格 + 最近发出去的评论」落到 data/.comment_styles.json；
+# 选风格时排除最近 3 个；写出来的评论若「开头与最近两条同前四字」或
+# 「与最近 20 条 3-gram Jaccard ≥0.5」→ 判重复，重写。
+_STATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                      "data", ".comment_styles.json")
+_KEEP_STYLES = 8
+_KEEP_TEXTS = 20
+
+
+def _enabled() -> bool:
+    """`COMMENT_MEMORY=0` 关掉记忆（测试必须关：否则用例之间互相污染，
+    还会把测试里的假评论写进真实台账）。"""
+    return os.environ.get("COMMENT_MEMORY", "1") != "0"
+
+
+def _load_state() -> dict:
+    if not _enabled():
+        return {}
+    try:
+        with open(_STATE, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except FileNotFoundError:
+        # 第一次跑：拿已经发出去的历史当种子，否则新进程第一天会把昨天说过的话
+        # 再说一遍（`data/commented.jsonl` 是发出去的台账，字段名是 content）。
+        return _seed_state()
+    except Exception as e:                             # noqa: BLE001
+        from src.safe import skip as _s
+        _s(__file__, e)
+        return {}
+
+
+def _seed_state() -> dict:
+    p = os.path.join(os.path.dirname(_STATE), "commented.jsonl")
+    texts: list[str] = []
+    try:
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    t = (json.loads(line).get("content") or "").strip()
+                except ValueError:
+                    continue
+                if t:
+                    texts.append(t)
+    except FileNotFoundError:
+        return {}
+    except Exception as e:                             # noqa: BLE001
+        from src.safe import skip as _s
+        _s(__file__, e)
+        return {}
+    return {"styles": [], "texts": texts[-_KEEP_TEXTS:], "seeded": True}
+
+
+def _save_state(st: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(_STATE), exist_ok=True)
+        tmp = _STATE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False)
+        os.replace(tmp, _STATE)
+    except Exception as e:                             # noqa: BLE001
+        from src.safe import skip as _s
+        _s(__file__, e)
+
+
+def _pick_style(p: str) -> str:
+    """挑一个「最近没用过」的写法；候选太少时不排除（宁可重复也不能只剩一个）。"""
+    cands = _styles_for(p)
+    if not cands:
+        return ""
+    recent = [s for s in (_load_state().get("styles") or []) if isinstance(s, str)]
+    if len(recent) >= 3 and len(cands) > 4:
+        blocked = set(recent[-3:])
+        rest = [s for s in cands if s not in blocked]
+        if rest:
+            cands = rest
+    return random.choice(cands)
+
+
+def _remember(style: str, comment: str) -> None:
+    """记下「用了哪个写法、发出去哪句话」。"""
+    if not _enabled():
+        return
+    st = _load_state()
+    styles = [s for s in (st.get("styles") or []) if isinstance(s, str)]
+    texts = [t for t in (st.get("texts") or []) if isinstance(t, str)]
+    if style:
+        styles = (styles + [style])[-_KEEP_STYLES:]
+    if comment:
+        texts = (texts + [comment])[-_KEEP_TEXTS:]
+    st.update({"styles": styles, "texts": texts, "at": time.time()})
+    _save_state(st)
+
+
+def _grams(s: str, n: int = 3) -> set[str]:
+    s = re.sub(r"\s+", "", s or "")
+    return {s[i:i + n] for i in range(max(0, len(s) - n + 1))}
+
+
+def _near_dup(comment: str) -> str | None:
+    """与最近发出去的话太像 → 返回原因。"""
+    texts = [t for t in (_load_state().get("texts") or []) if isinstance(t, str) and t]
+    if not texts:
+        return None
+    head = re.sub(r"\s+", "", comment or "")[:4]
+    if head:
+        for t in texts[-2:]:
+            if re.sub(r"\s+", "", t)[:4] == head:
+                return "开头与最近发过的一样（%s…）" % head
+    g = _grams(comment)
+    if not g:
+        return None
+    for t in texts:
+        tg = _grams(t)
+        if not tg:
+            continue
+        j = len(g & tg) / len(g | tg)
+        if j >= 0.5:
+            return "与最近发过的一条太像（重合 %.0f%%）" % (j * 100)
+    return None
 
 
 def _system() -> str:
@@ -270,12 +404,12 @@ def compose(post_text: str, author: str = "", retries: int = 3,
 
     _persona = persona()
     body = text[:600]
-    best: tuple[int, str, str, str] | None = None
+    best: tuple[int, str, str, str, str] | None = None
     last = ""
     tries = 0
     while tries < max(1, retries) and (best is None or tries < pick):
         tries += 1
-        style = random.choice(_styles_for(_persona))
+        style = _pick_style(_persona)
         try:
             c, anchor, stance, gist = _ask(body, author, style, timeout)
         except Exception as e:  # noqa: BLE001
@@ -291,19 +425,22 @@ def compose(post_text: str, author: str = "", retries: int = 3,
         why = _reject(c, text)
         if not why and _persona == "chuanzi" and _TROLL_BAD.search(c):
             why = "串子不许编来历/数字（会变成造谣）"
+        if not why:
+            why = _near_dup(c)
         if why:
             last = f"{why}: {c}"
             log.info("  评论不合规（%s），重写", last[:60])
             continue
         sc = _score(c)
         if best is None or sc > best[0]:
-            best = (sc, c, anchor, stance)
+            best = (sc, c, anchor, stance, style)
         if best[0] >= 6:      # 已经很够了，不必再花 token
             break
 
     if best is None:
         return None, last or "未知失败"
-    sc, c, anchor, stance = best
+    sc, c, anchor, stance, style = best
+    _remember(style, c)
     return c, f"ok（分{sc}·锚点: {anchor or '未给'}｜立场: {stance or '未给'}）"
 
 
@@ -314,7 +451,11 @@ def compose_best(post_text: str, author: str = "", timeout: int = 20,
 
 
 def fallback_pool_only(hint: str = "") -> str:
-    """极小兜底：模型不可用时，至少别说「说得好」。"""
+    """极小兜底：模型不可用时，至少别说「说得好」。
+
+    兜底句也要进记忆 —— 否则连续回落时同样的五句会被反复发出去（合并进
+    「重复率太高」这条线一起管）。
+    """
     pool = [
         "这个角度我倒是没想到",
         "看到这里停了一下",
@@ -322,4 +463,10 @@ def fallback_pool_only(hint: str = "") -> str:
         "这事儿我也遇到过",
         "第一次知道还有这种说法",
     ]
-    return random.choice(pool)
+    # 先把最近用过的兜底句剔掉，再抽；全用过了才允许重复
+    st = _load_state()
+    used = [t for t in (st.get("texts") or []) if isinstance(t, str)]
+    rest = [p for p in pool if p not in used] or pool
+    s = random.choice(rest)
+    _remember("", s)
+    return s
