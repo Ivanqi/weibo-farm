@@ -58,6 +58,58 @@ def _w(s: str, width: int) -> str:
     return str(s) + " " * max(0, width - n)
 
 
+# 数据面探针（2026-12-11）。心跳只证明「进程在跑」，不证明「数据在长」：
+# 昨夜 hot 静默 11.5 小时（快照间隔 695 分钟），而 hot_all 每 20 秒一次心跳、
+# sched 全程报 ok —— 因为它在「没到点」时按设计发 items=None，不参与零产出判定
+# （R7 的副作用）。所以对**有明确落地集合**的插件再补一条数据面判据：
+# 集合里最新一行超过 max_age 就报 silent。阈值取「正常周期 × 3~4」，避开慢一轮。
+DATA_PROBES = {
+    "hot":      {"coll": "hot_posts",  "field": "ts",         "max_age": 3600,  "what": "热搜帖"},
+    "monitor":  {"coll": "posts",      "field": "fetched_at", "max_age": 7200,  "what": "议题帖"},
+    "cascade":  {"coll": "post_stats", "field": "at",         "max_age": 7200,  "what": "级联采样"},
+    "comments": {"coll": "comments",   "field": "fetched_at", "max_age": 10800, "what": "评论"},
+}
+
+
+def _age_of(v, now: float) -> float | None:
+    """把「时间戳」折算成秒龄。库里两种存法都有：epoch 浮点 / naive UTC datetime。"""
+    if isinstance(v, (int, float)):
+        return max(0.0, now - float(v))
+    if isinstance(v, datetime):
+        t = v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
+        return max(0.0, now - t.timestamp())
+    return None
+
+
+def probe_data(name: str, now: float) -> tuple[str, str]:
+    """查数据面：`("ok"|"silent"|"unknown", 说明)`。没配探针的插件一律 ok。"""
+    p = DATA_PROBES.get(name)
+    if not p:
+        return "ok", ""
+    try:
+        from src.mongo_store import MongoStore, as_db, default_db, default_uri
+
+        db = as_db(MongoStore(default_uri(), default_db()))
+        f, cut = p["field"], now - float(p["max_age"])
+        # 两种存法都试，谁命中用谁 —— 别按集合名硬编码类型，换集合就错。
+        newest = None
+        for q in ({f: {"$gte": cut}},
+                  {f: {"$gte": datetime.fromtimestamp(cut, timezone.utc).replace(tzinfo=None)}}):
+            d = db[p["coll"]].find_one(q, {f: 1, "_id": 0}, sort=[(f, -1)])
+            if d and d.get(f) is not None:
+                newest = d.get(f)
+                break
+        if newest is None:
+            return "silent", "%s 超过 %s 没有新行" % (p["what"], _ago(p["max_age"]))
+        age = _age_of(newest, now)
+        if age is None:
+            return "ok", ""
+        return "ok", "%s 最新 %s 前" % (p["what"], _ago(age))
+    except Exception as e:  # noqa: BLE001
+        safe.skip(__file__, e)
+        return "unknown", "数据面探针失败：%s" % type(e).__name__
+
+
 def _ago(sec: float) -> str:
     if sec < 90:
         return f"{sec:.0f}s"
@@ -75,6 +127,15 @@ def cmd_status(as_json: bool = False) -> int:
     for name, cfg in PLUGINS.items():
         b = beats.get(name) or {}
         state, why = HB.judge(b, now, cfg["stale_after"], cfg["zero_rounds"])
+        # 心跳说 ok 还不够：再问一句「数据在长吗」（2026-12-11 起）。
+        if state == "ok":
+            dstate, dwhy = probe_data(name, now)
+            if dstate == "silent":
+                state, why = "silent", dwhy
+            elif dwhy:
+                # 心跳正常时把「数据面最新一条多久前」并进去：这一列原来只说明心跳，
+                # 读者要自己再去库里确认有没有东西在长。
+                why = why + " · " + dwhy
         # 静默时段（例如深夜不跑评论）：不报异常，但仍显示状态，免得「不报警」被当成「没问题」
         q = cfg.get("quiet")
         if q and state in ("absent", "stale"):
@@ -143,6 +204,10 @@ def cmd_check(quiet: bool = False) -> int:
     bad = []
     for name, cfg in PLUGINS.items():
         state, why = HB.judge(beats.get(name) or {}, now, cfg["stale_after"], cfg["zero_rounds"])
+        if state == "ok":
+            dstate, dwhy = probe_data(name, now)
+            if dstate == "silent":
+                state, why = "silent", dwhy
         if state != "ok":
             bad.append(f"{name}: {state} · {why}")
     if bad:
