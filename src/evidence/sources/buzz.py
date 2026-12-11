@@ -1452,4 +1452,9 @@ def render(c: dict, contrast: str = "") -> str:
     except Exception as _e:                                  # noqa: BLE001
         A("> ⚠ 争夺点/争论地图渲染失败：%s: %s" % (type(_e).__name__, _e))
         A("")
-    return reorder("\n".join(w))
+    # 这里**不排序**（2026-12-11 改）：章序与编号统一由 `pipeline.render()` 在
+    # 「所有段都追加完」之后做一次。以前这里也 reorder 一遍、管线里再排一遍，
+    # 结果是「排序规则有两个生效点」——读代码要先知道出口还会再排一次，
+    # 而中间追加的政策库/情绪结构/读完能做什么恰恰只有出口那次能排到。
+    # reorder() 幂等，单独调用 buzz.render 的地方（测试、探针）自己显式调。
+    return "\n".join(w)

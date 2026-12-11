@@ -137,3 +137,20 @@ def test_build_rejects_bad_data() -> None:
     else:
         raise AssertionError("坏数据没有被拦下")
 
+
+
+def test_order_and_numbering_normalized_at_exit():
+    """排序与编号只在唯一出口做一次：末段是「读完能做什么」，编号 1..N 连续。
+
+    2026-12-11 之前 buzz.render 内部也排一次、出口再排一次，规则有两个生效点；
+    改成只留出口后，这条钉死「出口确实排过、且编号连续」。
+    """
+    body = PL.render("buzz", _buzz_data())
+    heads = [l for l in body.splitlines() if l.startswith("## ")]
+    assert heads, "渲染结果没有任何 `## ` 段"
+    assert "读完能做什么" in heads[-1], heads[-1]
+    nums = []
+    for h in heads:
+        t = h[3:].strip()
+        nums.append(int(t.split(".", 1)[0]) if t[:1].isdigit() else 0)
+    assert nums == list(range(1, len(nums) + 1)), nums

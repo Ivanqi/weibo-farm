@@ -112,3 +112,11 @@ def test_diff_note_ignores_title_counts():
 
     c = "## 12. 情绪结构（评论/转发文字 163 条）\n负 55% / 正 20%\n"
     assert "情绪结构" in C.diff_note(a, c)
+
+
+def test_reorder_is_idempotent():
+    """排第二遍必须与排一遍逐字相同 —— 出口只排一次靠这个性质兜底。"""
+    md = _md("5. 首发时序", "9. 谁在为它花钱", "1. 结论", "7. 受众构成",
+             "2. 触发层画像", "3. 一个人（材料里能指认的当事人）", "8. 不能说的")
+    once = BZ.reorder(md)
+    assert BZ.reorder(once) == once
