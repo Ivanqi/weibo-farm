@@ -53,6 +53,9 @@ from src import events as EV
 
 CST = datetime.timezone(datetime.timedelta(hours=8))
 WINDOW_MIN = 5          # 与 shill_signal 的滑动窗一致，写进卡片供读者复核
+# 互动者画像最少要有几个号才上卡（低于这个数，比例没有意义）。
+# 依据：`demog.summarize` 的分母是「问到了的号」，5 个号算出来的「女性 60%」是噪声。
+DMG_MIN = 8
 
 # 不同类型的热搜，对抗点根本不同：明星/商业问「谁在卖、谁付钱」，社会/时政问
 # 「有没有人组织广播、水军有没有推」。同一张模板印所有类型，两边都答不到点上
@@ -666,6 +669,35 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     if db is not None and (not (spread or {}).get("items")
                            or not (dem or {}).get("commenters")):
         _lay = _layer_rows_from_db(db, [str(x.get("mid") or "") for x in posts])
+    # 三层各自的行只算一次（原来同一句 `_layer_rows_from_db` 在这里被调了三遍）
+    _rep_lay = ([{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+                 for x in ((spread or {}).get("items") or [])]
+                or [{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+                    for x in (_lay.get("reposters") or [])])
+    _cmt_lay = ([{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+                 for x in ((dem or {}).get("commenters") or [])]
+                or [{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+                    for x in (_lay.get("commenters") or [])])
+    # 互动者画像（性别/年龄/属地）在快速模式下是空的 —— 但 `monitor.demog_cache` 里
+    # 往往早就有这些号的画像（别的卡补过）。先零请求从缓存捞一遍，
+    # 捞不到就 **明确说「没抓」**，不要让整节消失（R2/R7：缺失 ≠ 没有）。
+    _dg_cache: dict = {}
+    _dg_src = "live" if (demog or {}).get("n") else ""
+    _dg_n_cache = 0
+    if not _dg_src and _cmt_lay:
+        try:
+            _u = list(dict.fromkeys(str(x.get("uid") or "") for x in _cmt_lay if x.get("uid")))
+            _c = DG.load_cache(["u:%s" % u for u in _u] + ["d:%s" % u for u in _u]) or {}
+            _ps = [_c["u:%s" % u] for u in _u if ("u:%s" % u) in _c]
+            _ds = [_c["d:%s" % u] for u in _u if ("d:%s" % u) in _c]
+            _dg_n_cache = len(_ps)
+            if _ps:
+                _s = DG.summarize(_ps, _ds)
+                if (_s or {}).get("n", 0) >= DMG_MIN:
+                    _dg_cache = _s
+                    _dg_src = "cache"
+        except Exception as _e:                             # noqa: BLE001
+            _safe.skip('buzz.py:demog_cache', _e)
     return {
         "policy": _pol,
         "family": _fam,
@@ -741,16 +773,15 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "reach": RE.reach(
             [{"uid": str(x.get("uid") or ""), "fans": x.get("followers"), "t": x.get("when")}
              for x in posts],
-            ([{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
-              for x in ((spread or {}).get("items") or [])]
-             or _layer_rows_from_db(db, [str(x.get("mid") or "") for x in posts])
-             .get("reposters", [])),
-            ([{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
-              for x in ((dem or {}).get("commenters") or [])]
-             or _layer_rows_from_db(db, [str(x.get("mid") or "") for x in posts])
-             .get("commenters", []))),
+            _rep_lay,
+            _cmt_lay),
         "demand": dem or {},
-        "demog": demog or {},
+        "demog": demog or _dg_cache or {},
+        # 画像来源：live=本次现场抓的；cache=从库里 demog_cache 统计的（快速模式）；
+        # 空=完全没有 —— 渲染端据此决定「印数据」还是「印没抓的原因」。
+        "demog_src": _dg_src,
+        # 缓存里查到画像的号数（画像不够门槛时渲染端要印「缓存里有几个」）
+        "demog_n_cache": int(_dg_n_cache),
         "reg": reg or {},
     }
 
@@ -1335,11 +1366,30 @@ def render(c: dict, contrast: str = "") -> str:
     # 这里写 `L += ...` 会在未命中分支时 UnboundLocalError（2026-11-25 出卡直接崩，
     # 命令还返回 exit 0，什么都没写）。
     dg = c.get("demog") or {}
+    _dgs = c.get("demog_src") or ""
     if dg:
         A("## 2.75 互动者画像（性别 / 年龄 / 属地）")
         A("")
+        if _dgs == "cache":
+            A("> 这些号是从**库里已有的画像缓存**统计的（本次没有现场抓）："
+              "「问到 N 个」是缓存覆盖数，不是这一趟重抓的号数。")
+            A("")
         for _line in DG.lines(dg, label="互动者"):
             A(_line)
+        A("")
+    else:
+        # 缺失要说出来（R2/R7）：整段消失会让读者以为「评论区没人」，
+        # 实际是「没抓」/「缓存里也没有」。
+        A("## 2.75 互动者画像（没有样本）")
+        A("")
+        _rc = ((c.get("reach") or {}).get("tiers") or {}).get("评论") or {}
+        A("> 这张卡没有性别/年龄/属地：快速模式不跑属性抓取，"
+          "而库里 `demog_cache` 也没有这批评论者（缓存里有画像的号 %d/%d）的图鉴。"
+          % (int((c.get("demog_n_cache") or 0)), int(_rc.get("n_uids") or 0)))
+        A("> 现在**能说的只有粉丝档与活跃时段** —— 见下面「触达层画像」的评论那一行；"
+          "性别/年龄/属地要补才有。")
+        A("> 补法：`bash mongo.sh fill --path \"<这张卡>\" --cap 30`"
+          "（抓资料卡 + `profile/detail`），然后重出这张卡。")
         A("")
     dm = c.get("demand") or {}
     if dm.get("commerce") or dm.get("content"):

@@ -104,11 +104,26 @@ def prune(c: dict, keep_days: float = KEEP_DAYS, max_items: int = MAX_ITEMS) -> 
     return len(drop)
 
 
+def key_prof(uid: str) -> str:
+    """资料卡（性别/粉丝/认证）在缓存里的键。
+
+    **必须带前缀**：缓存里同时住着三种东西 ——
+    `u:<uid>` 资料卡（本文）、`d:<uid>` 属性明细（生日/属地/注册日）、
+    `p:<uid>` 领域画像（`src/domain_profile.py` 写）。
+    2026-12-11 迁库时把资料卡也写成了 `p:`，与领域画像**撞键**：出卡统计拿到的是
+    `{n, domains, top, share}`，于是卡上印「性别 男 0 / 女 0 / 未知 24、粉丝中位 None」，
+    看着像「这批号都没填性别」，实际是读错了对象（R4：一个概念一处实现）。
+    """
+    return "u:" + str(uid)
+
+
 def profile(get_json, uid: str, cache: dict | None = None) -> dict:
     """一个号的属性。带缓存（同一号一次会话只问一次）。"""
     uid = str(uid)
-    if cache is not None and uid in cache:
-        return cache[uid]
+    if cache is not None:
+        hit = cache.get(key_prof(uid)) or cache.get(uid)   # 裸 uid 是 2026-12-11 之前的写法
+        if hit:
+            return hit
     out = {"uid": uid, "ok": False, "gender": "", "fans": None, "posts": None,
            "verified": False, "desc": "", "name": "", "avatar": "",
            "default_avatar": None, "at": time.time()}
@@ -135,7 +150,7 @@ def profile(get_json, uid: str, cache: dict | None = None) -> dict:
     # 只缓存「问到了」的结果：把失败也写进缓存，会让后面每次调用都拿同一条失败，
     # 看起来像「这批号没有主页」——2026-11-26 评论者画像连续几轮 n_prof=0 就是这个坑。
     if cache is not None and out.get("ok"):
-        cache[uid] = out
+        cache[key_prof(uid)] = out
     return out
 
 

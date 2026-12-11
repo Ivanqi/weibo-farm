@@ -61,6 +61,8 @@ EXTRA: dict[str, dict[str, str]] = {
         "spread": "扩散分层与转发者画像（锚点链优先）",
         "dem": "评论区意愿指数（§2.7）",
         "demog": "互动者画像（§2.75）",
+        "demog_src": "画像来源（live=现场抓 / cache=库里 demog_cache 统计 / 空=没有）",
+        "demog_n_cache": "缓存里查到画像的号数（不够门槛时卡上要印「缓存里有几个」）",
         "reach": "触达三层（§2.8）",
         "hist": "连续采样台账（已停用，留兼容）",
         "rank_hist": "热榜位置历史",

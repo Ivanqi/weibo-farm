@@ -19,6 +19,17 @@ from src import vetting as V
 MIN_UIDS = 3          # 同一天注册 ≥3 个号才算一组（2 个可能是巧合）
 
 
+def _row(cache: dict, uid: str) -> dict:
+    """取这个号的那条缓存。
+
+    键是 `d:<uid>`（属性明细，`demog.detail()` 的写法）。2026-12-11 之前这里用**裸 uid**，
+    与资料卡（现在是 `u:<uid>`）同处一个 dict —— 两套写入互相覆盖，`reg_day` 与
+    `gender` 会随机丢一个。读的时候保留裸 uid 兜底，只为了不丢历史数据。
+    """
+    uid = str(uid)
+    return cache.get("d:" + uid) or cache.get(uid) or {}
+
+
 def groups(accounts: list[dict], cache: dict, min_uids: int = MIN_UIDS) -> list[dict]:
     """把带注册日的号按 `reg_day` 分组。`accounts` 是 [{uid,name,fans}]。"""
     by_day: dict[str, list[dict]] = {}
@@ -30,7 +41,7 @@ def groups(accounts: list[dict], cache: dict, min_uids: int = MIN_UIDS) -> list[
             # 而 min_uids 门槛也会被它骗过（2026-11-25 卡片上出现过「Y水生Y ×3」）
             continue
         seen.add(uid)
-        c = cache.get(uid) or {}
+        c = _row(cache, uid)
         day = c.get("reg_day")
         if not day:
             continue
@@ -48,7 +59,7 @@ def missing(accounts: list[dict], cache: dict) -> list[str]:
     out = []
     for a in accounts:
         uid = str(a.get("uid") or "")
-        if uid and not (cache.get(uid) or {}).get("reg_day") and uid not in out:
+        if uid and not _row(cache, uid).get("reg_day") and uid not in out:
             out.append(uid)
     return out
 
@@ -77,7 +88,7 @@ def harvest(uids: list[str], get_json, cache: dict, budget: int = 40,
                 break
             continue
         fail = 0
-        cache[uid] = dict(cache.get(uid) or {}, **d)
+        cache["d:" + uid] = dict(_row(cache, uid), **d)
         got.append(d)
         time.sleep(throttle)
     return got
