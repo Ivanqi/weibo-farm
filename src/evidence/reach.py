@@ -175,6 +175,18 @@ def _verdict(r: dict) -> str:
     insider = ov >= max(3, int(0.05 * n_all)) and n_all > 0
     if not t["转发"]["n_uids"] and not t["评论"]["n_uids"]:
         return "只有发帖层有样本（没抓转发链与评论），看不出触达"
+    # 2026-12-11：只缺一层时别说成「三层是三拨人」——转发层 0 是「没抓」不是「没人」，
+    # 读法必须把这层摘出去，否则读者会把 0 当成真实读数（R7：缺失≠0）。
+    if not t["转发"]["n_uids"]:
+        head = "转发层没有样本（快速模式没抓转发链，不是「没人转」）；只说发帖与评论两层"
+        if a is not None and c is not None and abs(a - c) >= 0.30:
+            head += f"：发帖层小号 {a:.0%}、评论层 {c:.0%}"
+        return head
+    if not t["评论"]["n_uids"]:
+        head = "评论层没有样本（没抓评论区，不是「没人评」）；只说发帖与转发两层"
+        if a is not None and b is not None and abs(a - b) >= 0.30:
+            head += f"：发帖层小号 {a:.0%}、转发层 {b:.0%}"
+        return head
 
     if insider:
         head = f"三层有 {ov} 个账号同时发帖+转发+评论（占最小层 {ov / max(1, n_all):.0%}），是自家人"
