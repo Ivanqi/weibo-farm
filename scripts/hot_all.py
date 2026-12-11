@@ -30,6 +30,16 @@ from src import safe
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+# 行缓冲（2026-12-11）。常驻是 `nohup … >> hot.log`，stdout 落文件时 Python 用
+# **块缓冲**：几行日志能在缓冲区里躺十几分钟。于是「拍榜失败 rc=…」这种关键失败
+# 看不见，表现成 `hot_items` 停在 20:14 一小时、日志里还停在「hot_all 起来」。
+# 排障必须能实时看到子任务结果，否则只能靠猜。
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+except Exception as _e:                                  # noqa: BLE001
+    safe.skip(__file__, _e)
+
 STOP = ROOT / "data" / ".hot_stop"
 PY = sys.executable
 
@@ -157,6 +167,29 @@ def main() -> int:
         # 子任务「按计划跳过」（拍榜不足 14 分钟、抓帖全被去重）也是 rc=0，
         # 不能算零产出/失败 —— 否则 sched 会把正常节流报成「上一轮失败」。
 
+        # **拍榜可以被饿死**（2026-12-11 实锤）：一轮里 stream 1200 秒 + 实体 900 秒，
+        # 两个都超时就是 35 分钟，而拍榜排在最后 —— 只要一轮被外部重启打断，
+        # 拍榜永远轮不到。表现：`hot_posts` 一直新鲜（stream 在写），
+        # `hot_items`/`.hot_snap` 停在几小时前，而 `sched` 仍报 `hot ok`（心跳来自保活）。
+        # 所以：拍榜一旦逾期就**提到最前面**跑，并把它逾期这件事打进日志。
+        overdue_snap = (not once) and (now - last_snap >= SNAP_EVERY * 1.6)
+        if overdue_snap:
+            if last_snap:
+                print("  ⚠ 距上次拍榜 %d 分钟（>1.6 个周期），本轮先拍榜"
+                      % int((now - last_snap) / 60))
+            else:
+                print("  ⚠ 本进程还没拍过榜，本轮先拍榜")
+        if once or overdue_snap or now - last_snap >= SNAP_EVERY:
+            # 2026-12-05：timeout 300 秒不够 —— 带 --collect 时拍榜+采集会超过 5 分钟，
+            # 子进程被杀后 rc≠0、又不打日志，表现成「一小时没拍过快照」且无人发现。
+            rc = _run("scripts.hot_watch",
+                      ["--limit", SNAP_LIMIT, "--collect", SNAP_COLLECT], timeout=900)
+            last_snap = time.time()
+            if rc == 0:
+                n_snap = 1
+            else:
+                print("拍榜失败 rc=%s（超时或异常，下一轮 %ds 后重试）" % (rc, SNAP_EVERY))
+
         # 先抓帖（便宜、快），再拍榜（贵、慢）：让便宜的节奏不被贵的拖垮
         if once or now - last_stream >= STREAM_EVERY:
             rc = _run("scripts.hot_stream",
@@ -174,16 +207,7 @@ def main() -> int:
             last_entity = time.time()
             if rc == 0:
                 n_entity = 1
-        if once or now - last_snap >= SNAP_EVERY:
-            # 2026-12-05：timeout 300 秒不够 —— 带 --collect 时拍榜+采集会超过 5 分钟，
-            # 子进程被杀后 rc≠0、又不打日志，表现成「一小时没拍过快照」且无人发现。
-            rc = _run("scripts.hot_watch",
-                      ["--limit", SNAP_LIMIT, "--collect", SNAP_COLLECT], timeout=900)
-            last_snap = time.time()
-            if rc == 0:
-                n_snap = 1
-            else:
-                print("拍榜失败 rc=%s（超时或异常，下一轮 %ds 后重试）" % (rc, SNAP_EVERY))
+
         # items_out 用「跑成的子任务数」而不是条文数：节流跳过与去重跳过都算跑成。
         # 2026-11-29：**两个子任务都还没到点**时不写条目数（items=None），
         # 否则这个 20 秒一圈的轮询每轮都记「0 产出」，zero_streak 立刻到 3，
