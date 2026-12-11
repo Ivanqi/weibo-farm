@@ -39,6 +39,7 @@ from src import ratelimit as _RL                            # noqa: E402
 from src.evidence import cardid as CID                      # noqa: E402
 from src.evidence import demog as DG                        # noqa: E402
 from src import domain_profile as DP                        # noqa: E402
+from src import profile_fail as PF                          # noqa: E402
 
 RE_URL_UID = re.compile(r"weibo\.com/u/(\d{6,})")
 # uid 列在表格中间（`| 时间 | 账号 | uid | 粉丝 | …`），不能要求「行首就是数字」：
@@ -124,6 +125,22 @@ def _db_uids(subject: str, days: int = 3) -> list[str]:
                     out.append(str(c0["uid"]))
     except Exception:                                   # noqa: BLE001
         return out
+    # 评论者（2026-12-11 用户问「卡上怎么没有评论者画像」）：评论者从来不出现在
+    # `spam` 判定里，只按判定补 → 补的全是发帖人，`demog` 里没有一个评论区号，
+    # 于是「互动者画像（性别/年龄/属地）」在卡上永远是 0 个号。
+    # 这里按评论条数取前 80 个评论者（越多越能代表互动层），只读库、零请求。
+    try:
+        db = as_db(MongoStore(default_uri(), default_db()))
+        coll = db.client["monitor"]["comments"]
+        cnt: dict[str, int] = {}
+        for r0 in coll.find({"topic": subject}, {"uid": 1}).limit(4000):
+            u0 = str(r0.get("uid") or "")
+            if u0:
+                cnt[u0] = cnt.get(u0, 0) + 1
+        out += [u for u, _n in sorted(cnt.items(), key=lambda kv: -kv[1])[:80]]
+    except Exception as e:                              # noqa: BLE001
+        from src import safe as _safe
+        _safe.skip("card_fill.commenters", e)
     return list(dict.fromkeys(out))
 
 
@@ -136,6 +153,18 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     # 卡片表格有渲染上限，库里可能还有号 → 合并（R7：别把「没显示」当「不存在」）
     uids = list(dict.fromkeys(list(uids) + _db_uids(subject)))
     todo = (list(CID.missing(uids, cache)) or _all) if force else CID.missing(uids, cache)
+    # 隔天重试（2026-12-11 用户要求）：`profile/detail` 对一部分号反复返回空，
+    # 每次 fill 都重问它们既花配额、又让「仍缺 N 个」看不出是「暂时没问到」还是
+    # 「接口就没有」。失败的号记进 `data/vet/profile_fail.jsonl`，到期（1/3/7/30 天退避）
+    # 才再进 todo；补上的写 `ok:1` 出队。
+    try:
+        _due = PF.due()
+        _due = [u for u in _due if u and u not in todo]
+        if _due:
+            print("  重试队列到期 %d 个（上次没问到的号，隔天再试）" % len(_due))
+            todo = list(dict.fromkeys(todo + _due))
+    except Exception as _e:                             # noqa: BLE001
+        safe.skip("card_fill.profile_fail", _e)
     print("卡 %s · %s · 卡里出现 %d 个号 · 缓存里缺 %d 个%s"
           % (uid, subject, len(uids), len(todo), "（--dry 只报不抓）" if dry else ""))
     if not todo:
@@ -198,6 +227,22 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     rec["missing_after"] = CID.missing(uids, DG.load_cache())
     CID.save(uid, rec)
     print("  已写回缓存；补完后仍缺 %d 个" % len(rec["missing_after"]))
+    # 失败号落盘 + 出队（2026-12-11）：只对**这一趟真正问过**的号记账，
+    # 没进 todo 的老缺号不动 —— 否则它们的重试时间会被反复推后，永远排不到队。
+    try:
+        _still = set(rec["missing_after"])
+        _done = [u for u in todo if u not in _still]
+        _fail = [u for u in todo if u in _still]
+        if _done:
+            PF.resolve(_done)
+        if _fail:
+            PF.record(_fail, reason="资料卡/detail 没返回")
+        print("  " + PF.line())
+        if _fail:
+            print("     这批没问到（已记入 data/vet/profile_fail.jsonl，隔天再试）："
+                  + ", ".join(_fail[:10]) + (" …" if len(_fail) > 10 else ""))
+    except Exception as _e:                             # noqa: BLE001
+        safe.skip("card_fill.profile_fail", _e)
 
     if rebuild and todo:
         _run_rebuild(rec)
