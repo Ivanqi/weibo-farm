@@ -1221,6 +1221,31 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
     errors: list[str] = []
     lines: list[str] = []
 
+    # 进度心跳（2026-12-11）。一轮实测 **887 秒**（`本轮完成 … 887 s · 配额等 2317s`），
+    # 而巡检/sched 的 stale 阈值只有 ~20 分钟。只在一轮结束时 beat 的话，巡检会认为
+    # monitor 死了 → 重启 → 新进程从头再拉一轮 → 又被判 stale：12-11 20:14/20:22/
+    # 20:28/20:39/20:51 连着五次「第 1 轮」，一次都没跑完，心跳停在 20:12 整整 66 分钟。
+    # 只挂在「检测」阶段的议题循环上不够（抓取 + 转发链本身就 8 分钟以上，心跳照样过期），
+    # 所以整轮起一个 60 秒一次的保活线程，收尾时停掉再打一次正式心跳。
+    _hb_stop = __import__("threading").Event()
+
+    def _hb_keeper() -> None:
+        while not _hb_stop.wait(60.0):
+            # 保活有上限：真卡死（>40 分钟）就**停止**beat，让巡检按 stale 处理。
+            # 否则「进程活着但一轮永远跑不完」会被心跳盖成 ok —— 那正是 R7 说的假 ok。
+            if time.perf_counter() - t0 > 2400.0:
+                break
+            try:
+                from src import heartbeat as _HBk
+                _HBk.beat("monitor", items_out=None,
+                          extra={"phase": "round", "alive_s":
+                                 round(time.perf_counter() - t0)})
+            except Exception as _e:               # noqa: BLE001
+                safe.skip(__file__, _e)
+
+    _hb_thread = __import__("threading").Thread(target=_hb_keeper, daemon=True)
+    _hb_thread.start()
+
     # ---------- ① 抓取：N 个协程，每个抓一个议题 ----------
     # 点赞门槛只属于狗哨这一路搜索：这一轮只要跑狗哨就按门槛筛搜索结果，
     # 纯跑别的线（`--only rumor`）时不筛。其他搜索任务走各自的采集路径，不受影响。
@@ -1717,6 +1742,12 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
         _rl = {"calls": 0, "wait": 0.0, "taken": 0}
     try:
         from src import heartbeat as HB
+        # 先停保活线程：正式心跳要写 `total_fetched`/`took_s`，不能被保活线程覆盖成 None。
+        try:
+            _hb_stop.set()
+            _hb_thread.join(timeout=3.0)
+        except Exception as _e:                       # noqa: BLE001
+            safe.skip(__file__, _e)
         HB.beat("monitor", items_out=int(total_fetched),
                 took_s=time.perf_counter() - t0,
                 quota_wait_s=float(_rl.get("wait") or 0.0),
