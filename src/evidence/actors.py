@@ -214,7 +214,10 @@ def account_lines(posts: list[dict], cap: int = 8) -> list[str]:
         cache = {}
     rows = []
     for uid, p in seen.items():
-        rec = cache.get(uid) or cache.get("d:" + uid) or {}
+        # 资料卡在 `u:<uid>`（性别/昵称/认证），属性明细在 `d:<uid>`（注册日/属地）。
+        # 2026-12-11 之前资料卡也用裸 uid，只读裸 uid 会让注册日那一列永远空着。
+        rec = dict(cache.get("u:" + uid) or {})
+        rec.update(cache.get("d:" + uid) or {})
         fans = int(p.get("followers") or 0) or None
         rows.append({
             "uid": uid, "name": (p.get("name") or "")[:20], "fans": fans,

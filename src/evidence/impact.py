@@ -218,7 +218,10 @@ def audience(rows: list[dict], demog: dict, base: dict) -> dict:
     dom: dict = {}
     known = 0
     for u in uids:
-        p = demog.get(u) or {}
+        # 缓存里资料卡的键是 `u:<uid>`（2026-12-11 起），裸 uid 是旧写法。
+        # 只读裸 uid 会让「受众构成」印「0 个号有主页属性（0%）」——
+        # 明明补了 30 个号，卡上却说一个都没有（R7：缺失要能区分「没有」和「读错了」）。
+        p = demog.get(u) or demog.get("u:" + u) or {}
         if not isinstance(p, dict) or not p.get("ok"):
             continue
         gd = p.get("gender")
@@ -298,7 +301,10 @@ def person(rows: list[dict]) -> str:
 def render(db, word: str, rows: list[dict], hours: float = 48,
            demog: dict | None = None, skip_ben: bool = False) -> str:
     """`skip_ben=True`：不印「谁的内容被转得最多」那一节（buzz 卡把它合进需求侧一节）。"""
-    demog = demog if demog is not None else load_demog()
+    # `demog` 传空 dict 与传 None 是两种意思：None=「你去读缓存」，{} = 「这次一个也没有」。
+    # 快速模式下 buzz 传的正是 `{}`，于是「受众构成」印「0 个号有主页属性（0%）」，
+    # 而库里明明有 30 多个号的画像（2026-12-11 复现）。空 dict 一律当「没给」处理。
+    demog = demog if demog else load_demog()
     base = baseline(demog)
     cur = rank_curve(db, word, hours)
     aud = audience(rows, demog, base)
