@@ -582,10 +582,24 @@ def _prev_card(name: str, day: str):
     return None
 
 
+def _sec_key(title: str) -> str:
+    """段标题去掉序号与**尾部括号补充**，用于跨版本比对。
+
+    2026-12-11：章序会重排（buzz 卡按内容关系重排过一次），序号一变
+    `dict(_sections())` 的键就全变，diff 会印成「新增 8 段 / 删掉 8 段」，
+    而实际上内容没动。序号是排版，不是内容。
+
+    尾部括号同理：`情绪结构（评论/转发文字 154 条）` 换个样本数就换了个键，
+    实卡上曾印成「新增段 163 条 / 删掉段 154 条」——同一段，只是数字变了。
+    """
+    s = re.sub(r"^\d+(?:\.\d+)?\s*[.、]?\s*", "", str(title or "").strip())
+    return re.sub(r"\s*[（(][^（()）]*[)）]\s*$", "", s).strip()
+
+
 def diff_note(old_md: str, new_md: str, when: str = "", rev: int = 0) -> str:
     """生成「本版与上一版相比改了什么」的三行块；没有差异返回空串。"""
-    a = dict(_sections(old_md))
-    b = dict(_sections(new_md))
+    a = {_sec_key(k): v for k, v in _sections(old_md)}
+    b = {_sec_key(k): v for k, v in _sections(new_md)}
     # 比「实质行」而不是整段原文：插入一段 `>` 说明不应算作内容变化（见 _substance_lines）。
     changed = [k for k in b if k in a and _substance_lines(a[k]) != _substance_lines(b[k])]
     added = [k for k in b if k not in a]

@@ -202,7 +202,10 @@ def _run_rebuild(rec: dict) -> int:
 
 
 
-_IMPACT_TITLES = ("曝光强度", "受众构成", "谁的内容被转得最多", "一个人名")
+_IMPACT_TITLES = ("曝光强度", "受众构成", "谁的内容被转得最多", "一个人", "不能说的")
+# 「一个人」既能匹配旧标题「一个人（材料里能指认的当事人）」也能匹配新标题
+# 「一个人名，一个数字，一个后果」—— 写成「一个人名」会漏掉旧标题那一块，
+# 重算后就出现两段同名段落（2026-12-11 踩到）。
 
 
 def _impact_region(md: str):
@@ -243,6 +246,13 @@ def render_only(path: Path) -> int:
         return 2
     start, end = reg
     out = md[:start] + new.rstrip() + chr(10) + chr(10) + md[end:]
+    # 拼回去之后章序会被打乱（新段自带的编号从 1 开始），统一再排一次
+    if "buzz" in path.parts or path.name.startswith("buzz-"):
+        try:
+            from src.evidence.sources import buzz as _BZ
+            out = _BZ.reorder(out)
+        except Exception as e:                         # noqa: BLE001
+            print("  ⚠ 章序重排失败：%r" % (e,))
     path.write_text(out, encoding="utf-8")
     print("  已用快照重算影响段：%d 行 → %s" % (len(new.splitlines()), path.name))
     print("  样本 %d 条（来自快照，未重抓）" % len(rows))

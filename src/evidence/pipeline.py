@@ -360,6 +360,16 @@ def render(kind: str, data: dict, **over) -> str:
     # 在这条唯一出口上把「被劈开的续行」接回去，一次性覆盖三张卡与未来的新表。
     from src.evidence import md as _MDT
     body = _MDT.fix_tables(body)
+    if kind == "buzz":
+        # 2026-12-11：政策库/情绪结构/读完能做什么都是**在 buzz.render 之后**追加的，
+        # 而章序只在 buzz.render 里排过一次 —— 结果这几段永远堆在卡尾。
+        # 在唯一出口上再排一次（幂等：编号全部重算，合并只对未合并的两段生效）。
+        try:
+            from src.evidence.sources import buzz as _BZ
+            body = _BZ.reorder(body)
+        except Exception as _e:                          # noqa: BLE001
+            print("章序重排跳过：%r" % (_e,), file=sys.stderr)
+            _safe.skip('pipeline.py:order', _e)
     return renumber(body)
 
 
