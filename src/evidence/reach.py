@@ -81,18 +81,26 @@ def tier(rows: list[dict]) -> dict:
     """
     uids, buckets = [], {"<500": 0, "500~5k": 0, "5k~5万": 0, "≥5万": 0, "未知": 0}
     fans_seen, hours = [], [0] * 24
+    # 2026-12-11：粉丝档与中位数都按**号**算，不按行算。一张卡上评论层 151 个号却印
+    # 「<500 粉 158」——因为同一号的多条评论各计了一次，分母（号数）与分子（行数）打架。
+    # 同一号取第一条有粉丝数的值（后到的多为 None）。
+    _fan_of: dict[str, int | None] = {}
     for r in rows:
         uid = str(r.get("uid") or "")
         if not uid:
             continue
         uids.append(uid)
         f = _fans(r.get("fans"))
-        buckets[bucket(f)] += 1
-        if f and f > 0:
-            fans_seen.append(f)
+        if uid not in _fan_of or (_fan_of[uid] in (None, 0) and f):
+            _fan_of[uid] = f
         h = hour_of(r.get("t"))
         if h is not None:
             hours[h] += 1
+    for uid in set(uids):
+        f = _fan_of.get(uid)
+        buckets[bucket(f)] += 1
+        if f and f > 0:
+            fans_seen.append(f)
     n = len(uids)
     uniq = len(set(uids))
     fans_seen.sort()
