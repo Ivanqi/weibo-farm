@@ -96,3 +96,39 @@ def test_usage_reports_all_lanes():
         for s in u["lanes"].values():
             assert s["rate"] > 0
             assert s["tokens"] >= 0
+
+
+def test_burst_survives_following_takes():
+    """burst 抬起来的桶容必须跨请求存活。
+
+    2026-12-11 的事故：`_refill()` 每次把 `cap` 重算成常态桶容（card 只有 40），
+    于是 `burst("card", 120)` 顶上去的令牌在下一个 `take()` 里立刻被夹回 40 ——
+    交互式补 40 个号的画像仍然每个请求等 7~15 秒（实测 34 个请求等了 379 秒）。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        _isolate(d)
+        os.environ["WF_LANE"] = "card"
+        RL.burst("card", 120)
+        st = json.loads(open(os.environ["WF_RL_FILE"], encoding="utf-8").read())
+        assert st["lanes"]["card"]["boost_cap"] >= 120, st["lanes"]["card"]
+        t0 = time.time()
+        for _ in range(60):
+            RL.take("card", 1, timeout=2.0)
+        spent = time.time() - t0
+        assert spent < 3.0, "60 个令牌不该排队（实际 %.1f 秒）" % spent
+        st = json.loads(open(os.environ["WF_RL_FILE"], encoding="utf-8").read())
+        assert st["lanes"]["card"]["cap"] >= 120, st["lanes"]["card"]
+
+
+def test_burst_cap_expires_back_to_base():
+    """抬升到期必须回落，否则后台常驻会永久占着巨大的桶。"""
+    with tempfile.TemporaryDirectory() as d:
+        _isolate(d)
+        os.environ["WF_LANE"] = "card"
+        RL.burst("card", 120)
+        path = os.environ["WF_RL_FILE"]
+        st = json.loads(open(path, encoding="utf-8").read())
+        st["lanes"]["card"]["boost_until"] = time.time() - 1
+        open(path, "w", encoding="utf-8").write(json.dumps(st))
+        u = RL.usage()["lanes"]["card"]
+        assert u["cap"] <= RL.LANE_BURST["card"] + 1e-6, u

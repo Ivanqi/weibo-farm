@@ -93,6 +93,11 @@ LANE_BURST = {
     "card": float(os.environ.get("WF_RL_BURST_CARD", "40")),
 }
 
+# burst 抬起来的桶容保持多久（秒）。交互式补一张卡的 30 个号 ≈ 90 个请求，
+# 90 × 7.35 秒 = 11 分钟全在排队（2026-12-11 实测 `card` 车道 34 个请求等了 379 秒）。
+# 抬升必须能跨请求存活，且到期自动回落，否则后台常驻会永久占着巨大的桶。
+BOOST_HOLD_S = float(os.environ.get("WF_RL_BOOST_HOLD", "900"))
+
 
 def _path() -> Path:
     return Path(os.environ.get("WF_RL_FILE") or (ROOT / "data" / ".ratelimit.json"))
@@ -162,13 +167,34 @@ class _Lock:
         self._lk.__exit__(*exc)
 
 
+def _base_cap(name: str, rate: float) -> float:
+    """车道常态桶容（不含 burst 抬升的那部分）。"""
+    return max(BURST_MIN, LANE_BURST.get(name, 0.0), rate * BURST_S)
+
+
 def _refill(slot: dict, name: str, state: dict, now: float) -> dict:
+    """按时间补令牌。**必须原样保留 slot 里的其它字段**（boost_*）。
+
+    2026-12-11 修：原来这里 `return {"tokens":…, "ts":…, "rate":…, "cap":…}`，
+    把 `burst()` 写进 slot 的其余字段全丢了 —— 但更致命的是 `cap` 每次都被重算成
+    常态桶容，于是 `burst("card", 120)` 顶上去的令牌在下一次 `take()` 的 `_refill`
+    里立刻被夹回 40（实测 `card cap=40.0`，交互式补 30 个号仍按 7~15 秒/请求排队）。
+    """
     rate = effective_rate(name, state, now)
-    cap = max(BURST_MIN, LANE_BURST.get(name, 0.0), rate * BURST_S)
+    base = _base_cap(name, rate)
+    boost_cap = float(slot.get("boost_cap") or 0.0)
+    boost_until = float(slot.get("boost_until") or 0.0)
+    boosted = now < boost_until and boost_cap > base
+    cap = boost_cap if boosted else base
+    out = dict(slot)
     tokens = float(slot.get("tokens", cap))
     ts = float(slot.get("ts", now))
-    tokens = min(cap, tokens + max(0.0, now - ts) * rate)
-    return {"tokens": tokens, "ts": now, "rate": rate, "cap": cap}
+    out.update({"tokens": min(cap, tokens + max(0.0, now - ts) * rate),
+                "ts": now, "rate": rate, "cap": cap})
+    if not boosted:
+        out.pop("boost_cap", None)
+        out.pop("boost_until", None)
+    return out
 
 
 # 进程内累计：这个进程为了令牌一共等了多久、取了多少个。
@@ -188,13 +214,17 @@ def take(name: str | None = None, n: int = 1, timeout: float = 120.0) -> float:
 
 
 def burst(name: str | None = None, n: int = 20, why: str = "") -> float:
-    """一次性给某车道补 n 个令牌，返回补了多少。
+    """一次性给某车道补 n 个令牌（并把桶容临时抬到 n），返回补了多少。
 
     存在的理由（2026-12-02）：交互式出一张卡要 4 个请求，而 card 车道
     0.136 qps（≈7 秒/令牌）、后台 `cards_watch` 又长年占着桶 ——
     实测一张卡的 83 秒里，**117 秒是等令牌**（cProfile 里 `_take` 累计）。
     交互式是「人等着看结果」的场景，不该和后台批量抢同一份节奏。
     只在明确要求时调用，后台常驻一律不调。
+
+    2026-12-11 修：抬升必须**持久化**（`boost_cap` + `boost_until`，保持
+    `BOOST_HOLD_S`），否则下一次 `_refill` 会把桶容夹回常态、令牌一起夹走，
+    补了等于没补（实测 `card cap=40.0`，34 个请求仍等 379 秒）。
     """
     name = name or lane()
     now = time.time()
@@ -202,14 +232,18 @@ def burst(name: str | None = None, n: int = 20, why: str = "") -> float:
     with _Lock():
         state = _load()
         slot = _refill((state.get("lanes") or {}).get(name) or {}, name, state, now)
-        cap = max(slot["cap"], float(n))
         before = slot["tokens"]
-        slot["tokens"] = min(cap, max(before, float(n)))
-        got = slot["tokens"] - before
+        want = max(before, float(n))
+        slot["tokens"] = want
+        slot["cap"] = max(slot["cap"], want)
+        slot["boost_cap"] = max(float(slot.get("boost_cap") or 0.0), want)
+        slot["boost_until"] = now + BOOST_HOLD_S
+        got = want - before
         state.setdefault("lanes", {})[name] = slot
         _save(state)
     if os.environ.get("WF_RL_DEBUG"):
-        print("  ↯ 补令牌 %s +%.0f（%s）" % (name, got, why or "interactive"))
+        print("  ↯ 补令牌 %s +%.0f（%s，桶容抬到 %.0f 保持 %.0f 秒）"
+              % (name, got, why or "interactive", slot["cap"], BOOST_HOLD_S))
     return got
 
 def snapshot() -> dict:

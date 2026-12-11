@@ -134,7 +134,55 @@ def recent_texts(get_json, uid, limit: int = LIMIT, pages: int = PAGES) -> list[
     return out[:limit]
 
 
-def profile(get_json, uid, cache: dict | None = None, limit: int = LIMIT) -> dict:
+def local_texts(db, uid: str, limit: int = LIMIT, days: int = 120) -> list[str]:
+    """从**自有语料**取这个号发过的正文（零请求）。
+
+    为什么要有这条路：`recent_texts()` 每个号要一次 feed 请求，而 card 车道
+    0.136 qps（7.35 秒/请求）—— 30 个号光领域画像就 22 秒×30 = 11 分钟
+    （2026-12-11 实测）。可我们库里本来就存着这些号在议题/热搜线下发过的原文，
+    判「平时聊什么」用它们足够，不需要再问平台。
+
+    只在号出现在我们的语料里时有效（`posts` 按议题抓、`hot_posts` 按词条抓）；
+    一个号只在外转发过「转发微博」时拿不到有效文本，返回空让上层回落网络。
+    """
+    try:
+        from src.mongo_store import as_db
+        d = as_db(db)
+    except Exception:                                     # noqa: BLE001
+        return []
+    cut = (time.time() - days * 86400)
+    texts: list[str] = []
+    for coll, tkey, ukey, tfields in (
+            ("posts", "when_ts", "uid", ("text", "text_raw", "when_ts")),
+            ("hot_posts", "ts", "uid", ("text", "text_raw", "ts"))):
+        try:
+            rows = d[coll].find({ukey: uid, tkey: {"$gte": cut}},
+                                {f: 1 for f in tfields}).limit(limit * 2)
+            for r in rows:
+                t = own_text(r.get("text") or r.get("text_raw") or "")
+                t = RE_TAG.sub(" ", t)
+                t = RE_URL.sub(" ", t).strip()
+                if len(t) >= MIN_CHARS:
+                    texts.append(t[:400])
+        except Exception:                                 # noqa: BLE001
+            continue
+        if len(texts) >= limit:
+            break
+    # 去重保序（同一帖可能既在 posts 又在 hot_posts）
+    seen, out = set(), []
+    for t in texts:
+        k = t[:60]
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(t)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def profile(get_json, uid, cache: dict | None = None, limit: int = LIMIT,
+            db=None) -> dict:
     """单个号的领域分布：`{n, domains:{域:条数}, top, share, texts}`。带缓存（键 `p:<uid>`）。"""
     uid = str(uid or "")
     cache = cache if cache is not None else DG.load_cache()
@@ -143,7 +191,10 @@ def profile(get_json, uid, cache: dict | None = None, limit: int = LIMIT) -> dic
     # 它不该被当成结论长期复用 —— 否则修好取文本之后永远看到旧的 0（2026-12-01）。
     if key in cache and isinstance(cache[key], dict) and cache[key].get("ns"):
         return cache[key]
-    texts = recent_texts(get_json, uid, limit)
+    texts = local_texts(db, uid, limit) if db is not None else []
+    src = "local" if len(texts) >= 3 else "feed"
+    if src == "feed":
+        texts = recent_texts(get_json, uid, limit)
     # likes_texts() 目前返回的是「他的微博」而不是「他赞过的」——见文件头说明。
     # 先不并进画像，免得把同一份数据算两遍还当真（R4/R7）。
     likes: list[str] = []
@@ -169,6 +220,7 @@ def profile(get_json, uid, cache: dict | None = None, limit: int = LIMIT) -> dic
     top, share = _top(doms)
     top_like, share_like = _top(doms_like)
     out = {"ok": bool(texts or likes), "n": sum(doms.values()), "ns": len(texts),
+           "src": src,
            "domains": doms, "top": top, "share": share,
            "n_like": sum(doms_like.values()), "ns_like": len(likes),
            "domains_like": doms_like, "top_like": top_like, "share_like": share_like}
@@ -177,7 +229,7 @@ def profile(get_json, uid, cache: dict | None = None, limit: int = LIMIT) -> dic
 
 
 def verify(get_json, uids, cache: dict | None = None, cap: int = 40,
-           throttle: float = 1.2) -> dict:
+           throttle: float = 1.2, db=None) -> dict:
     """批量：每个号一条 feed 请求，聚合出「这批号平时在聊什么」。"""
     uids = [str(u) for u in dict.fromkeys([u for u in (uids or []) if u])]
     out = {"n": 0, "n_total": len(uids), "domains": {}, "top": {}, "rows": [],
@@ -189,7 +241,7 @@ def verify(get_json, uids, cache: dict | None = None, cap: int = 40,
         if out["n"] >= cap:
             out["capped"] = True
             break
-        p = profile(get_json, uid, cache)
+        p = profile(get_json, uid, cache, db=db)
         out["n"] += 1
         if p.get("top"):
             out["top"][p["top"]] = out["top"].get(p["top"], 0) + 1
@@ -203,7 +255,9 @@ def verify(get_json, uids, cache: dict | None = None, cap: int = 40,
                             "share": p.get("share") or 0, "n": p.get("n") or 0,
                             "top_like": p.get("top_like") or "—",
                             "n_like": p.get("n_like") or 0})
-        time.sleep(throttle)
+        # 本地语料算出结论的不必等节流（它没发请求）
+        if p.get("src") != "local":
+            time.sleep(throttle)
     DG.save_cache(cache)
     return out
 

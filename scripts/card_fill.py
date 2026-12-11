@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src import safe                                        # noqa: E402
+from src import ratelimit as _RL                            # noqa: E402
 from src.evidence import cardid as CID                      # noqa: E402
 from src.evidence import demog as DG                        # noqa: E402
 from src import domain_profile as DP                        # noqa: E402
@@ -80,6 +81,15 @@ def _client():
     except Exception as e:                                  # noqa: BLE001
         safe.skip(__file__, e)
     return None
+
+
+def _store():
+    """库句柄（只用来读自有语料，零请求）。"""
+    try:
+        from src.mongo_store import MongoStore, default_db, default_uri
+        return MongoStore(default_uri(), default_db())
+    except Exception:                                   # noqa: BLE001
+        return None
 
 
 def _db_uids(subject: str, days: int = 3) -> list[str]:
@@ -142,18 +152,35 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
         return {"uid": uid, "missing": len(todo)}
 
     gj = getattr(getattr(cli, "s", None), "get_json", None) or cli.get_json
-    print("  ① 领域（翻主页最近博文）…")
-    dom = DP.verify(gj, todo, cache=cache, cap=cap or len(todo) or 1)
+    # 慢的本质不是网络（实测单请求 1.3~1.8 秒），是我们自己的令牌桶：
+    # card 车道 0.136 qps ≈ 7.35 秒/令牌，而每个号要 1 次资料卡 + 1 次 detail
+    # （领域画像先吃自有语料，命中就 0 请求）→ 40 个号 ≈ 90 个请求 ≈ 11 分钟排队。
+    # 交互式是「人等着看结果」，把令牌顶上去并留 30 个重试余量；后台 daemon 不抢。
+    toks = 0.0
+    try:
+        if os.environ.get("WF_DAEMON") != "1":
+            _need = min(3 * len(todo) + 30, 200)
+            toks = _RL.burst("card", _need, why="交互式补画像")
+            if toks:
+                _q = max(_RL.rate_of("card"), 1e-6)
+                print("  补令牌：card 车道 +%.0f（本可省 %.0f 秒排队；桶容抬到 %.0f，保持 %.0f 分钟）"
+                      % (toks, toks / _q, _need, _RL.BOOST_HOLD_S / 60.0))
+    except Exception as _e:                             # noqa: BLE001
+        safe.skip("card_fill.burst", _e)
+    _thr = 0.0 if toks else 1.2
+    print("  ① 领域（先看自有语料，缺了才翻主页）…")
+    dom = DP.verify(gj, todo, cache=cache, cap=cap or len(todo) or 1,
+                    throttle=_thr, db=_store())
     print("     核到 %d / %d 个号 · 主领域 %s"
           % (dom.get("n") or 0, len(todo), dom.get("domains") or {}))
     print("  ② 属性（性别/昵称/粉丝 + 生日/属地/注册日）…")
     # 两件事要分两次问：性别/昵称/粉丝在资料卡（container/getIndex），
     # 生日/属地/注册日在 profile/detail。只做后者 → 卡上「性别 未知 10」（2026-12-02 实测）。
     try:
-        DG.harvest(gj, todo, cache=cache)
+        DG.harvest(gj, todo, cache=cache, throttle=_thr)
     except Exception as e:                             # noqa: BLE001
         print("     资料卡失败：%s: %s" % (type(e).__name__, e))
-    det = DG.harvest_details(gj, todo, cache=cache)
+    det = DG.harvest_details(gj, todo, cache=cache, throttle=_thr)
     # harvest_details 返的是「问到的那几条」列表（不是 dict），别按 dict 读
     n_det = len(det) if isinstance(det, (list, tuple)) else int((det or {}).get("n") or 0)
     print("     属性 %d 条" % n_det)
@@ -190,7 +217,25 @@ def _default_rebuild(rec: dict) -> str:
 
 
 def _run_rebuild(rec: dict) -> int:
-    """按记录/文件名推断的命令重建这张卡（卡是快照，不重建就看不到新画像）。"""
+    """重建这张卡（卡是快照，不重建就看不到新画像）。
+
+    2026-12-11 改：有卡尾快照时优先走 `render_only`（读快照 → 重算影响段）。
+    理由：补画像要的只是「新画像进卡」，而全量重建会重新搜帖 + 抓评论 + 探针，
+    3~4 分钟且会换掉样本（用户报「太慢」的另一半时间在这里）。
+    想强制全量：`WF_FILL_FULL_REBUILD=1`。
+    """
+    path = rec.get("path") or ""
+    if path and os.environ.get("WF_FILL_FULL_REBUILD") != "1":
+        p = Path(path)
+        if p.exists():
+            try:
+                from src.evidence import snapshot as _SN
+                if _SN.load(p.read_text(encoding="utf-8")):
+                    print("  重建（走卡尾快照，不重抓）：%s" % p.name)
+                    return render_only(p)
+                print("  这张卡没有样本快照，退回全量重建")
+            except Exception as _e:                        # noqa: BLE001
+                safe.skip("card_fill.snapshot", _e)
     cmd = rec.get("rebuild") or _default_rebuild(rec)
     if not cmd:
         print("  （这张卡没有记录重建命令，也没法从文件名推断，跳过重建）")
@@ -224,6 +269,42 @@ def _impact_region(md: str):
     return start, end
 
 
+def _sec_title(h: str) -> str:
+    """段标题归一：去掉「## 12. 」这样的编号与尾部的括号补充。"""
+    t = h.lstrip("#").strip()
+    t = re.sub(r"^\d+(?:\.\d+)*[.、]\s*", "", t)
+    t = re.sub(r"\s*[（(][^）)]*[）)]\s*$", "", t)
+    return t.strip()
+
+
+def _dedupe_sections(md: str) -> str:
+    """同一份卡里出现两个同名 H2 段时，只留第一个。
+
+    2026-12-11 踩到：`render_only` 把 `impact.render()` 的结果拼回卡里，而
+    `_impact_region()` 的边界只认 `_IMPACT_TITLES`，「谁的内容被转得最多」
+    「一个人名」「不能说的」这三段在卡里本来就有一份（§2.7 挪过去的那份），
+    于是重算后整卡出现两对重名段（实测 §9/§10、§11/§12、§19/§20）。
+    """
+    lines = md.splitlines()
+    out: list[str] = []
+    seen: dict[str, int] = {}
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("## "):
+            t = _sec_title(ln)
+            if t in seen:
+                # 跳到下一个 H2 之前，整段丢掉
+                i += 1
+                while i < len(lines) and not lines[i].startswith("## "):
+                    i += 1
+                continue
+            seen[t] = len(out)
+        out.append(ln)
+        i += 1
+    return chr(10).join(out)
+
+
 def render_only(path: Path) -> int:
     """从卡尾快照重算影响段（不重抓），并写回同一个文件。"""
     from src.evidence import snapshot as SN
@@ -246,13 +327,20 @@ def render_only(path: Path) -> int:
         return 2
     start, end = reg
     out = md[:start] + new.rstrip() + chr(10) + chr(10) + md[end:]
-    # 拼回去之后章序会被打乱（新段自带的编号从 1 开始），统一再排一次
+    # 拼回去之后章序会被打乱（新段自带的编号从 1 开始），统一再排一次。
+    # ⚠ 去重必须放在 reorder **之后**：reorder 会把新段的旧标题
+    # 「一个人（材料里能指认的当事人）」改名成「一个人名，一个数字，一个后果」，
+    # 与卡里已有的同名段撞车（2026-12-11 实测 §10/§11 重名）。所以是
+    # reorder → 去重 → 再 reorder（第二遍只做重新编号）。
     if "buzz" in path.parts or path.name.startswith("buzz-"):
         try:
             from src.evidence.sources import buzz as _BZ
+            out = _dedupe_sections(_BZ.reorder(out))
             out = _BZ.reorder(out)
         except Exception as e:                         # noqa: BLE001
             print("  ⚠ 章序重排失败：%r" % (e,))
+    else:
+        out = _dedupe_sections(out)
     path.write_text(out, encoding="utf-8")
     print("  已用快照重算影响段：%d 行 → %s" % (len(new.splitlines()), path.name))
     print("  样本 %d 条（来自快照，未重抓）" % len(rows))
