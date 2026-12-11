@@ -192,7 +192,19 @@ def pick(db, n: int, hours: float = 24.0) -> list[dict]:
             have.add(r["term"])
             if len(out) >= n:
                 break
-    return out
+    # 2026-12-11：实测同一轮里「只关于篮球」出现两次 —— 两个来源的 term 有不可见
+    # 差异（尾随/全角空白），去重按字符串精确比没拦住，于是同一个搜索词被搜两遍、
+    # 两份帖各写一次库（重复行 + 白花一个请求）。收口时按「去空白」归一再去重，
+    # 保留先出现的那条（标签来源优先于榜外科源）。
+    _seen: set[str] = set()
+    _uniq: list[dict] = []
+    for r in out:
+        _k = re.sub(r"\s+", "", str(r.get("term") or ""))
+        if not _k or _k in _seen:
+            continue
+        _seen.add(_k)
+        _uniq.append(r)
+    return _uniq[:n] if n > 0 else _uniq
 
 
 def _one(c: WeiboClient, word: str, pages: int = 1) -> list[dict]:
