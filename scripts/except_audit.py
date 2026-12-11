@@ -191,6 +191,9 @@ def main() -> int:
                                               if not is_priority(f) and is_exempt(f)))
         return 0
 
+    # 2026-12-11 修：原来引用不存在的 `total` → 不加 --check 直接跑必抛 NameError，
+    # 审计器自己崩掉与「零命中」长得一样（R2）。
+    total = sum(len(h) for h in res.values())
     print("扫描 %d 个文件 · 可疑点 %d 处" % (len(targets), total))
     for f, hits in sorted(res.items(), key=lambda kv: -len(kv[1])):
         mark = "★" if is_priority(f) else ("·" if is_exempt(f) else "!")

@@ -156,6 +156,7 @@ def _load_state() -> dict:
 def _seed_state() -> dict:
     p = os.path.join(os.path.dirname(_STATE), "commented.jsonl")
     texts: list[str] = []
+    bad = 0
     try:
         with open(p, encoding="utf-8") as f:
             for line in f:
@@ -165,7 +166,10 @@ def _seed_state() -> dict:
                 try:
                     t = (json.loads(line).get("content") or "").strip()
                 except ValueError:
-                    continue
+                    # 台账是追加写的，断电/并发时可能出现半行；跳过但要计数，
+                    # 别让「读不出来」静默变成「以前没发过评论」（R21）。
+                    bad += 1
+                    t = ""
                 if t:
                     texts.append(t)
     except FileNotFoundError:
@@ -174,6 +178,8 @@ def _seed_state() -> dict:
         from src.safe import skip as _s
         _s(__file__, e)
         return {}
+    if bad:
+        print("  ⚠ commented.jsonl 有 %d 行不是合法 JSON，已跳过" % bad)
     return {"styles": [], "texts": texts[-_KEEP_TEXTS:], "seeded": True}
 
 

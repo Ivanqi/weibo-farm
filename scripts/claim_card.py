@@ -234,7 +234,11 @@ def build_card(db, claim: dict, args, gj) -> dict:
     # 情绪段的分母：先给最热的几条种子帖各抓 1 页评论（幂等，供 mood 用）。
     try:
         from src.evidence import seedc as SC
-        _r = SC.seed(db, cli, SC.pick(seeds, cap=3), pages=1, cap=3,
+        # 2026-12-11：这里原来直接用 `cli`，而 `build_card()` 作用域里没有这个名
+        # （它只在 `main()` 里出现过）→ 每次抛 `NameError: name 'cli' is not defined`
+        # 被 except 吞掉，卡上的情绪段长期只用「转发自带文字」，看起来像「评论里没人表态」。
+        _cli, _ = _client()
+        _r = SC.seed(db, _cli, SC.pick(seeds, cap=3), pages=1, cap=3,
                      topic=str(claim.get("rep") or "")[:30])
         if _r["posts"] or _r["failed"]:
             print("  评论种子：%d 帖 → %d 条评论入库" % (_r["posts"], _r["comments"]))
@@ -734,7 +738,10 @@ def main() -> int:
     except Exception as _e:                                     # noqa: BLE001
         print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
     # 情绪段的对象：卡里已经抓过评论（demand），直接复用，不再发请求。
-    _mc = [c for c in ((out.get("demand") or {}).get("comments") or [])
+    # 2026-12-11：原来写的是 `out.get("demand")` —— `out` 是 `build_card()` 的局部变量，
+    # `main()` 作用域里只有 `data`，于是每次出卡都抛
+    # `NameError: name 'out' is not defined`（smoke_cards 的 claim 项 rc=1 的直接原因）。
+    _mc = [c for c in ((data.get("demand") or {}).get("comments") or [])
            if str(c.get("text") or "").strip()]
     if _mc:
         data["mood_rows"] = [{"text": str(c.get("text") or "")} for c in _mc]
