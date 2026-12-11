@@ -199,9 +199,22 @@ class AccountStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"version": 1, "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                    "accounts": [asdict(a) for a in self.accounts.values()]}
-        tmp = self.path.with_suffix(".tmp")
+        # 2026-12-11：runner 与常驻 monitor 会同时保存，原来共用一个 `accounts.tmp` ——
+        # 一个进程刚写完 tmp、另一个把它覆盖，先到的 `replace` 就报 WinError 5，
+        # 那一轮健康分/信用/冷却全丢（今晚 18:37 评论档踩到，日志里是
+        # `PermissionError: accounts.tmp -> accounts.json`）。改成每个进程自己的临时名 + 重试。
+        tmp = self.path.with_name("%s.%d.tmp" % (self.path.stem, os.getpid()))
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
+        for i in range(6):
+            try:
+                tmp.replace(self.path)
+                return
+            except PermissionError as e:                      # 目标文件被别的进程短暂占用
+                if i >= 5:
+                    _safe.skip("antiban.save", e)
+                    log.warning("账号状态保存失败（文件被占用）：%s", e)
+                    return
+                time.sleep(0.15 * (i + 1))
 
     def add(self, uid: str, **kw) -> AccountState:
         st = self.accounts.get(uid) or AccountState(uid=uid)
