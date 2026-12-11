@@ -132,3 +132,30 @@ def test_burst_cap_expires_back_to_base():
         open(path, "w", encoding="utf-8").write(json.dumps(st))
         u = RL.usage()["lanes"]["card"]
         assert u["cap"] <= RL.LANE_BURST["card"] + 1e-6, u
+        # 速率也要回落：只回落桶容、速率一直 4× 的话等于永久提额
+        assert abs(u["rate"] - RL.rate_of("card")) < 1e-9, u
+
+
+def test_burst_raises_refill_rate_while_holding():
+    """burst 窗口内补充速率要抬高，否则常驻进程会把补进来的令牌吃光。
+
+    2026-12-11 第二起：车道状态是跨进程共享的（`data/.ratelimit.json`），
+    `cards_watch`/`words` 会持续取令牌 —— 只抬桶容时，交互进程的 96 个请求里
+    有大量请求撞到 `take()` 的 120 秒超时（实测 9 个号跑了 614 秒）。
+    现在 burst 同时写 `boost_rate`（默认 4×），到期一起回落。
+    """
+    with tempfile.TemporaryDirectory() as d:
+        _isolate(d)
+        os.environ["WF_LANE"] = "card"
+        base = RL.rate_of("card")
+        RL.burst("card", 60)
+        path = os.environ["WF_RL_FILE"]
+        st = json.loads(open(path, encoding="utf-8").read())
+        boost = st["lanes"]["card"].get("boost_rate") or 0.0
+        assert boost >= base * RL.BOOST_RATE_X - 1e-9, (boost, base)
+        # 让桶见底，再回拨 10 秒：抬速后应该补回 ~10×boost 个令牌
+        st["lanes"]["card"].update({"tokens": 0.0, "ts": time.time() - 10})
+        open(path, "w", encoding="utf-8").write(json.dumps(st))
+        RL.take("card", 1, timeout=1.0)
+        u = RL.usage()["lanes"]["card"]
+        assert u["tokens"] > 10 * base, u

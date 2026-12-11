@@ -98,6 +98,12 @@ LANE_BURST = {
 # 抬升必须能跨请求存活，且到期自动回落，否则后台常驻会永久占着巨大的桶。
 BOOST_HOLD_S = float(os.environ.get("WF_RL_BOOST_HOLD", "900"))
 
+# boost 窗口内把**补充速率**也抬高几倍。理由：车道状态存在 `data/.ratelimit.json`，
+# 是所有进程共享的 —— 交互式补进来的令牌会被 `cards_watch`/`words` 这些常驻吃掉，
+# 只抬桶容的话仍然会撞到单请求 120 秒的 `take()` 超时（2026-12-11 实测 9 个号 614 秒）。
+# 4× 只在交互补料的 15 分钟内有效，到期自动回落。
+BOOST_RATE_X = float(os.environ.get("WF_RL_BOOST_X", "4"))
+
 
 def _path() -> Path:
     return Path(os.environ.get("WF_RL_FILE") or (ROOT / "data" / ".ratelimit.json"))
@@ -179,21 +185,29 @@ def _refill(slot: dict, name: str, state: dict, now: float) -> dict:
     把 `burst()` 写进 slot 的其余字段全丢了 —— 但更致命的是 `cap` 每次都被重算成
     常态桶容，于是 `burst("card", 120)` 顶上去的令牌在下一次 `take()` 的 `_refill`
     里立刻被夹回 40（实测 `card cap=40.0`，交互式补 30 个号仍按 7~15 秒/请求排队）。
+    2026-12-11 第二轮：光抬桶容不够 —— 车道状态是**跨进程共享**的，
+    `cards_watch`/`words` 这些常驻会把补进来的令牌吃掉，交互进程照样排到
+    单个请求 120 秒的超时上限（实测 9 个号跑了 614 秒）。所以在 boost 窗口内
+    同时抬**补充速率**（`boost_rate`，默认 4×），窗口到期一起回落。
     """
     rate = effective_rate(name, state, now)
+    boost_until = float(slot.get("boost_until") or 0.0)
+    in_boost = now < boost_until
     base = _base_cap(name, rate)
     boost_cap = float(slot.get("boost_cap") or 0.0)
-    boost_until = float(slot.get("boost_until") or 0.0)
-    boosted = now < boost_until and boost_cap > base
+    boosted = in_boost and boost_cap > base
     cap = boost_cap if boosted else base
+    if in_boost:
+        rate = max(rate, float(slot.get("boost_rate") or 0.0))
     out = dict(slot)
     tokens = float(slot.get("tokens", cap))
     ts = float(slot.get("ts", now))
     out.update({"tokens": min(cap, tokens + max(0.0, now - ts) * rate),
                 "ts": now, "rate": rate, "cap": cap})
-    if not boosted:
+    if not in_boost:
         out.pop("boost_cap", None)
         out.pop("boost_until", None)
+        out.pop("boost_rate", None)
     return out
 
 
@@ -225,6 +239,8 @@ def burst(name: str | None = None, n: int = 20, why: str = "") -> float:
     2026-12-11 修：抬升必须**持久化**（`boost_cap` + `boost_until`，保持
     `BOOST_HOLD_S`），否则下一次 `_refill` 会把桶容夹回常态、令牌一起夹走，
     补了等于没补（实测 `card cap=40.0`，34 个请求仍等 379 秒）。
+    同时抬 `boost_rate`（`BOOST_RATE_X` 倍）：车道状态跨进程共享，常驻进程会
+    把补进来的令牌吃掉，只抬桶容的话交互进程仍会撞到单请求 120 秒超时。
     """
     name = name or lane()
     now = time.time()
@@ -237,6 +253,8 @@ def burst(name: str | None = None, n: int = 20, why: str = "") -> float:
         slot["tokens"] = want
         slot["cap"] = max(slot["cap"], want)
         slot["boost_cap"] = max(float(slot.get("boost_cap") or 0.0), want)
+        slot["boost_rate"] = max(float(slot.get("boost_rate") or 0.0),
+                                 effective_rate(name, state, now) * BOOST_RATE_X)
         slot["boost_until"] = now + BOOST_HOLD_S
         got = want - before
         state.setdefault("lanes", {})[name] = slot

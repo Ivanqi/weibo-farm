@@ -184,6 +184,12 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     # harvest_details 返的是「问到的那几条」列表（不是 dict），别按 dict 读
     n_det = len(det) if isinstance(det, (list, tuple)) else int((det or {}).get("n") or 0)
     print("     属性 %d 条" % n_det)
+    # 自证：这一趟到底等了多久令牌、发了多少请求（R31）。慢的时候先看这两个数，
+    # 别去猜网络 —— 2026-12-11 那次 614 秒就是这么查出来的（等待全落在 take() 上）。
+    _snap = _RL.snapshot()
+    print("     本次等令牌 %.1f 秒 / 请求 %d 次 / 取令牌 %.0f 个"
+          % (float(_snap.get("wait") or 0.0), int(_snap.get("calls") or 0),
+             float(_snap.get("taken") or 0)))
     DG.save_cache(cache)
 
     rec = CID.load(uid) or {"uid": uid, "kind": _infer_kind(uid, subject), "subject": subject}
