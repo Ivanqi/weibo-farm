@@ -30,7 +30,8 @@ from pathlib import Path
 from src import safe
 
 ROOT = Path(__file__).resolve().parents[2]
-CACHE = ROOT / "data" / "vet" / "demog.json"
+CACHE = ROOT / "data" / "vet" / "demog.json"   # 迁移前的文件，保留只读
+from src.evidence import demog_store as _DS      # noqa: E402
 API = "https://m.weibo.cn/api/container/getIndex?type=uid&value=%s"
 # 生日/属地/注册日只在这个接口里；它**只认 weibo.com 的 Referer**
 DETAIL_API = "https://weibo.com/ajax/profile/detail?uid=%s"
@@ -50,36 +51,23 @@ def _int(v):
             return None
 
 
-def load_cache() -> dict:
-    try:
-        return json.loads(CACHE.read_text(encoding="utf-8"))
-    except Exception:                              # noqa: BLE001
-        return {}
+def load_cache(keys: list[str] | None = None) -> dict:
+    """读缓存（MongoDB `monitor.demog_cache`，2026-12-11 从 `data/vet/demog.json` 迁来）。
+
+    键：`p:<uid>` 领域画像 / `d:<uid>` 属性明细。`keys=None` 读全部（出卡时用），
+    补画像时传具体键即可只读那几个号 —— 原来那版必须整份 9.4 MB 读进内存。
+    """
+    return _DS.load(keys)
 
 
 def save_cache(c: dict) -> None:
-    """写缓存。**先读再并，不整份覆盖**（2026-12-02）。
+    """写缓存：只写与上次读到的快照不同的键（不是整份覆盖）。
 
-    这条缓存被三个进程同时写：`cards_watch` 的后台轮转、`evidence_buzz` 出卡时的
-    定向补料、`card_fill` 手动补。原来直接 `write_text(json.dumps(c))` ——
-    后写的那份把别人刚补的号整段抹掉（实测：card_fill 补了 3 个号、报表显示
-    「核到 3/3」，两分钟后再查缓存 3 个号全没了，因为 cards_watch 手里攥着
-    10 分钟前读的旧 dict）。改成「读现存 → 合并（新值优先）→ 写」。
+    原来那份 JSON 有三个进程同时写（`cards_watch` 轮转、出卡时定向补料、`card_fill`
+    手动补），整份写会让后写者抹掉别人刚补的号（2026-12-02 踩过、用「先读再并」打的补丁）。
+    换成库之后：键是主键、写只写变了的键、并发 upsert 天然合并。
     """
-    try:
-        try:
-            _old = json.loads(CACHE.read_text(encoding="utf-8"))
-            if isinstance(_old, dict):
-                _old.update(c or {})
-                c = _old
-        except Exception as e:                     # noqa: BLE001
-            safe.skip(__file__, e)
-
-        CACHE.parent.mkdir(parents=True, exist_ok=True)
-        CACHE.write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
-    except Exception as e:
-        safe.skip(__file__, e)
-        pass
+    _DS.save(c)
 
 
 # 缓存只增不减会一直膨胀：每个号约 300~400 字节，5 万个号就是 15~20 MB，

@@ -16,18 +16,13 @@ from pathlib import Path
 from src import domain_profile as DP
 
 ROOT = Path(__file__).resolve().parents[2]
-# `domain_profile.verify()` 把结果并进 `demog` 的同一份缓存（`data/vet/demog.json`），
-# 键 `p:<uid>`；**不是** `data/.demog_cache.json`（那个文件从来没被创建过，第一次踩空）。
-CACHE = ROOT / "data" / "vet" / "demog.json"
-
-
+# `domain_profile.verify()` 把结果并进账号属性缓存（2026-12-11 起在 MongoDB
+# `monitor.demog_cache`），键 `p:<uid>`。这里只做一层薄封装，真正的读在 `demog_store`。
 def load(cache: dict | None = None) -> dict:
     if cache is not None:
         return cache
-    try:
-        return json.loads(CACHE.read_text(encoding="utf-8"))
-    except Exception:                                    # noqa: BLE001
-        return {}
+    from src.evidence import demog as _DG
+    return _DG.load_cache()
 
 
 # 领域 → 「这是个什么号」。用户要的不是「科技 3 个」，而是

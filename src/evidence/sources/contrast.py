@@ -39,10 +39,10 @@ MEDIA_DOMINANT = 0.60    # 左栏占比到这个数就是「机构分发」
 
 
 def _cache() -> dict:
-    if not DEMOG.exists():
-        return {}
+    """账号属性缓存（2026-12-11 起在库里，`monitor.demog_cache`）。"""
     try:
-        return json.loads(DEMOG.read_text(encoding="utf-8"))
+        from src.evidence import demog as _DG
+        return _DG.load_cache()
     except Exception:                                    # noqa: BLE001
         return {}
 

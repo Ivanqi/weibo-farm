@@ -72,9 +72,10 @@ def _age(birthday) -> int | None:
 
 
 def load_demog() -> dict:
+    """账号属性缓存（2026-12-11 起在库里，`monitor.demog_cache`）。"""
     try:
-        with open(DEMOG, encoding="utf-8") as f:
-            return json.load(f)
+        from src.evidence import demog as _DG
+        return _DG.load_cache()
     except Exception:                                        # noqa: BLE001
         return {}
 

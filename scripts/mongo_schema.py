@@ -55,6 +55,12 @@ COLL_DOC: dict[tuple[str, str], str] = {
     ("monitor", "comment_probe"): "评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、"
                                    "粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用",
     ("monitor", "dup_vet"): "同稿核验留痕：每个议题每轮的同稿组 + 主页核验结论（matrix/batch/ambient/copy）",
+    ("monitor", "demog_cache"):
+        "号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）："
+        "键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。"
+        "换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），"
+        "而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，"
+        "`scripts/migrate_demog.py` 做迁移。",
 
     ("monitor", "posts"): "抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，"
                           "所有检测都从它取数。`monitor.py` 的 `add_posts` 写。",
@@ -735,6 +741,40 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "uid": "抓这一拍用的账号 uid。",
         "board": "所属榜单：realtimehot=主榜；tech/life/sport/city=分类榜（2026-11-27 接入，桌面端 s.weibo.com 抓的，条数少但领域独立）",
 },
+    # ============================ monitor.demog_cache
+    ("monitor", "demog_cache"): {
+        "_id": "缓存键：`d:<uid>` 属性明细 / `p:<uid>` 领域画像。",
+        "at": "写入时刻（unix 秒）。",
+        "v": "缓存值：`d:` 键存 detail() 的返回、`p:` 键存 profile() 的返回；"
+             "子字段见下面 `v.*`（两套键的并集，读侧一律 `dict.get`）。",
+        "v.uid": "号 uid（与 `_id` 的后半段相同，留着方便整条读）。",
+        "v.ok": "这次抓取成不成功。`False` 是「问了但没拿到」（权限/删号/接口变了），不是「这个号没有属性」。",
+        "v.gender": "性别（m/f，空 = 没填）。",
+        "v.name": "昵称。",
+        "v.fans": "粉丝数。",
+        "v.posts": "微博数。",
+        "v.verified": "是否认证。",
+        "v.desc": "简介（截 60 字）。",
+        "v.avatar": "头像 URL。",
+        "v.default_avatar": "头像是不是默认图 —— 批量注册号最便宜的一个特征。",
+        "v.birthday": "生日（detail 页给的原样字符串）。",
+        "v.age": "按生日算的年龄。",
+        "v.age_days": "生日距今天数（用来判断「生日字段是不是乱填的」）。",
+        "v.ip": "属地。",
+        "v.reg_day": "注册日。",
+        "v.created_at": "注册时间戳（detail 页给的原值）。",
+        "v.at": "这条缓存自身的抓取时刻（与顶层 `at` 同源，兼容旧格式）。",
+        "v.top": "主领域名（`p:` 键）。",
+        "v.share": "主领域占比 0~1（`p:` 键）。",
+        "v.n": "参与分类的帖数（`p:` 键）。",
+        "v.ns": "`{领域: 帖数}`（`p:` 键）。",
+        "v.domains": "`{领域: 帖数}`，本地语料 + 主页文本合并后的分布（`p:` 键）。",
+        "v.domains_like": "同上，只算他点赞/转发的那些（`p:` 键）。",
+        "v.top_like": "点赞/转发里最多的领域（`p:` 键）。",
+        "v.share_like": "点赞/转发主领域占比（`p:` 键）。",
+        "v.n_like": "点赞/转发的样本条数（`p:` 键）。",
+        "v.ns_like": "`{领域: 条数}`（`p:` 键）。",
+    },
     # ============================ monitor.hot_posts
     ("monitor", "hot_posts"): {
         "ts": "入库时刻（unix）。",
