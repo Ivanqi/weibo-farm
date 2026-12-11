@@ -94,6 +94,16 @@ def _row_ts(v) -> float:
     return 0.0
 
 
+def ts_of(v) -> float:
+    """把一个值（数字/字符串/datetime）变成 epoch 秒 —— `_row_ts` 的公开版本。
+
+    2026-12-11：触达层要按「动作时刻」分小时，输入是 `comments.at`（datetime）
+    或 `posts.when`（字符串），不是整行 dict；`pub_ts` 只吃 dict，故补一个公开入口，
+    避免外部模块直接调私有函数（R4：一处实现）。
+    """
+    return _row_ts(v)
+
+
 def pub_ts(row: dict) -> float:
     """事件时间：这条帖什么时候发出去的。
 

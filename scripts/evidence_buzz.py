@@ -612,7 +612,9 @@ def main() -> int:
             stuffed = TS.stuffed_share(db, d["kw"], uids, 24)
     except Exception as e:
         print(f"[warn] 贴标率算不出来：{type(e).__name__}: {e}")
-    # 诊断：这三层的人数决定 §2.8 有没有内容（曾出现「抓到了 18 转发但卡里 0 号」）
+    # 诊断：这三层的人数决定 §2.8 有没有内容（曾出现「抓到了 18 转发但卡里 0 号」）。
+    # 2026-12-11：卡上的转发/评论层现在还会用库里已有的数据补（`buzz._layer_rows_from_db`），
+    # 所以这里印的是「抓来的原始输入」，与卡上人数不一定相等 —— 补了多少在下一行印。
     print("  触达层输入：发帖 %d · 转发 %d · 评论 %d · 属性号 %d" % (
         len(d.get("posts") or []), len((spread or {}).get("items") or []),
         len((dem or {}).get("commenters") or []), (dg or {}).get("n") or 0))
@@ -703,6 +705,16 @@ def main() -> int:
     _at = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8)))
     card = PL.build("buzz", args.word, c, verdict, scale, at=_at,
                     contrast=not getattr(args, "no_contrast", False))
+    # 卡上实际的三层号数（含上面从库里补的转发/评论），与上一行「抓到的输入」分开印，
+    # 否则会读成「抓了 72 条评论但卡上 0」（2026-12-11 用户就是被这一对数字困住的）。
+    try:
+        _ts = ((c.get("reach") or {}).get("tiers") or {})
+        print("  触达层成卡：发帖 %d · 转发 %d · 评论 %d"
+              % ((_ts.get("发帖") or {}).get("n_uids") or 0,
+                 (_ts.get("转发") or {}).get("n_uids") or 0,
+                 (_ts.get("评论") or {}).get("n_uids") or 0))
+    except Exception as e:                                   # noqa: BLE001
+        print("[warn] 触达层成卡读数失败：%s: %s" % (type(e).__name__, e))
     # 记一张「卡片边上记录」：这张卡里出现过的号 + 重建命令。
     # 出卡时画像常常没补齐（15 分钟里有 10 分钟在逐个问主页），事后用
     # `python -m scripts.card_fill --uid <uid> --rebuild` 补完再重建同一张卡。

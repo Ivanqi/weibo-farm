@@ -269,6 +269,45 @@ def _shapes(db, rows, cap: int = 6) -> list[dict]:
     return out
 
 
+def _layer_rows_from_db(db, mids: list[str], cap: int = 800) -> dict:
+    """触达层的两层（评论 / 转发）从库里补，零请求。
+
+    2026-12-11 用户问「触达层转发、评论都是 0，正常吗」。快速模式确实不抓转发链与
+    评论区画像，但这两批号**已经在库里**：
+      - 评论层：情绪段为了拿样本已经抓过评论（本卡 84 条，写进 `monitor.comments`）；
+      - 转发层：锚点帖的转发一直在 `posts`（`seed` = 原帖 mid）。
+    「没跑那个模块」不该显示成「这层没人」——空结果与缺失要分开（R2）。
+
+    返回 `{"commenters": [...], "reposters": [...]}`，每项 `{uid, fans, t}`，t 是 epoch。
+    """
+    out = {"commenters": [], "reposters": []}
+    ids = [str(m) for m in (mids or []) if m][:80]
+    if db is None or not ids:
+        return out
+    try:
+        from src.mongo_store import as_db
+        _db = as_db(db)
+    except Exception as e:                                  # noqa: BLE001
+        safe.skip("buzz.layer_db", e)
+        return out
+    for r in _db["comments"].find({"mid": {"$in": ids}},
+                                  {"uid": 1, "fans": 1, "at": 1}).limit(cap):
+        uid = str(r.get("uid") or "")
+        if uid:
+            out["commenters"].append({"uid": uid, "fans": r.get("fans"),
+                                      "t": T.ts_of(r.get("at"))})
+    try:
+        for r in _db["posts"].find({"seed": {"$in": ids}},
+                                   {"uid": 1, "followers": 1, "when": 1}).limit(cap):
+            uid = str(r.get("uid") or "")
+            if uid:
+                out["reposters"].append({"uid": uid, "fans": r.get("followers"),
+                                         "t": T.ts_of(r.get("when"))})
+    except Exception as e:                                  # noqa: BLE001
+        safe.skip("buzz.layer_repost", e)
+    return out
+
+
 def _cross(db, word: str, days: int = 7) -> dict:
     """同一词条在 **spam 线**（议题窗口）近 N 天有没有报过批次。
 
@@ -621,6 +660,12 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         except Exception as _e:                              # noqa: BLE001
             print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
             _safe.skip('buzz.py:493', _e)
+    # 触达层的补料（2026-12-11）：只在「转发链 / 评论区画像」这两条路都没有数据时才查库，
+    # 一次查完两层复用（各查一次等于白打两遍库）。
+    _lay: dict = {}
+    if db is not None and (not (spread or {}).get("items")
+                           or not (dem or {}).get("commenters")):
+        _lay = _layer_rows_from_db(db, [str(x.get("mid") or "") for x in posts])
     return {
         "policy": _pol,
         "family": _fam,
@@ -690,14 +735,20 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         "spread": spread or {},
         # 需求侧（评论区）：谁被推到了「要花钱」那一步。转发链不算受众——
         # 转发是零成本动作，买家只会在评论区露出「票价/几号厅/抢不到」。
-        # 触达层画像（三层人：发帖/转发/评论），来源分别是首屏、转发链、评论区
+        # 触达层画像（三层人：发帖/转发/评论），来源分别是首屏、转发链、评论区。
+        # 2026-12-11：转发链/评论区画像这两个模块在快速模式下不跑，但库里已有数据
+        # （情绪段抓的评论、锚点帖的转发行），空着会被读成「这层没人」，故先用库补。
         "reach": RE.reach(
             [{"uid": str(x.get("uid") or ""), "fans": x.get("followers"), "t": x.get("when")}
              for x in posts],
-            [{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
-             for x in ((spread or {}).get("items") or [])],
-            [{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
-             for x in ((dem or {}).get("commenters") or [])]),
+            ([{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+              for x in ((spread or {}).get("items") or [])]
+             or _layer_rows_from_db(db, [str(x.get("mid") or "") for x in posts])
+             .get("reposters", [])),
+            ([{"uid": str(x.get("uid") or ""), "fans": x.get("fans"), "t": x.get("t")}
+              for x in ((dem or {}).get("commenters") or [])]
+             or _layer_rows_from_db(db, [str(x.get("mid") or "") for x in posts])
+             .get("commenters", []))),
         "demand": dem or {},
         "demog": demog or {},
         "reg": reg or {},
