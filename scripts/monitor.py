@@ -1308,6 +1308,21 @@ async def one_round(cfg, db: MongoStore, gate: FetchGate, detectors,
             total_checked += 1
             if d.flagged:
                 total_flagged += 1
+        # 进度心跳（2026-12-11）。一轮实测 **887 秒**（`本轮完成 … 887 s · 配额等 2317s`），
+        # 而巡检/sched 的 stale 阈值只有 ~20 分钟；只在一轮结束时 beat，巡检就会
+        # 认为 monitor 死了 → 重启 → 新进程从头再拉一轮 → 又被判 stale。
+        # 12-11 20:14/20:22/20:28/20:39/20:51 连着五次「第 1 轮」，一次都没跑完，
+        # 心跳停在 20:12 整整 66 分钟 —— 就是这条活锁。
+        # items_out=None：进度心跳**不参与**零产出判定（否则会把「这轮还没结束」记成零产出）。
+        try:
+            from src import heartbeat as _HB
+            _HB.beat("monitor", items_out=None,
+                     extra={"phase": "detect", "topic": topic,
+                            "fetched": int(total_fetched),
+                            "checked": int(total_checked),
+                            "flagged": int(total_flagged)})
+        except Exception as _e:                       # noqa: BLE001
+            safe.skip(__file__, _e)
         # 按模块分目录落盘
         by_mod: dict[str, list[dict]] = {}
         for d in dets:
