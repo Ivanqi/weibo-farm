@@ -84,10 +84,23 @@ def _run(mod: str, args: list[str], timeout: float, env: dict | None = None) -> 
     cmd = [PY, "-u", "-m", mod] + args
     keepalive = float(os.environ.get("HOT_KEEPALIVE_S", "45"))
     t0 = time.time()
+    # 子进程输出写**文件**而不是 PIPE（2026-12-11）。用 PIPE + 轮询 `poll()` 时，
+    # 子进程一旦写出超过管道缓冲（Windows 约 64 KB）就会**阻塞在 write 上**，
+    # 而父进程要等它退出才去 `communicate()` → 互相等死，只能靠 timeout 杀。
+    # 现场表现：`hot_all` 心跳每 45 秒照打（保活线程），但热点日志十几分钟不前进，
+    # 手动跑同一个子任务只要 365 秒。写文件既不会阻塞，也能 `tail` 实时看。
+    logf = ROOT / "data" / "daemons" / ("sub_%s.log" % mod.rsplit(".", 1)[-1])
+    try:
+        logf.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(logf, "w", encoding="utf-8", errors="replace")
+    except OSError as e:
+        safe.skip(__file__, e)
+        fh = None
     try:
         _env = dict(os.environ, **(env or {}))
         proc = subprocess.Popen(cmd, cwd=str(ROOT), env=_env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                stdout=(fh or subprocess.DEVNULL),
+                                stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace")
     except OSError as e:
         safe.skip(__file__, e)
@@ -107,20 +120,26 @@ def _run(mod: str, args: list[str], timeout: float, env: dict | None = None) -> 
             # items=None：这不是一轮的产出，只是"我还活着"，不能冲掉零产出口径
             beat(0, 0, items=None, err=False)
             last_beat = time.time()
+    if fh is not None:
+        try:
+            fh.close()
+        except OSError as e:
+            safe.skip(__file__, e)
+    out = ""
     try:
-        out_, err_ = proc.communicate(timeout=30)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out_, err_ = "", ""
+        out = logf.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        safe.skip(__file__, e)
     if timed_out:
-        print("  [%s] 超时 %.0fs，跳过（已跑 %.0fs）" % (mod, timeout, time.time() - t0))
+        print("  [%s] 超时 %.0fs，跳过（已跑 %.0fs，明细见 %s）"
+              % (mod, timeout, time.time() - t0, logf.name))
         return 1
     # 143 = 128+15(SIGTERM)：子进程被外部杀掉（daemons restart / taskkill /T 会连子进程一起杀）。
     # 这不是子任务失败，不该记「失败」——本机 2026-12-10 就因为这条把重启当成失败刷进日志。
     if proc.returncode == 143:
         print("  [%s] 被外部终止（重启/停止），不计失败" % mod)
         return 0
-    out = ((out_ or "") + (err_ or "")).strip()
+    out = (out or "").strip()
     # 2026-12-03：原来只打印最后 4 行，导致「出榜续跟」「额度重分配」这类**中间行**
     # 永远进不了日志 —— 我在 daemons/hot.log 里找它找了半小时，明明跑了却查不到
     # （不是缓冲问题：cmd 本来就带 -u，是这里把行丢了）。
