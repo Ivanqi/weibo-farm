@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -212,6 +213,12 @@ def collect(words: list[str], per_word: int = 15) -> int:
                          "reposts": int(r.get("reposts_count") or 0),
                          "comments": int(r.get("comments_count") or 0),
                          "when": r.get("created_at") or "", "text": t[:300],
+                         # 2026-12-11：这两列原来只有 hot_stream 写，本条路径（拍榜时顺带
+                         # 收帖）写出来的行既没有 src 也没有 tags —— 下游实体抽取只能从
+                         # 正文再正则一遍，「这行是谁抓的」在库里查不出来（R2：空与缺失
+                         # 要能区分）。正则与 hot_stream 保持一字不差，别各写一份。
+                         "tags": re.findall(r"#([^#\s]{2,24})#", t),
+                         "src": "snapshot_collect",
                          "by_uid": uid})
         keep: list[dict] = []
         if docs:
