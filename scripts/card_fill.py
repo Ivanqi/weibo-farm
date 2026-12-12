@@ -93,6 +93,32 @@ def _store():
         return None
 
 
+def _snap_uids(path) -> list[str]:
+    """卡尾快照里出现过的号（= 这张卡的**发帖样本**）。
+
+    ## 为什么必须算进来（2026-12-12，用户问「怎么还是没有受众构成」）
+
+    `受众构成`、`谁被转得最多`、`互动者画像` 这些段用的分母是**快照那批帖的 uid**；
+    而 `data/evidence/.cards/<uid>.json` 里的 `uids` 记的是「卡上印过 uid 的人」
+    （转发者 / 评论者 / 批次号团）。两批不是一回事。
+
+    实测鞠婧祎那张卡：快照 22 个发帖号，其中 **10 个不在登记录上** → `mongo.sh fill`
+    对着 13 个号判「缺 0 个」直接收工，卡上的受众构成永远停在「12/22 有属性」，
+    而卡自己还在教用户去跑 fill —— 自相矛盾，用户跑十次也没用。
+
+    所以补画像的号集合 = 登记录 ∪ 快照 uid。读不到快照（老卡）就只用登记录。
+    """
+    try:
+        from src.evidence import snapshot as _SNAP
+        md = Path(path).read_text(encoding="utf-8")
+        snap = _SNAP.load(md) or {}
+        rows = snap.get("rows") or []
+        return [str(r.get("uid")) for r in rows if r.get("uid")]
+    except Exception as e:                              # noqa: BLE001
+        safe.skip("card_fill.snap_uids", e)
+        return []
+
+
 def _db_uids(subject: str, days: int = 3) -> list[str]:
     """从检测库里把该对象**全部**证据号取出来。
 
@@ -485,6 +511,9 @@ def main(argv=None) -> int:
         if a.render_only:
             return render_only(p)
         uids = rec.get("uids") or _uids_from_text(p.read_text(encoding="utf-8"))
+        # 快照里的发帖号也算「卡上的号」（2026-12-12 修：受众构成的分母就是这批人，
+        # 不算进来就会「缺 0 个」但卡上永远 12/22）。
+        uids = list(dict.fromkeys(list(uids) + _snap_uids(p)))
         rec["uids"] = uids            # 关键：--dry 也要把名单记账，否则下次还得重解析
         rec.setdefault("path", str(p))
         CID.save(uid, rec)
@@ -502,6 +531,8 @@ def main(argv=None) -> int:
     if a.render_only:
         return render_only(Path(rec.get("path"))) if rec.get("path") else 2
     uids = rec.get("uids") or []
+    if rec.get("path"):
+        uids = list(dict.fromkeys(list(uids) + _snap_uids(rec["path"])))
     fill(a.uid, rec.get("subject") or "", uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry,
          force=a.force)
     return 0

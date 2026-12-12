@@ -179,15 +179,41 @@ def spark(curve: dict) -> str:
 
 # ---------- §2 受众构成 ----------
 
+def _merged(demog: dict) -> dict:
+    """把缓存里同一号的 `u:`/`d:`/`p:`（以及裸 uid）合成一行。
+
+    ## 为什么必须合（2026-12-12）
+
+    缓存键有三种前缀：`u:` 资料卡（性别/粉丝）、`d:` 明细（生日/属地/注册日）、
+    `p:` 领域画像。`audience()` 只看 `u:`，于是年龄一栏永远 0%（生日在 `d:` 里）；
+    `baseline()` 反过来把每个键都当一个号，分母被撑成条目数（37,865）而不是号数。
+    同一节里两种算法，读数必然自相矛盾 —— 这里一次合好，两边都吃同一行。
+    """
+    out: dict[str, dict] = {}
+    for k, v in (demog or {}).items():
+        if not isinstance(v, dict):
+            continue
+        key = str(k)
+        for pre in ("u:", "d:", "p:"):
+            if key.startswith(pre):
+                key = key[2:]
+                break
+        row = out.setdefault(key, {})
+        for f, val in v.items():
+            if val not in (None, "", [], {}) and not row.get(f):
+                row[f] = val
+    return out
+
+
 def baseline(demog: dict) -> dict:
-    """平台基线：缓存里所有核验过的号。分母只算有该字段的。"""
+    """平台基线：缓存里所有核验过的**号**（按 uid 合并三份画像）。分母只算有该字段的。"""
     g = {"f": 0, "m": 0}
     age: dict = {}
     fans: dict = {}
     dom: dict = {}
     n = 0
-    for p in demog.values():
-        if not isinstance(p, dict) or not p.get("ok"):
+    for p in _merged(demog).values():
+        if not p.get("ok"):
             continue
         n += 1
         gd = p.get("gender")
@@ -207,6 +233,7 @@ def baseline(demog: dict) -> dict:
 
 def audience(rows: list[dict], demog: dict, base: dict) -> dict:
     """这批发帖人的构成 + 与基线的差（百分点）。"""
+    merged = _merged(demog)
     uids = []
     for r in rows:
         u = str(r.get("uid") or "")
@@ -218,11 +245,11 @@ def audience(rows: list[dict], demog: dict, base: dict) -> dict:
     dom: dict = {}
     known = 0
     for u in uids:
-        # 缓存里资料卡的键是 `u:<uid>`（2026-12-11 起），裸 uid 是旧写法。
-        # 只读裸 uid 会让「受众构成」印「0 个号有主页属性（0%）」——
-        # 明明补了 30 个号，卡上却说一个都没有（R7：缺失要能区分「没有」和「读错了」）。
-        p = demog.get(u) or demog.get("u:" + u) or {}
-        if not isinstance(p, dict) or not p.get("ok"):
+        # 缓存里三种键：`u:<uid>` 资料卡（性别/粉丝）、`d:<uid>` 明细（生日/属地）、
+        # `p:<uid>` 领域画像。这里吃 `_merged()` 合过的那一行 —— 只看 `u:` 会让
+        # 「年龄」一栏永远 0%（生日在 `d:` 里），2026-12-12 实测就是这样。
+        p = merged.get(u) or {}
+        if not p.get("ok"):
             continue
         gd = p.get("gender")
         a = _age(p.get("birthday"))

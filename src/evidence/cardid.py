@@ -77,29 +77,41 @@ def rows_of(cache: dict, u: str) -> tuple[dict, dict, dict]:
     return (c.get("u:" + u) or {}, c.get("p:" + u) or c.get(u) or {}, c.get("d:" + u) or {})
 
 
-def missing(uids, cache: dict) -> list[str]:
-    """哪些号在缓存里「一份画像都没有」。
+def missing(uids, cache: dict, need: str = "profile") -> list[str]:
+    """哪些号还缺**这张卡要用**的那份画像。
 
-    ## 这里错过一次（2026-12-12，代价：失败队列永远有 18 个号）
+    ## 这里错过两次（2026-12-12，代价：失败队列永远 18 个 + 受众构成永远出不来）
 
-    旧版只读 `p:`（领域画像）与 `d:`（明细），**从不读资料卡 `u:`**；而 12-11
-    demog 迁库时资料卡的键从 `p:` 改成了 `u:`（`p:` 让给领域画像，R4 键位说明）。
-    结果：一个号资料卡问到了（有昵称/性别/粉丝）、领域也核了，只要 detail 的 `ip`
-    是空串（明星蓝V 常态），就被判成「缺」→ 每轮 fill 把它记进失败队列 →
-    隔天再问一遍 → 还是「缺」→ 队列永远非空，而接口一次都没真的失败过。
+    **第一次**：旧版只读 `p:`（领域画像）与 `d:`（明细），**从不读资料卡 `u:`**；
+    12-11 demog 迁库时资料卡的键从 `p:` 改成了 `u:`。于是「资料卡问到了、领域也核了」
+    的号，只要 detail 的 `ip` 是空串（明星蓝V 常态）就被判「缺」→ 每轮 fill 记一次失败
+    → 隔天再问 → 队列永远非空，而接口一次都没真的失败过。
 
-    教训与 R2 同源：**「补完了吗」要用「问到了什么」判，不能用别的字段代理。**
-    `gone`（账号已注销，接口 `ok:0 这里还没有内容`）也算补过 —— 再问一百次也没有。
+    **第二次**：改成「三份任一有内容就算补过」又走到另一个极端 —— 「受众构成」
+    （`src/evidence/impact.py::audience`）要的是资料卡里的**性别与粉丝**，而领域画像是
+    发帖领域、明细是生日/属地，两者都不含这两项。于是「有 `d:` 但没 `u:`」的号被判
+    「已补齐」→ 补画像一条请求都不发 → 卡上永远印「12/22 个号有主页属性」，
+    还叫用户再跑一次 fill（2026-12-12 用户就是这么被绕进去的）。
+
+    **教训**：「补完了吗」没有唯一答案，取决于**下游要读哪份数据**。
+    - `need="profile"`（默认，给卡用）：资料卡 `u:` 问到（`ok` 且有性别/粉丝/昵称）才算；
+    - `need="any"`：任一份有内容就算（只求「别再重复问」时用）。
+
+    `gone`（账号已注销）两种口径都算补过 —— 再问一百次也没有。
     """
+    level = (need or "profile").lower()
     out = []
     for u in dict.fromkeys([str(x) for x in (uids or []) if x]):
         prof, dom, det = rows_of(cache, u)
         if prof.get("gone"):
             continue
-        if (prof.get("name") or prof.get("gender") or prof.get("fans") is not None
-                or dom.get("top") or dom.get("domains")
-                or det.get("ip") or det.get("reg_day") or det.get("birthday")
-                or det.get("created_at")):
+        has_prof = bool(prof.get("ok")) and bool(
+            prof.get("gender") or prof.get("fans") is not None or prof.get("name"))
+        if level == "any":
+            if has_prof or dom.get("top") or dom.get("domains") or det.get("ip") \
+                    or det.get("reg_day") or det.get("birthday") or det.get("created_at"):
+                continue
+        elif has_prof:
             continue
         out.append(u)
     return out
