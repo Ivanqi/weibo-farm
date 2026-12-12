@@ -390,31 +390,58 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
         A("> 近 %d 小时没有这个词的位次快照（可能不在主榜，或还没被拍到）。" % hours)
     A("")
 
-    A("## 2. 受众构成（看到它的是谁）")
+    A("## 2. 受众构成（发声的是谁）")
     A("")
-    A("样本：这个词下 %d 帖 · **%d 个号**，其中 %d 个号有主页属性（%.0f%%）。"
+    A("样本：这个词下 %d 帖 · **%d 个发帖号**，其中 %d 个号补过主页画像（%.0f%%）。"
       % (len(rows), aud["n_uids"], aud["known"],
          100.0 * aud["known"] / max(1, aud["n_uids"])))
     A("")
+    # 粉丝档**不需要补画像**：搜索接口随帖带回了 `followers`。原来这一节被门槛一挡就整段消失，
+    # 把本来算得出来的东西也一起藏了（2026-12-12 用户连着问两次「怎么没有受众构成」）。
+    _fa = aud.get("fans_all") or {}
+    _fat = sum(_fa.values())
+    if _fat:
+        A("### 粉丝档（全样本，%d 个号）" % _fat)
+        A("")
+        A("| 粉丝档 | 这个词 | 平台基线 | 差 |")
+        A("|---|---|---|---|")
+        _bt = sum(base["fans"].values()) or 1
+        for lo, hi, name in FANS_TIERS:
+            k = _fa.get(name, 0)
+            b = base["fans"].get(name, 0)
+            if not k and not b:
+                continue
+            A("| %s | %s | %s | %+d 点 |"
+              % (name, _pct(k, _fat), _pct(b, _bt),
+                 round(100.0 * k / _fat - 100.0 * b / _bt)))
+        A("")
+        A("> 这一栏用的是搜索接口随帖带回的粉丝数，覆盖**全部**发帖号，一次请求都不用发。")
+        A("")
+    A("### 性别与年龄（要补主页画像）")
+    A("")
     if aud["known"] < MIN_KNOWN:
-        A("> **样本不足，不给构成**：有主页属性的只有 %d 个号（门槛 %d）。"
+        A("> **样本不足，这一栏不给**：补过画像的只有 %d 个号（门槛 %d）。"
           "在这个规模上算百分比，差 ±1 个号就是 ±25 个百分点。"
           % (aud["known"], MIN_KNOWN))
         A(">")
         if aud["n_uids"] >= MIN_KNOWN:
             _req = aud["n_uids"] * 3
-            A("> 这张卡的快照里有 **%d 个号**，够门槛 —— 补一次就有构成："
-              "约 %d 次请求、卡车道 0.136 qps 下排队 %d 分钟。"
+            A("> 这张卡的快照里有 **%d 个号**，够门槛 —— 补一次就有："
+              "约 %d 次请求（每号 3 次），卡车道 0.136 qps 下排队 %d 分钟。"
               % (aud["n_uids"], _req, round(_req / 0.136 / 60)))
             A(">")
-        A("> 要出构成，手动补一次画像（不自动补，按 2026-12-09 的决定）：")
+        else:
+            A("> 这张卡的快照里只有 **%d 个号**，补满也到不了门槛 —— 要么把帖数抓多一点"
+              "（`--pages` 加一页），要么这一栏就空着。" % aud["n_uids"])
+            A(">")
+        A("> 要补，手动跑一次（不自动补，按 2026-12-09 的决定）：")
         A(">")
         A("> `bash mongo.sh fill --path \"<这张卡>\" --cap 30`")
         A(">")
         A("> 它会补卡上出现过的账号（发帖号、批次号、转发者/评论者只要在卡里印过 uid 都会带上）。")
         A("")
         return _tail(L, ben, who, rows, skip_ben=skip_ben)
-    A("| 维度 | 这个词 | 平台基线 | 差 |")
+    A("| 维度 | 这个词（%d 个号） | 平台基线 | 差 |" % aud["known"])
     A("|---|---|---|---|")
     if aud["gender"]["f"] or aud["gender"]["m"]:
         gt = aud["gender"]["f"] + aud["gender"]["m"]
@@ -432,26 +459,18 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
         A("| 年龄 %s | %s | %s | %+d 点 |"
           % (name, _pct(k, at), _pct(b, bt),
              round(100.0 * k / at - 100.0 * b / bt)))
-    for lo, hi, name in FANS_TIERS:
-        k = aud["fans"].get(name, 0)
-        b = base["fans"].get(name, 0)
-        if not k and not b:
-            continue
-        at = sum(aud["fans"].values()) or 1
-        bt = sum(base["fans"].values()) or 1
-        A("| 粉丝 %s | %s | %s | %+d 点 |"
-          % (name, _pct(k, at), _pct(b, bt),
-             round(100.0 * k / at - 100.0 * b / bt)))
+    if not _fat:
+        for lo, hi, name in FANS_TIERS:
+            k = aud["fans"].get(name, 0)
+            b = base["fans"].get(name, 0)
+            if not k and not b:
+                continue
+            at = sum(aud["fans"].values()) or 1
+            bt = sum(base["fans"].values()) or 1
+            A("| 粉丝 %s | %s | %s | %+d 点 |"
+              % (name, _pct(k, at), _pct(b, bt),
+                 round(100.0 * k / at - 100.0 * b / bt)))
     A("")
-    _fa = aud.get("fans_all") or {}
-    _fat = sum(_fa.values())
-    if _fat and _fat > sum(aud["fans"].values()):
-        _seg = "、".join("%s %s" % (name, _pct(_fa.get(name, 0), _fat))
-                        for lo, hi, name in FANS_TIERS if _fa.get(name))
-        A("> **粉丝档的全样本读数**：%d 个号里 %s —— 这一行用的是搜索接口随帖带回的粉丝数"
-          "（%d 个号都有），不需要补画像；上面表格里的粉丝行只覆盖补过画像的 %d 个号。"
-          "两套分母不合并。" % (_fat, _seg, _fat, sum(aud["fans"].values())))
-        A("")
     A("> 基线 = 库内 %d 个已核验账号的整体分布；差值为正表示这个词的受众里这类人更多。"
       "「未知」不进分母，缺失不当作 0。" % base["n"])
     A("")
