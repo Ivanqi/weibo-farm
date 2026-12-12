@@ -244,35 +244,45 @@ def audience(rows: list[dict], demog: dict, base: dict) -> dict:
     fans: dict = {}
     dom: dict = {}
     known = 0
+    fans_all: dict = {}
     for u in uids:
         # 缓存里三种键：`u:<uid>` 资料卡（性别/粉丝）、`d:<uid>` 明细（生日/属地）、
         # `p:<uid>` 领域画像。这里吃 `_merged()` 合过的那一行 —— 只看 `u:` 会让
         # 「年龄」一栏永远 0%（生日在 `d:` 里），2026-12-12 实测就是这样。
         p = merged.get(u) or {}
-        if not p.get("ok"):
-            continue
-        gd = p.get("gender")
-        a = _age(p.get("birthday"))
-        f = _fans(p.get("fans"))
-        has = False
-        if gd in ("f", "m"):
-            g[gd] += 1
-            has = True
-        if a:
-            b = _bucket(a, AGE_BUCKETS)
-            age[b] = age.get(b, 0) + 1
-            has = True
-        if f is not None:
-            b = _bucket(f, FANS_TIERS)
-            fans[b] = fans.get(b, 0) + 1
-            has = True
-        for d in (p.get("domains") or []):
-            key = d[0] if isinstance(d, (list, tuple)) else str(d)
-            dom[key] = dom.get(key, 0) + 1
-        if has:
-            known += 1
+        if p.get("ok"):
+            gd = p.get("gender")
+            a = _age(p.get("birthday"))
+            f = _fans(p.get("fans"))
+            has = False
+            if gd in ("f", "m"):
+                g[gd] += 1
+                has = True
+            if a:
+                b = _bucket(a, AGE_BUCKETS)
+                age[b] = age.get(b, 0) + 1
+                has = True
+            if f is not None:
+                b = _bucket(f, FANS_TIERS)
+                fans[b] = fans.get(b, 0) + 1
+                has = True
+            for d in (p.get("domains") or []):
+                key = d[0] if isinstance(d, (list, tuple)) else str(d)
+                dom[key] = dom.get(key, 0) + 1
+            if has:
+                known += 1
+
+    # 粉丝数有两份来源：补画像问来的（慢、只有一部分号），以及搜索接口本来就带回来的
+    # `posts.followers`（零请求、覆盖全部样本）。两张表各自算分母，**不合并** ——
+    # 混在一起算百分比，就又是「同一节两套算法」（2026-12-12 修过一次的坑）。
+    for r in rows:
+        u = str(r.get("uid") or "")
+        f = _fans(r.get("followers"))
+        if u and f is not None:
+            _b = _bucket(f, FANS_TIERS)
+            fans_all[_b] = fans_all.get(_b, 0) + 1
     return {"n_uids": len(uids), "known": known, "gender": g,
-            "age": age, "fans": fans, "domains": dom}
+            "age": age, "fans": fans, "domains": dom, "fans_all": fans_all}
 
 
 def _pct(k: int, n: int) -> str:
@@ -391,6 +401,12 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
           "在这个规模上算百分比，差 ±1 个号就是 ±25 个百分点。"
           % (aud["known"], MIN_KNOWN))
         A(">")
+        if aud["n_uids"] >= MIN_KNOWN:
+            _req = aud["n_uids"] * 3
+            A("> 这张卡的快照里有 **%d 个号**，够门槛 —— 补一次就有构成："
+              "约 %d 次请求、卡车道 0.136 qps 下排队 %d 分钟。"
+              % (aud["n_uids"], _req, round(_req / 0.136 / 60)))
+            A(">")
         A("> 要出构成，手动补一次画像（不自动补，按 2026-12-09 的决定）：")
         A(">")
         A("> `bash mongo.sh fill --path \"<这张卡>\" --cap 30`")
@@ -427,6 +443,15 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
           % (name, _pct(k, at), _pct(b, bt),
              round(100.0 * k / at - 100.0 * b / bt)))
     A("")
+    _fa = aud.get("fans_all") or {}
+    _fat = sum(_fa.values())
+    if _fat and _fat > sum(aud["fans"].values()):
+        _seg = "、".join("%s %s" % (name, _pct(_fa.get(name, 0), _fat))
+                        for lo, hi, name in FANS_TIERS if _fa.get(name))
+        A("> **粉丝档的全样本读数**：%d 个号里 %s —— 这一行用的是搜索接口随帖带回的粉丝数"
+          "（%d 个号都有），不需要补画像；上面表格里的粉丝行只覆盖补过画像的 %d 个号。"
+          "两套分母不合并。" % (_fat, _seg, _fat, sum(aud["fans"].values())))
+        A("")
     A("> 基线 = 库内 %d 个已核验账号的整体分布；差值为正表示这个词的受众里这类人更多。"
       "「未知」不进分母，缺失不当作 0。" % base["n"])
     A("")
