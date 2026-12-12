@@ -83,19 +83,59 @@ def load_demog() -> dict:
 
 # ---------- §1 曝光强度 ----------
 
+def snap_grid(db, cut: float) -> dict:
+    """榜单快照的时间网格（全局口径，不是某个词条自己的）。
+
+    ## 为什么要单独算（2026-12-12 用户问「位次是什么时间统计出来的」）
+
+    卡上原来写「快照数 N（每 5 分钟一张）」——**错的**。5 分钟是**抓帖**节奏；
+    拍榜节奏是 `HOT_SLEEP=900`（15 分钟），实测近 24 小时 78 张、相邻间隔中位
+    **18.7 分钟**、最长 30.7 分钟。所有「位次」「在榜时长」都以这个网格为分辨率：
+    两次快照之间发生的事我们看不到，短于一个间隔的冲榜可能整段漏掉。
+    """
+    try:
+        rows = list(dbref(db)["hot_items"].aggregate([
+            {"$match": {"ts": {"$gte": cut}}},
+            {"$group": {"_id": "$ts", "n": {"$sum": 1}}},
+            {"$sort": {"_id": 1}},
+        ]))
+    except Exception as e:                                  # noqa: BLE001
+        from src import safe as _sf
+        _sf.skip(__file__, e)
+        return {}
+    ts = [float(r["_id"]) for r in rows if r.get("_id")]
+    gaps = [b - a for a, b in zip(ts, ts[1:]) if b > a]
+    board = _st.median([int(r.get("n") or 0) for r in rows]) if rows else 0
+    return {"ts": ts, "n": len(ts), "gap_s": _st.median(gaps) if gaps else 0.0,
+            "asof": ts[-1] if ts else 0.0, "board_n": board}
+
+
 def rank_curve(db, word: str, hours: float = 48) -> dict:
-    """位次序列：每小时取最好（数字最小）的那次。数字越小越靠前。"""
+    """位次序列与生命史。数字越小越靠前。
+
+    ## 每个量是「什么时间的」
+    - `best` / `worst`：`hours` 窗口内**每一次快照**（实测间隔 ~18.7 分钟）的极值，
+      不是「全天的最好成绩」。`best_ts` / `worst_ts` 给出各自发生在哪一刻。
+    - `rank_med`：把窗口按小时切档，每档取最好那次，再取这些档值的中位。
+    - `t0` / `t1`：这个词**第一次 / 最近一次**被拍到的时刻；`asof` 是榜单最新一张的时间。
+    - `span_s` = t1−t0（首末相接）；`presence` = 自己出现张数 / 窗口内总张数（在榜率）。
+    - `segs`：掉榜会把序列打断，间隔 > 2.5×拍榜周期 就切一段 —— 「一次在榜」与
+      「掉下去又回来」是两种命运，合并成一段会把中间的空档算成在榜。
+    """
     cut = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).timestamp()
     rows = list(dbref(db)["hot_items"].find({"word": word, "ts": {"$gte": cut}},
                                             {"ts": 1, "rank": 1, "board": 1}))
     if not rows:
         return {"n": 0, "word": word}
+    pairs = sorted((float(r.get("ts") or 0), int(r.get("rank") or 0))
+                   for r in rows if r.get("ts") and r.get("rank"))
+    if not pairs:
+        return {"n": 0, "word": word}
+    grid = snap_grid(db, cut)
+    gap_s = float(grid.get("gap_s") or 300.0)
+    asof = float(grid.get("asof") or pairs[-1][0])
     by_hour: dict = {}
-    for r in rows:
-        ts = float(r.get("ts") or 0)
-        rk = int(r.get("rank") or 0)
-        if not ts or not rk:
-            continue
+    for ts, rk in pairs:
         h = int(ts // 3600)
         cur = by_hour.get(h)
         if cur is None or rk < cur[0]:
@@ -103,7 +143,19 @@ def rank_curve(db, word: str, hours: float = 48) -> dict:
     hours_sorted = sorted(by_hour)
     ranks = [by_hour[h][0] for h in hours_sorted]
     boards = {str(r.get("board") or "realtimehot") for r in rows}
-    _ts = [float(r.get("ts") or 0) for r in rows if float(r.get("ts") or 0)]
+    # 分段：一次掉榜 + 回来 = 两段
+    segs: list[list[float]] = []
+    _start = _prev = pairs[0][0]
+    for ts, _rk in pairs[1:]:
+        if ts - _prev > 2.5 * gap_s:
+            segs.append([_start, _prev])
+            _start = ts
+        _prev = ts
+    segs.append([_start, _prev])
+    best_ts = min(pairs, key=lambda p: (p[1], p[0]))[0]
+    last_ts, last_rank = pairs[-1]
+    _older = [p for p in pairs if p[0] <= last_ts - 3600]
+    _tail = pairs[-3:]
     return {
         "n": len(rows), "word": word,
         "n_hours": len(hours_sorted),
@@ -112,12 +164,26 @@ def rank_curve(db, word: str, hours: float = 48) -> dict:
         "span_h": (hours_sorted[-1] - hours_sorted[0] + 1) if len(hours_sorted) > 1 else 0,
         "hours": hours_sorted, "ranks": ranks,
         "boards": sorted(boards),
-        # 2026-12-12 用户要「真实中位数和真实的在榜时间」：
-        # `span_h` 是首末相接的小时数（中间断档也算满），`n_hours` 才是真有身影的小时数。
-        # `rank_med` 是每小时最好位次的中位数 —— 比「最好位次」稳（不被一次偶然的第 1 名带跑）。
-        "t0": min(_ts) if _ts else 0.0,
-        "t1": max(_ts) if _ts else 0.0,
+        "t0": pairs[0][0], "t1": last_ts,
         "rank_med": _st.median(ranks) if ranks else 0,
+        # —— 以下为 2026-12-12 加：分辨率、在榜率、分段、速度、峰值
+        "asof": asof,
+        "gap_min": round(gap_s / 60.0, 1),
+        "grid_n": int(grid.get("n") or 0),
+        "board_n": int(grid.get("board_n") or 0),
+        "presence": (len(pairs) / float(grid["n"])) if grid.get("n") else 0.0,
+        "span_s": last_ts - pairs[0][0],
+        "best_ts": best_ts,
+        "worst_ts": max(pairs, key=lambda p: (p[1], -p[0]))[0],
+        "ascend_min": round((best_ts - pairs[0][0]) / 60.0, 0),
+        "since_peak_min": round((asof - best_ts) / 60.0, 0),
+        "segs": segs, "n_seg": len(segs),
+        "longest_seg_min": round(max(b - a for a, b in segs) / 60.0, 0),
+        "on_board": bool(asof - last_ts <= 1.5 * gap_s),
+        "last_rank": last_rank,
+        "delta_1h": (last_rank - _older[-1][1]) if _older else None,
+        "climbing": bool(len(_tail) == 3 and _tail[0][1] > _tail[1][1] > _tail[2][1]),
+        "top10_share": (sum(1 for _t, r in pairs if r <= 10) / float(len(pairs))),
     }
 
 
@@ -149,6 +215,8 @@ def refs(db, curve: dict, hours: float = 48) -> dict:
     bests: list[float] = []
     meds: list[float] = []
     spans: list[float] = []
+    age_pool: list[tuple[float, float, float]] = []
+    _asof = float(curve.get("asof") or dt.datetime.now(dt.timezone.utc).timestamp())
     n_single = 0
     try:
         cur = dbref(db)["hot_items"].aggregate([
@@ -167,10 +235,17 @@ def refs(db, curve: dict, hours: float = 48) -> dict:
                 meds.append(float(_st.median(rs)))
             if int(r.get("n") or 0) < 2:
                 n_single += 1
+                if rs and r.get("t0"):
+                    age_pool.append((0.0, float(_st.median(rs)), 0.0))
                 continue
             t0, t1 = r.get("t0"), r.get("t1")
             if t0 and t1:
-                spans.append(max(0.0, (float(t1) - float(t0)) / 3600.0))
+                _sp = max(0.0, float(t1) - float(t0))
+                spans.append(_sp / 3600.0)
+                if rs:
+                    # 同龄池按「第一次被拍到到现在多久」分桶（不是按在榜跨度）：
+                    # 跨度对仍在榜的词是截断值，拿它分桶会把「刚上榜」与「快掉了」混在一起。
+                    age_pool.append((float(_asof) - float(t0), float(_st.median(rs)), _sp))
     except Exception as e:                                  # noqa: BLE001
         from src import safe as _sf
         _sf.skip(__file__, e)
@@ -209,7 +284,159 @@ def refs(db, curve: dict, hours: float = 48) -> dict:
         out["self_head"] = sum(head) / len(head)
         out["self_tail"] = sum(tail) / len(tail)
         out["self_delta"] = out["self_tail"] - out["self_head"]   # 正=往后掉（变差）
+    # ④ 同龄参照（2026-12-12 用户点出「曝光强度要能当预测用」）：
+    #   全池对照会把「刚上榜 20 分钟」和「在榜 20 小时」放一起比 —— 前者必然显得差，
+    #   因为它的生命还没展开（右截断）。同龄池只取「已观察时长与它相差 ±30%
+    #   （或 1 小时以内）」的词条，比的是同一生命阶段的位次与在榜率。
+    _self_age = max(0.0, _asof - float(curve.get("t0") or 0.0))
+    _tol = max(3600.0, 0.3 * _self_age)
+    _coh = [p for p in age_pool if abs(p[0] - _self_age) <= _tol]
+    if len(_coh) >= 5:
+        _cm = [p[1] for p in _coh]
+        out["coh_n"] = len(_coh)
+        out["coh_med"] = _st.median(_cm)
+        out["coh_span_med"] = _st.median([p[2] / 3600.0 for p in _coh])
+        out["coh_age_h"] = _self_age / 3600.0
+        out["coh_alive"] = round(100.0 * sum(
+            1 for p in _coh if p[2] >= _self_age - 3600.0) / len(_coh), 0)
+        _self_med = float(curve.get("rank_med") or 0)
+        if _self_med:
+            out["coh_pct"] = round(100.0 * sum(1 for x in _cm if x > _self_med) / len(_cm), 0)
     return out
+
+
+AGE_BINS = (1.0, 2.0, 4.0, 8.0, 16.0)      # 上线时长分档（小时上限）
+RANK_BINS = (10, 30, 60, 100)               # 位次分档（名次上限）
+
+
+def _bin_of(v: float, table) -> int:
+    for i, up in enumerate(table):
+        if v <= up:
+            return i
+    return len(table)
+
+
+def _age_label(i: int) -> str:
+    lo = 0.0 if i == 0 else AGE_BINS[i - 1]
+    return "前 %.0f 小时" % AGE_BINS[i] if i == 0 else \
+        ("%.0f~%.0f 小时" % (lo, AGE_BINS[i]) if i < len(AGE_BINS) else "16 小时以上")
+
+
+def _rank_label(i: int) -> str:
+    lo = 0 if i == 0 else RANK_BINS[i - 1]
+    return "前 %d 名" % RANK_BINS[0] if i == 0 else \
+        ("第 %d~%d 名" % (lo + 1, RANK_BINS[i]) if i < len(RANK_BINS) else "100 名以后")
+
+
+def _at_age(series: list[tuple[float, int]], target: float) -> tuple[float, int] | None:
+    """取「上线后第 target 秒」最近的一次观测。"""
+    best = None
+    for ts, rk in series:
+        if best is None or abs(ts - target) < abs(best[0] - target):
+            best = (ts, rk)
+    return best
+
+
+def forecast(db, curve: dict, ahead_min: float = 60.0, hours: float = 48) -> dict:
+    """**经验生命表**：处在「同样上线多久 + 同样档位」的词条，一小时后怎么样了。
+
+    ## 为什么这么做（2026-12-12 用户：曝光强度要能当「另类预测」）
+
+    我们没有平台排序权重，做不了机制预测；能做的是**条件经验分布**：把过去 48 小时
+    里所有「词条 × 快照」当成观测点，按（上线时长档 × 位次档）分格，统计同一格里
+    的一小时后：还在榜的比例、位次中位、往前走的比例。这就是保险公司的生命表做法
+    —— 回测出来的条件概率，不是模型。
+
+    两个必须处理的形态（都实测踩过）：
+    1. **右截断**：`target > asof` 的观测点没有结局，直接丢弃，否则「还在榜」会被算成掉榜；
+    2. 同一点要求「一小时后确有观测」，`1.5 个拍榜周期` 内没有下文才算掉榜。
+
+    样本 <8 返回 `{}`（渲染层印「样本不够」），绝不拿 1~2 个点冒充预测。
+    """
+    asof = float(curve.get("asof") or 0)
+    t0 = float(curve.get("t0") or 0)
+    gap_s = float(curve.get("gap_min") or 19) * 60.0
+    ref_rank = int(curve.get("last_rank") or curve.get("best") or 0)
+    if not asof or not t0 or not ref_rank:
+        return {}
+    cut = asof - hours * 3600.0
+    try:
+        rows = list(dbref(db)["hot_items"].find({"ts": {"$gte": cut}},
+                                                {"word": 1, "ts": 1, "rank": 1}))
+    except Exception as e:                                  # noqa: BLE001
+        from src import safe as _sf
+        _sf.skip(__file__, e)
+        return {}
+    by: dict[str, list[tuple[float, int]]] = {}
+    for r in rows:
+        if not r.get("ts") or not r.get("rank"):
+            continue
+        by.setdefault(str(r.get("word") or ""), []).append((float(r["ts"]), int(r["rank"])))
+    ahead_s = ahead_min * 60.0
+    cells: dict[tuple[int, int], dict] = {}
+
+    def _cell(ai: int, ri: int) -> dict:
+        return cells.setdefault((ai, ri),
+                                {"n": 0, "alive": 0, "up": 0,
+                                 "next": [], "d_age": [], "d_rank": []})
+
+    for w, series in by.items():
+        if w == curve.get("word"):
+            continue
+        series.sort()
+        w_t0 = series[0][0]
+        last = series[-1][0]
+        for i, (ts, rk) in enumerate(series):
+            target = ts + ahead_s
+            if target > asof:
+                continue                    # 右截断：还没到能看结局的时候
+            nxt = None
+            for ts1, rk1 in series[i + 1:]:
+                if ts1 >= target - 1.5 * gap_s:
+                    nxt = (ts1, rk1) if ts1 <= target + 1.5 * gap_s else None
+                    break
+            if nxt is None and last >= target - 1.5 * gap_s:
+                nxt = None                  # 有观测但不在窗口内 → 当作掉榜
+            c = _cell(_bin_of((ts - w_t0) / 3600.0, AGE_BINS),
+                      _bin_of(float(rk), RANK_BINS))
+            c["n"] += 1
+            c["d_age"].append((ts - w_t0) / 3600.0)
+            if nxt:
+                c["alive"] += 1
+                c["next"].append(float(nxt[1]))
+                c["d_rank"].append(float(rk - nxt[1]))
+                if nxt[1] < rk:
+                    c["up"] += 1
+    age_self = asof - t0
+    ai = _bin_of(age_self / 3600.0, AGE_BINS)
+    ri = _bin_of(float(ref_rank), RANK_BINS)
+    c = cells.get((ai, ri)) or {}
+    if int(c.get("n") or 0) < 8:
+        return {}
+    return {
+        "n": int(c["n"]), "ahead_min": ahead_min, "ref_rank": ref_rank,
+        "alive_pct": round(100.0 * c["alive"] / max(1, c["n"]), 0),
+        "next_med": _st.median(c["next"]) if c["next"] else 0.0,
+        "improve_pct": round(100.0 * c["up"] / max(1, c["alive"]), 0),
+        "age_h": round(age_self / 3600.0, 1),
+        "cell": "%s · %s" % (_age_label(ai), _rank_label(ri)),
+        "cells": len(cells), "base": sum(x["n"] for x in cells.values()),
+    }
+
+
+def _hhmm(ts) -> str:
+    """epoch 秒 → 北京时间 `HH:MM`（不是今天的带月日）。国内读者不需要时区后缀。"""
+    try:
+        t = float(ts or 0)
+    except (TypeError, ValueError):
+        return "-"
+    if not t:
+        return "-"
+    _tz = dt.timezone(dt.timedelta(hours=8))
+    d = dt.datetime.fromtimestamp(t, _tz)
+    if d.date() == dt.datetime.now(_tz).date():
+        return d.strftime("%H:%M")
+    return d.strftime("%m-%d %H:%M")
 
 
 def spark(curve: dict) -> str:
@@ -398,56 +625,114 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
 
     L: list[str] = []
     A = L.append
-    A("## 1. 曝光强度（它被放在第几排、放了多久）")
+    A("## 1. 曝光强度（它被放在第几排、放了多久、还在不在爬）")
     A("")
     if cur.get("n"):
         _rf = refs(db, cur, hours)
+        A("**统计截至 %s**（榜单最新一张快照）。观察窗 %s → %s，窗口内拍榜 **%d 张**、"
+          "相邻间隔中位 **%.1f 分钟**、每张约 %d 个词条 —— 这就是分辨率："
+          "两次快照之间发生的事我们看不到。"
+          % (_hhmm(cur.get("asof")), _hhmm(cur["t0"]), _hhmm(cur["t1"]),
+             int(cur.get("grid_n") or 0), float(cur.get("gap_min") or 0),
+             int(cur.get("board_n") or 0)))
+        A("")
+        A("### 位置（有多靠前）")
+        A("")
+        A("| 项 | 值 | 这份数是怎么来的 |")
+        A("|---|---|---|")
+        A("| 位次中位数 | **第 %.0f 名** | 窗口内每小时取最好那次，再取中位 |"
+          % float(cur.get("rank_med") or 0))
+        A("| 最好位次 | 第 %d 名（%s）| 每一次快照里最小的一次，不是「全天最好」|"
+          % (cur["best"], _hhmm(cur.get("best_ts"))))
+        A("| 最差位次 | 第 %d 名（%s）| 同上，最大的一次；榜尾被截在 %d 名 |"
+          % (cur["worst"], _hhmm(cur.get("worst_ts")), int(cur.get("board_n") or 0)))
+        A("| 进过前 10 的比例 | **%.0f%%** 的张数 | 自己出现的快照里，位次 ≤10 的占比 |"
+          % (100.0 * float(cur.get("top10_share") or 0)))
+        A("")
+        A("### 上升过程（它是怎么到那儿的）")
+        A("")
         A("| 项 | 值 |")
         A("|---|---|")
-        A("| 快照数 | %d（每 5 分钟一张）|" % cur["n"])
-        A("| 最好位次 | 第 %d 名 |" % cur["best"])
-        A("| 最差位次 | 第 %d 名 |" % cur["worst"])
-        A("| **位次中位数** | 每小时取最好那次，中位数 **第 %.0f 名** |"
-          % float(cur.get("rank_med") or 0))
-        A("| **在榜时间** | 首末相接 **%d 小时**；其中真有快照的 **%d 个小时**%s |"
-          % (cur["span_h"], cur["n_hours"],
-             "（中间断过）" if cur["n_hours"] < cur["span_h"] else ""))
-        A("| 榜单 | %s |" % "、".join(cur["boards"]))
-        if _rf:
-            A("| **同时段参照** | 在它上线的这 **%.1f 小时**里，同期还有 **%d 个词条**在榜"
-              "（另 %d 个只被拍到一次、不算时长）；它们的位次中位数是 **第 %.0f 名**"
-              "（四分位 %.0f~%.0f），在榜时长中位数 **%.1f 小时**（按 %d 个两次以上的词条算）|"
-              % (_rf["win_h"], _rf["n_words"], int(_rf.get("n_single") or 0),
-                 _rf["rank_med"], _rf["rank_p25"], _rf["rank_p75"],
-                 _rf["span_med"], int(_rf.get("span_n") or 0)))
-            if _rf.get("fallback"):
-                A("| ⚠ 参照口径 | 这个词只被拍到 **1 张快照**，没有「它自己在榜的时段」，"
-                  "参照退回最近 %d 小时的全局分布 |" % int(_rf.get("window_h") or 48))
-            if _rf.get("rank_pct") is not None:
-                A("| **本词条在这批里的位置** | 最好位次比 **%.0f%%** 的同期词条更靠前"
-                  "（按中位位次算是 %.0f%%）；在榜时长比 **%.0f%%** 更长 |"
-                  % (_rf["rank_pct"], float(_rf.get("rank_med_pct") or 0),
-                     float(_rf.get("span_pct") or 0)))
-            if _rf.get("self_delta") is not None:
-                _d = _rf["self_delta"]
-                _judge = ("往后掉了 %.0f 位" % _d) if _d >= 2 else (
-                    ("往前升了 %.0f 位" % -_d) if _d <= -2 else "基本没动")
-                A("| **自身首末两小时** | 头两小时平均第 %.1f 名 → 末两小时平均第 %.1f 名"
-                  "（%s）|" % (_rf["self_head"], _rf["self_tail"], _judge))
+        A("| 首次被拍到 → 最好位次 | **%.0f 分钟** |" % float(cur.get("ascend_min") or 0))
+        A("| 距峰值（最好位次）已过 | **%.0f 分钟** |" % float(cur.get("since_peak_min") or 0))
+        _d1 = cur.get("delta_1h")
+        A("| 近 1 小时位次变化 | %s |"
+          % ("还没到 1 小时，无法算" if _d1 is None else
+             ("往前 **%d 位**" % -_d1) if _d1 < 0 else
+             ("往后 **%d 位**" % _d1) if _d1 > 0 else "持平"))
+        A("| 最近 3 次采样 | %s |"
+          % ("连续上爬（位次在变小）" if cur.get("climbing")
+             else "没有连续上爬（可能在掉或已平）"))
         A("")
+        A("### 持续（待了多久、还会不会待）")
+        A("")
+        A("| 项 | 值 |")
+        A("|---|---|")
+        A("| 首末相接跨度 | **%.1f 小时**（第一次被拍到 → 最近一次）|" % (float(cur.get("span_s") or 0) / 3600.0))
+        A("| 真正在榜 | **%.0f%%** 的快照里有它（%d/%d 张）|"
+          % (100.0 * float(cur.get("presence") or 0), cur["n"], int(cur.get("grid_n") or 0)))
+        A("| 在榜段数 | **%d 段**，最长一段 **%.0f 分钟**%s |"
+          % (int(cur.get("n_seg") or 1), float(cur.get("longest_seg_min") or 0),
+             "（掉过榜又回来）" if int(cur.get("n_seg") or 1) > 1 else ""))
+        A("| 现在还在一张快照里吗 | %s |"
+          % ("**在**，所以上面的时长到这里被截断，会继续涨" if cur.get("on_board")
+             else "不在（已掉榜，时长就是最终值）"))
+        if _rf:
+            _coh = _rf.get("coh_n")
+            if _coh:
+                A("")
+                A("### 参照（同龄 vs 同窗口全体）")
+                A("")
+                A("| 参照 | 词条数 | 位次中位数 | 说明 |")
+                A("|---|---|---|---|")
+                A("| **同龄**（它已上线 %.1f 小时，取首次被拍到距今相差 ±30%% 的词条）"
+                  " | %d | **第 %.0f 名** | 它们的在榜时长中位 %.1f 小时，"
+                  "其中 **%.0f%%** 到此刻还在榜；本词条强于 **%.0f%%** 的同龄词条 |"
+                  % (float(_rf.get("coh_age_h") or 0), int(_coh),
+                     float(_rf.get("coh_med") or 0),
+                     float(_rf.get("coh_span_med") or 0),
+                     float(_rf.get("coh_alive") or 0), float(_rf.get("coh_pct") or 0)))
+                A("| 同窗口全体 | %d | 第 %.0f 名（四分位 %.0f~%.0f）| "
+                  "时长中位 %.1f 小时（只算被拍到 ≥2 次的 %d 个）|"
+                  % (_rf["n_words"], _rf["rank_med"], _rf["rank_p25"], _rf["rank_p75"],
+                     _rf["span_med"], int(_rf.get("span_n") or 0)))
+                if _rf.get("fallback"):
+                    A("| ⚠ 口径 | — | — | 这个词只被拍到 **1 张快照**，没有它自己的时段，"
+                      "参照退回最近 %d 小时的全局分布 |" % int(_rf.get("window_h") or 48))
+        A("")
+        _fc = forecast(db, cur)
+        if _fc:
+            A("### 前瞻（经验生命表，不是模型预测）")
+            A("")
+            A("| 项 | 值 |")
+            A("|---|---|")
+            A("| 参照格 | **%s**（它现在就在这里）|" % str(_fc.get("cell") or "-"))
+            A("| 样本 | 过去 48 小时里落在同一格的 **%d** 个观测点"
+              "（全库 %d 格 / %d 点）|"
+              % (int(_fc["n"]), int(_fc.get("cells") or 0), int(_fc.get("base") or 0)))
+            A("| 再过 %.0f 分钟仍在榜 | **%.0f%%** |"
+              % (float(_fc["ahead_min"]), float(_fc["alive_pct"])))
+            A("| 那时它们的位次中位数 | **第 %.0f 名**（本词条现在是第 %d 名）|"
+              % (float(_fc["next_med"]), int(cur.get("last_rank") or 0)))
+            A("| 位次往前走的比例 | **%.0f%%**（在仍在榜的那些里）|" % float(_fc["improve_pct"]))
+            A("")
+            A("> 读法：这是把过去 48 小时所有「词条 × 快照」按（上线时长档 × 位次档）分格后"
+              "回测出来的条件比例 —— 处在同一格的词条，一小时后有多少还在榜、位次中位多少。"
+              "它不给因果，也不能外推到平台改了规则之后。")
+        else:
+            A("> 前瞻：与本词条同格的观测点不足 8 个，**不给数字**（拿两三个点当预测等于编）。")
         A("```")
         A("每小时最好位次  %s  （左早右晚，越高越靠前）" % spark(cur))
         A("```")
         A("")
-        if _rf:
-            A("> 怎么读这几行：单个位次没有意义 —— 本词条的**位次中位数**是第 %.0f 名，"
-              "同时段 %d 个词条的中位数是第 %.0f 名，所以它%s。「同时段」取的是**这个词"
-              "自己在榜的那 %.1f 小时**，不是「从此刻往前 48 小时」，所以每张卡的参照不同。"
-              % (float(cur.get("rank_med") or 0), _rf["n_words"], _rf["rank_med"],
-                 "比同期词条更靠前" if float(cur.get("rank_med") or 0) < _rf["rank_med"]
-                 else "并不比同期词条靠前", _rf["win_h"]))
-        A("> 位次是小数字=靠前。这张图只用 `hot_items` 的位次序列，"
-          "不含转发量——转发曲线取决于我们什么时候去跟它，不能当趋势用。")
+        A("> **这些数能当「预测」用的部分，只有「上升过程」那三行**：首次→峰值的用时、距峰值多久、"
+          "最近三次是不是还在往上爬。它们说的是「这条曲线还没走完，往哪边走」；"
+          "至于平台会不会继续推它、会不会被新的词条挤下去，我们的数据里没有那个变量。")
+        A("> 「持续」里的时长有**右截断**：还在榜的词条，时长只算到 %s，越新的词条必然越短 ——"
+          "所以要比就比 **「参照」里的同龄**，不要拿它去比全池的最长记录。"
+          % _hhmm(cur.get("asof")))
+        A("> 位次只用 `hot_items`（拍榜结果），不含转发/帖量；转发曲线取决于我们什么时候去跟它，"
+          "不能当趋势用。")
     else:
         A("> 近 %d 小时没有这个词的位次快照（可能不在主榜，或还没被拍到）。" % hours)
     A("")
