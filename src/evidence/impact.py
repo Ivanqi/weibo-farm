@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import statistics as _st
 from pathlib import Path
 
 from src.mongo_store import plain_text
@@ -102,6 +103,7 @@ def rank_curve(db, word: str, hours: float = 48) -> dict:
     hours_sorted = sorted(by_hour)
     ranks = [by_hour[h][0] for h in hours_sorted]
     boards = {str(r.get("board") or "realtimehot") for r in rows}
+    _ts = [float(r.get("ts") or 0) for r in rows if float(r.get("ts") or 0)]
     return {
         "n": len(rows), "word": word,
         "n_hours": len(hours_sorted),
@@ -110,6 +112,12 @@ def rank_curve(db, word: str, hours: float = 48) -> dict:
         "span_h": (hours_sorted[-1] - hours_sorted[0] + 1) if len(hours_sorted) > 1 else 0,
         "hours": hours_sorted, "ranks": ranks,
         "boards": sorted(boards),
+        # 2026-12-12 用户要「真实中位数和真实的在榜时间」：
+        # `span_h` 是首末相接的小时数（中间断档也算满），`n_hours` 才是真有身影的小时数。
+        # `rank_med` 是每小时最好位次的中位数 —— 比「最好位次」稳（不被一次偶然的第 1 名带跑）。
+        "t0": min(_ts) if _ts else 0.0,
+        "t1": max(_ts) if _ts else 0.0,
+        "rank_med": _st.median(ranks) if ranks else 0,
     }
 
 
@@ -122,19 +130,44 @@ def refs(db, curve: dict, hours: float = 48) -> dict:
 
     全部来自 `hot_items`，零新请求。取不到就返回 `{}`，渲染层会印「参照不可用」。
     """
-    cut = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).timestamp()
+    # 2026-12-12 用户第二次追问「同期参照怎么都是一样的数字，我要真实中位数和真实在榜时间」。
+    # 根因有两层：
+    #   ① 参照窗口取的是「最近 48 小时（= 现在往前推）」，同批出的卡窗口端点相同 → 分布相同；
+    #   ② 那条「在榜时长中位数 1.6 小时」把**只出现过一次快照**的词条也算进去了
+    #      （它们 t1-t0 = 0），等于用一堆 0 去拉低中位数。
+    # 改法：窗口用**这个词自己在榜的那段时间**（t0~t1），并且时长中位数只统计
+    # 至少被两次快照抓到的词条；只出现一次的单列出来，不混进中位数。
+    _has_win = int(curve.get("n_hours") or 0) >= 2
+    _hs = curve.get("hours") or []
+    if _has_win and _hs:
+        lo = float(_hs[0]) * 3600.0
+        hi = float(_hs[-1] + 1) * 3600.0
+        win_h = float(_hs[-1] - _hs[0] + 1)
+    else:
+        _now = dt.datetime.now(dt.timezone.utc).timestamp()
+        lo, hi, win_h = _now - hours * 3600.0, _now, hours
     bests: list[float] = []
+    meds: list[float] = []
     spans: list[float] = []
+    n_single = 0
     try:
         cur = dbref(db)["hot_items"].aggregate([
-            {"$match": {"ts": {"$gte": cut}, "rank": {"$gt": 0}}},
-            {"$group": {"_id": "$word", "best": {"$min": "$rank"},
-                        "t0": {"$min": "$ts"}, "t1": {"$max": "$ts"}}},
+            {"$match": {"ts": {"$gte": lo, "$lte": hi}, "rank": {"$gt": 0}}},
+            {"$group": {"_id": "$word", "ranks": {"$push": "$rank"},
+                        "t0": {"$min": "$ts"}, "t1": {"$max": "$ts"},
+                        "n": {"$sum": 1}}},
         ])
         for r in cur:
-            b = r.get("best")
-            if b:
-                bests.append(float(b))
+            rs = sorted(int(x) for x in (r.get("ranks") or []) if x)
+            if rs:
+                bests.append(float(rs[0]))
+                # 2026-12-12：口径要对齐 —— 我们拿「本词条的**中位位次**」去比，
+                # 参照侧也必须用「每个词条自己的中位位次」，不能拿它们的**最好**位次
+                # （最好位次天然更靠前，这么比等于给参照方开挂，卡片会集体显得差）。
+                meds.append(float(_st.median(rs)))
+            if int(r.get("n") or 0) < 2:
+                n_single += 1
+                continue
             t0, t1 = r.get("t0"), r.get("t1")
             if t0 and t1:
                 spans.append(max(0.0, (float(t1) - float(t0)) / 3600.0))
@@ -144,22 +177,27 @@ def refs(db, curve: dict, hours: float = 48) -> dict:
         return {}
     if len(bests) < 5:
         return {}
-    import statistics as _st
     out = {
         "n_words": len(bests),
-        "rank_med": _st.median(bests),
-        "rank_p25": sorted(bests)[max(0, int(len(bests) * 0.25) - 1)],
-        "rank_p75": sorted(bests)[min(len(bests) - 1, int(len(bests) * 0.75))],
+        "n_single": n_single,
+        "rank_med": _st.median(meds) if meds else 0.0,
+        "rank_best_med": _st.median(bests),
+        "rank_p25": sorted(meds)[max(0, int(len(meds) * 0.25) - 1)] if meds else 0.0,
+        "rank_p75": sorted(meds)[min(len(meds) - 1, int(len(meds) * 0.75))] if meds else 0.0,
         "span_med": _st.median(spans) if spans else 0.0,
+        "span_n": len(spans),
+        "win_h": win_h,
+        "fallback": not _has_win,
         "window_h": hours,
     }
-    # 2026-12-12 用户问「同期参照怎么每张卡都一样」——因为这三行只印**全局分布**，
-    # 与这张卡的词条无关，同批出的卡自然一字不差。补两个**本卡在分布里的位置**：
-    # `rank_pct` = 最好位次比它差的词条占比（越大越靠前）；`span_pct` = 在榜时长比它短的占比。
+    # 本卡在这批分布里的位置（这两行才会随卡片变化）
     _best = float(curve.get("best") or 0)
     if _best and bests:
         out["rank_pct"] = round(100.0 * sum(1 for x in bests if x > _best) / len(bests), 0)
         out["self_best"] = _best
+    _rank_med = float(curve.get("rank_med") or 0)
+    if _rank_med and meds:
+        out["rank_med_pct"] = round(100.0 * sum(1 for x in meds if x > _rank_med) / len(meds), 0)
     _span = float(curve.get("span_h") or 0)
     if spans:
         out["span_pct"] = round(100.0 * sum(1 for x in spans if x < _span) / len(spans), 0)
@@ -369,18 +407,27 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
         A("| 快照数 | %d（每 5 分钟一张）|" % cur["n"])
         A("| 最好位次 | 第 %d 名 |" % cur["best"])
         A("| 最差位次 | 第 %d 名 |" % cur["worst"])
-        A("| 在榜跨度 | %d 小时 |" % cur["span_h"])
+        A("| **位次中位数** | 每小时取最好那次，中位数 **第 %.0f 名** |"
+          % float(cur.get("rank_med") or 0))
+        A("| **在榜时间** | 首末相接 **%d 小时**；其中真有快照的 **%d 个小时**%s |"
+          % (cur["span_h"], cur["n_hours"],
+             "（中间断过）" if cur["n_hours"] < cur["span_h"] else ""))
         A("| 榜单 | %s |" % "、".join(cur["boards"]))
         if _rf:
-            A("| **同期参照** | 近 %d 小时上过榜的 **%d 个词条**，各自最好位次的"
-              "中位数是 **第 %.0f 名**（四分位 %.0f~%.0f）；在榜时长的中位数是 "
-              "**%.1f 小时** |"
-              % (_rf["window_h"], _rf["n_words"], _rf["rank_med"],
-                 _rf["rank_p25"], _rf["rank_p75"], _rf["span_med"]))
+            A("| **同时段参照** | 在它上线的这 **%.1f 小时**里，同期还有 **%d 个词条**在榜"
+              "（另 %d 个只被拍到一次、不算时长）；它们的位次中位数是 **第 %.0f 名**"
+              "（四分位 %.0f~%.0f），在榜时长中位数 **%.1f 小时**（按 %d 个两次以上的词条算）|"
+              % (_rf["win_h"], _rf["n_words"], int(_rf.get("n_single") or 0),
+                 _rf["rank_med"], _rf["rank_p25"], _rf["rank_p75"],
+                 _rf["span_med"], int(_rf.get("span_n") or 0)))
+            if _rf.get("fallback"):
+                A("| ⚠ 参照口径 | 这个词只被拍到 **1 张快照**，没有「它自己在榜的时段」，"
+                  "参照退回最近 %d 小时的全局分布 |" % int(_rf.get("window_h") or 48))
             if _rf.get("rank_pct") is not None:
-                A("| **本词条在这批里的位置** | 最好位次比 **%.0f%%** 的同期词条更靠前；"
-                  "在榜时长比 **%.0f%%** 的同期词条更长 |"
-                  % (_rf["rank_pct"], float(_rf.get("span_pct") or 0)))
+                A("| **本词条在这批里的位置** | 最好位次比 **%.0f%%** 的同期词条更靠前"
+                  "（按中位位次算是 %.0f%%）；在榜时长比 **%.0f%%** 更长 |"
+                  % (_rf["rank_pct"], float(_rf.get("rank_med_pct") or 0),
+                     float(_rf.get("span_pct") or 0)))
             if _rf.get("self_delta") is not None:
                 _d = _rf["self_delta"]
                 _judge = ("往后掉了 %.0f 位" % _d) if _d >= 2 else (
@@ -393,11 +440,12 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
         A("```")
         A("")
         if _rf:
-            A("> 怎么读这三行：「第 %d 名」单独看没有意义 —— 同窗口 %d 个词条的中位数是"
-              "第 %.0f 名，所以这个词%s。「首末两小时」比的是它自己在开头和结尾的位置，"
-              "不受别的词条影响。"
-              % (cur["best"], _rf["n_words"], _rf["rank_med"],
-                 "比同期词条更靠前" if cur["best"] < _rf["rank_med"] else "并不比同期词条靠前"))
+            A("> 怎么读这几行：单个位次没有意义 —— 本词条的**位次中位数**是第 %.0f 名，"
+              "同时段 %d 个词条的中位数是第 %.0f 名，所以它%s。「同时段」取的是**这个词"
+              "自己在榜的那 %.1f 小时**，不是「从此刻往前 48 小时」，所以每张卡的参照不同。"
+              % (float(cur.get("rank_med") or 0), _rf["n_words"], _rf["rank_med"],
+                 "比同期词条更靠前" if float(cur.get("rank_med") or 0) < _rf["rank_med"]
+                 else "并不比同期词条靠前", _rf["win_h"]))
         A("> 位次是小数字=靠前。这张图只用 `hot_items` 的位次序列，"
           "不含转发量——转发曲线取决于我们什么时候去跟它，不能当趋势用。")
     else:
