@@ -443,6 +443,18 @@ EXTRA.setdefault("subject", {})["posts"] = "本卡证据帖（渲染画像/样�
 EXTRA.setdefault("subject", {})["uid"] = "卡片编号（可见行与 sidecar 用）"
 EXTRA.setdefault("buzz", {})["cross"] = ("spam 线近 7 天对同一词条的报警（n/checked/day/hit_by/coverage/seg/cross_n/signals），用来交叉核对「未发现协同」是不是分母不够")
 
+# 2026-12-12（R52）：buzz 的键说明**由卡段登记表生成**（`src/evidence/sections.py`）——
+# 上面那一堆手抄的只作兜底。理由：同一件事写两处，这个文件已经因此出过一次事
+# （`"buzz"` 字面量写 3 份，后一份静默覆盖前一份）。用 setdefault：登记表有、这里没抄的补上，
+# 抄过的保留原文，互不覆盖。
+try:
+    from src.evidence import sections as _SEC
+    for _k, _v in _SEC.contract().items():
+        EXTRA.setdefault("buzz", {}).setdefault(_k, _v)
+except Exception as _e:                                # noqa: BLE001
+    print("  [render_contract] 卡段登记表不可用（%r），只用 EXTRA 手抄的部分" % (_e,))
+
+
 def dup_literal_keys(path: "Path | None" = None) -> list[str]:
     """`EXTRA` 字面量里重复的顶层键（2026-12-10 事故：`"buzz"` 写了 3 次，
     后一份静默覆盖前一份，于是「登记了却报未声明」）。已用 `buzz#0/#1` 合并，

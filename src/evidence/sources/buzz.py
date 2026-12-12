@@ -49,6 +49,7 @@ from src.evidence.card import dbref  # 统一 MongoStore / Database
 from src.evidence import actors as AC
 from src.evidence import baseline as BL
 from src.evidence import baseline_words as BW
+from src.evidence import sections as SEC      # 卡段↔数据键↔章序的唯一来源（R52）
 from src import events as EV
 
 CST = datetime.timezone(datetime.timedelta(hours=8))
@@ -698,7 +699,23 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
                     _dg_src = "cache"
         except Exception as _e:                             # noqa: BLE001
             _safe.skip('buzz.py:demog_cache', _e)
-    return {
+    # 协同度：把「本次形态」放进同量级分布算分位（同稿占比 / 集中度 / 峰值）。
+    # 这一步要读近 7 天的 hot_posts 算分布，模块内有按小时的缓存（`coord._UNITS_CACHE`），
+    # 所以同一小时内出多张卡只算一次。算不出来给 {}，不让它拦出卡。
+    _coord: dict = {}
+    try:
+        _cw = str(d.get("kw") or d.get("word") or d.get("subject") or "")
+        if db is not None and _cw:
+            _cts = [T.pub_ts(p) or 0.0 for p in posts]
+            _cmax = max(_cts) if _cts else 0.0
+            _cday = (datetime.datetime.fromtimestamp(_cmax, CST).strftime("%Y-%m-%d")
+                     if _cmax else "")
+            from src import coord as COORD
+            _coord = COORD.score_cached(db, _cw, _cday)
+    except Exception as _e:                                  # noqa: BLE001
+        safe.skip("buzz.coord", _e)
+        _coord = {}
+    _ret = {
         "policy": _pol,
         "family": _fam,
         "causal": _causal,
@@ -783,7 +800,24 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         # 缓存里查到画像的号数（画像不够门槛时渲染端要印「缓存里有几个」）
         "demog_n_cache": int(_dg_n_cache),
         "reg": reg or {},
+        # 词条名（渲染端 §首发时序 用它判断「这条帖是不是真在说这件事」）。
+        # 之前靠调用方塞 `word`，`evidence_buzz` 那条路没塞 → 「借标签蹭流量」的
+        # 过滤静默失效（帖子照进时间线）。这是 R52 登记表头一次跑就照出来的第一处。
+        "word": str(d.get("word") or d.get("kw") or d.get("subject") or ""),
+        # 协同度（`src/coord.py::score_cached`）：2026-12-11 回滚时丢掉、之后 1.5 天
+        # 所有 buzz 卡都静默没有这一段（段秩序表里它在、数据没人算）。现在在 build 里算，
+        # 所有调用方都拿到；算不出来返回 {} —— 渲染端会印「没有样本」而不是空表。
+        "coord": _coord,
     }
+
+    # 卡段登记表对账（R52）：段读了但这里没产出的键，过去是**静默变空**的那种
+    # （2026-12-09 首跑 `split` 就是这么丢的）。现在在出口处报一次，并且进
+    # skip_triage 的计数 —— 不拦出卡（一张卡缺一段比整张不出好），但必须能看见。
+    # 卡段对账放在 `render()`（R52）：`# build` 只是组装的一半 —— 上游
+    # `scripts/evidence_buzz.py` 会在 build 之后补 `coord/ben/sig/word` 等键，
+    # 契约要对**渲染真正拿到的那份 dict** 判，判 build 的返回会把它们全报成缺失。
+    return _ret
+
 
 def _dom_label(c: dict) -> str:
     """卡标题里的领域名。判不出就用「热搜」，不要瞎猜成「明星」。"""
@@ -798,23 +832,10 @@ def _dom_label(c: dict) -> str:
             "历史": "历史", "娱乐": "娱乐", "民生": "民生"}.get(dom, "")
 
 
-_ORDER = ("政策库核对", "附录：特征", "打榜/控评信号", "这一类热搜先看什么",
-          # 协同度紧跟结论（2026-12-10 用户定），它是「这批号是不是一起动的」这一句，
-          # 与结论回答同一个问题；12-11 重排时没列进表里会掉到卡尾。
-          "结论", "协同度（同量级对比）", "首发时序", "曝光强度",
-          # 受众面：同一个问题的五种切法，必须挨着（2026-12-11 用户要求）
-          "受众构成", "扩散分层", "转发者画像", "互动者画像", "触达层画像",
-          # 传播与投放：一个是「谁被转」，一个是「谁在收钱」，同一段话的两半
-          "谁的内容被转得最多", "谁在为它花钱",
-          "一个人名", "一个人（材料里能指认的当事人）", "在推什么", "同稿",
-          "争论地图", "解释框架", "争夺点", "这件事被切成",
-          # 情绪结构**不在这个表里**（2026-12-11 用户要求）：它不再是独立段，
-          # 由 pipeline 并进「因果账本」小节（`### 因果账本` 之后、同为评论/转发来源）。
-          # 若哪天又冒出一个 `## 情绪结构`，_rank 会给它最后位 —— 说明合并没生效。
-          "因果假设账本",
-          "同一件事的案卷", "量虚度",
-          # 收尾：先说不成立的地方，再说怎么自己查，最后说能拿它做什么
-          "不能说的", "怎么自己复核", "读完能做什么")
+_ORDER = SEC.order_names()
+# 章序与「这段读哪些键」现在都在 `src/evidence/sections.py` 一张表里（R52）。
+# 2026-12-12 之前这里是一个手写元组：新段不加 → 掉到卡尾；标题改名 → 静默排最后。
+# 已知的改名映射留着（迁移期兼容旧卡里的旧标题）：
 _RENAME = {"一个人（材料里能指认的当事人）": "一个人名，一个数字，一个后果"}
 
 # 需要合成一段的两块（needle_a, needle_b, 合并后的标题）
@@ -841,10 +862,9 @@ def _split_h2(md):
 
 
 def _rank(title):
-    for i, k in enumerate(_ORDER):
-        if k in title:
-            return i
-    return len(_ORDER)
+    # 章序从登记表来（R52）。未登记的标题由 `SEC.check_titles` 在渲染末尾报出来，
+    # 这里只把它排到最后，不让一张卡因为漏登记整张失败。
+    return SEC.order_of(title)
 
 
 def _merge_pairs(blocks):
@@ -1559,4 +1579,24 @@ def render(c: dict, contrast: str = "") -> str:
     # 结果是「排序规则有两个生效点」——读代码要先知道出口还会再排一次，
     # 而中间追加的政策库/情绪结构/读完能做什么恰恰只有出口那次能排到。
     # reorder() 幂等，单独调用 buzz.render 的地方（测试、探针）自己显式调。
+    # 段登记表三方对账（R52）。三种情况的后果不同，所以分开报（见
+    # `src/evidence/sections.py::reconcile` 的 docstring）：
+    #   hard   = 段印出来了、键却缺席 → 静默空段，必须修
+    #   absent = 段没印、键也缺席 → 多半是调用方没算，说一句，别让读者读成「没有」
+    #   unknown= 印了表里没有的标题 → 新段漏登记 / 改名没同步
+    _titles = [ln[3:].strip() for ln in w if ln.startswith("## ")]
+    _rc = SEC.reconcile(c, _titles)
+    if _rc["hard"]:
+        print("  [buzz] ✗ 段印了但缺键（会变成空表或 0 值）：%s" % (_rc["hard"],))
+        _safe.skip('buzz.py:sections', KeyError(
+            "hard:" + ";".join("%s=%s" % (n, ",".join(k)) for n, k in _rc["hard"])))
+    if _rc["unknown"]:
+        print("  [buzz] ✗ 段未登记：%s" % (_rc["unknown"],))
+        _safe.skip('buzz.py:sections', KeyError("unregistered:" + ",".join(_rc["unknown"])))
+    if _rc["unused"]:
+        print("  [buzz] 这些键有值但没有段声明读它（白算？或新段忘了登记）：%s"
+              % (_rc["unused"],))
+    for _sn, _sk in _rc["absent"]:
+        print("  [buzz] · 段「%s」本次没印：缺 %s（调用方没算，不是「没有」）"
+              % (_sn, ",".join(_sk)))
     return "\n".join(w)
