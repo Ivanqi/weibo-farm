@@ -152,17 +152,23 @@ def profile_detail(get_json, uid: str) -> dict:
     """
     try:
         # 注意 kwargs 名：`Session.request()` 收的是 `extra_headers`，不是 `headers`
-        # （传 headers 会 TypeError，早期我在 except 里退回无 header 的请求，于是又 403 —— 白白多踩一次）
+        # （传 headers 会 TypeError）。**这里的 TypeError 是兼容性试探，不是异常**：
+        # 调用方常传 `_gj(url)` 这种只吃一个位置的闭包，第一次必然 TypeError。
+        # 2026-12-12 复盘：原来每次试探都 `safe.skip`，攒了 3,218 条
+        # `_gj() got an unexpected keyword argument 'extra_headers'`，把真失败淹掉。
         d = {}
+        errs = []
         for kw in ({"extra_headers": REG_HEADERS}, {"headers": REG_HEADERS}, {}):
             try:
                 d = get_json(REG_DETAIL % uid, **kw) or {}
                 break
             except TypeError as e:
-                safe.skip(__file__, e)
+                errs.append(e)
                 continue
             except Exception:                   # noqa: BLE001
                 return {}
+        if not d and errs:
+            safe.skip(__file__, errs[-1], note="profile_detail")
     except Exception:                                  # noqa: BLE001
         return {}
     # 这个接口的回包有两种形状：`{"ok":1,"data":{…}}` 与 `{"data":{…}}`（没有 ok 字段）。

@@ -48,6 +48,23 @@ LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 LOG_MAX = 4 * 1024 * 1024
 
 
+def in_test() -> bool:
+    """这次跳过是不是测试跑出来的。
+
+    2026-12-12 复盘实测：`.safe_skips.jsonl` 里 252 条来自
+    `vetting.py/TypeError: test_harvest_stops_after_three_failures.<locals>.boom()`
+    —— 测试**故意**注入的异常被当成生产缺陷记进基线，会把 triage 的排名搞乱
+    （「最该修的」可能是一个测试）。判定只看进程形态，不改 skip() 的调用签名：
+    测试通过 `tests/_runner`（argv 含 tests）或 pytest/unittest 跑。
+    """
+    if os.environ.get("WF_TEST") == "1":
+        return True
+    argv0 = (sys.argv[0] or "").replace("\\", "/").lower()
+    if "/tests/" in argv0 or argv0.endswith("_runner.py"):
+        return True
+    return "pytest" in sys.modules or "unittest" in sys.modules
+
+
 def _append(key: str, exc: BaseException | None) -> None:
     try:
         import json
@@ -55,7 +72,9 @@ def _append(key: str, exc: BaseException | None) -> None:
             os.replace(LOG, LOG + ".1")           # 只留一代，够日报看趋势
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(json.dumps({"t": int(time.time()), "k": key,
-                                "e": (str(exc)[:160] if exc else "")},
+                                "e": (str(exc)[:160] if exc else ""),
+                                "p": os.getpid(),
+                                "s": "test" if in_test() else "prod"},
                                ensure_ascii=False) + "\n")
     except Exception:                             # noqa: BLE001
         # noqa: silent-except —— 观测设施自己出错时无处上报：这里再写日志就是递归。

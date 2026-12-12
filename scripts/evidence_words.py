@@ -53,6 +53,21 @@ FRESH_H = float(os.environ.get("CARD_FRESH_H", "24"))   # 卡只谈「最近的�
 MIN_FRESH = int(os.environ.get("CARD_MIN_FRESH", "5"))    # 近窗内少于这么多条就不出卡
 ZERO_LIKE = 0.80
 
+_WRITE_STORE: MongoStore | None = None
+
+
+def _store() -> MongoStore:
+    """写库用的 `MongoStore`（单例）。
+
+    读用 `db`（pymongo `Database`），写用 `store` —— **这两个不是同一个对象**。
+    2026-12-12 复盘：`db.add_posts(...)` 一直抛 `'Collection' object is not callable`
+    （644 条，被 `except` 吞掉），于是「直搜拿到的帖落库」这条证据链一直是空的。
+    """
+    global _WRITE_STORE
+    if _WRITE_STORE is None:
+        _WRITE_STORE = MongoStore(default_uri(), default_db())
+    return _WRITE_STORE
+
 # 2026-11-26 加：领域配额。
 # 起因：用户问「为什么没看到时政/经济/文化领域的水军卡」。
 # 答案不是「没采」，是**候选排序把它们挤掉了**：老逻辑按
@@ -536,7 +551,11 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
                       "when_ts": x.get("when_ts"), "likes": x.get("likes"),
                       "reposts": x.get("reposts"), "comments": x.get("comments"),
                       "followers": x.get("followers"), "src": "probe"} for x in _all]
-            db.add_posts(_rows, topic="搜·" + word, keywords=[word])
+            # `db` 是 `MongoStore(...).db`（一个 pymongo Database），**没有 add_posts**；
+            # 那是 MongoStore 的方法。2026-12-12 复盘：这里一直抛
+            # `'Collection' object is not callable`（644 条），被 except 吞掉 →
+            # 「直搜拿到的帖进库」这条证据链其实是空的。收口成一个写入口。
+            _store().add_posts(_rows, topic="搜·" + word, keywords=[word])
         except Exception as e:                  # noqa: BLE001
             from src import safe as _sf
             _sf.skip(__file__, e)

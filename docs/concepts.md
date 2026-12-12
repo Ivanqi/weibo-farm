@@ -1,0 +1,25 @@
+# 概念登记表（R47）
+
+每个「概念」在这里登记**唯一实现**。新增函数前先查；查到就复用，查不到就加一行。
+出现第二份实现时，唯一的合法理由是「不能 import」（循环依赖 / 无第三方依赖的独立脚本），
+否则必须先合并。
+
+| 概念 | 唯一实现 | 说明 / 允许的调用方式 |
+|---|---|---|
+| 事件时间 / 处理时间 | `src/times.py`（`pub_ts` / `seen_ts` / `ts_of`） | 库字段可能是 float、`"1796896541.5"`、BSON datetime、微博 `when` 串。**不要自己 `strptime`**；`cohort.ts_of`、`livetimeline.parse_time` 自 2026-12-12 起委托这里 |
+| 微博时间串解析（→ datetime） | `src/mongo_store.py::parse_when` | 返回 **CST aware**（2026-12-12 修）；只给需要 datetime 对象的地方用，要 epoch 用 `times.ts_of` |
+| 令牌桶 / 限速 | `src/ratelimit.py` | 车道名见 `LANES`；跨进程状态在 `data/.ratelimit.json`；交互式补料用 `burst()`（R45） |
+| 库 / 集合访问 | `src/mongo_store.py::as_db`、`MongoStore` | `as_db(x)` 拿 `Database`（**只能读**）；写要用 `MongoStore` 实例的方法（`add_posts` 等）。`Database` 上没有 `add_posts`（2026-12-12 抓到的 644 次静默失败） |
+| 资料卡缓存 | `src/evidence/demog_store.py` | 集合 `monitor.demog_cache`，键 `u:<uid>` 资料卡 / `d:<uid>` 明细（生日/注册日）/ `p:<uid>` 领域画像（`src/domain_profile.py` 写）。**三个前缀不许复用**（2026-12-11 撞键事故） |
+| 主页画像抓取 | `src/evidence/demog.py`（`profile` / `detail`） | 只走 `load_cache()`/`save_cache()`，不许直接读文件 |
+| 词条 → 事件 → 事件族 | `src/eventid.py`（`entity_norm` / `key_of` / `assign`）、`src/eventfamily.py` | 族键 = 主实体（`entity_norm(word)`），不是词形相似也不是作者重叠 |
+| 卡的名字 / 落盘日 | `src/evidence/card.py`（`slug` / `write`） | subject 卡按天一份；法卷卡按「对象+结论+正文」去重（R1） |
+| 段序 / 段号 | `src/evidence/pipeline.py::render`（对 buzz 调 `sources.buzz.reorder`） | **只允许一处排**；`reorder()` 幂等，单独调用者（`card_fill.render_only`）可以调，但不要新增第二个出口 |
+| 卡片里「谁被转/谁在买」 | `src/evidence/impact.py::ben_lines` + `src/evidence/sources/buzz.py` §2.7 | 一处算、两处用（`skip_ben=True` 时由 buzz 自己印） |
+| 粉丝数 → 档位 | `src/evidence/reach.py::_fan_of` | 按**号**（uid）收敛后再分档，不按行 |
+| 情绪 / 立场判定 | `src/evidence/reactions.py` | 三份样本（评论 / 转发自带 / 发帖正文）取最大，层次只打破平手（2026-12-11 修） |
+| 解释框架份额 | `src/framework.py` + `src/evidence/frameworks.py` | 规则版 71%；`none` 召回偏高，份额抖动按卡上区间读 |
+| 论点对 / 比喻 | `src/arguments.py` / `src/metaphor.py` / `src/evidence/debate.py` | 要求 62%、挡回 75% 上卡；论证链 27% 默认不印；比喻只印重复 ≥3 次 |
+| 被吞异常 | `src/safe.py` | 记录 + `scripts/skip_triage.py` 读它（R46）。**格式试探的「不匹配」不是异常，不许 skip** |
+| 测试是否在跑 | `src/safe.py::in_test` | 测试注入打 `s=test`，triage 默认排除 |
+| 账号状态 | `src/antiban.py::AccountStore` + `src/filelock.py` | 字段所有权 + 锁内重读合并（R49） |

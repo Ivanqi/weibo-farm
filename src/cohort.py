@@ -64,14 +64,15 @@ PARSE = ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M:%S")
 
 
 def ts_of(s: str) -> float:
-    from datetime import datetime
-    for f in PARSE:
-        try:
-            return datetime.strptime((s or "").strip(), f).timestamp()
-        except ValueError as e:
-            safe.skip(__file__, e)
-            continue
-    return 0.0
+    """字符串时间 → epoch 秒（R4：唯一实现在 `src/times.py`）。
+
+    2026-12-12 复盘：这里原来自己写了一份 `strptime` 试探，遇到库里
+    `"1796896541.5"` 这种 epoch 字符串就 ValueError，**而且每次试探失败都记一条跳过**
+    （`.safe_skips.jsonl` 里 7,146 条 `time data ... does not match format`）——
+    既算错（返回 0.0，等于「没有发布时间」）又制造噪声。
+    """
+    from src.times import ts_of as _ts
+    return _ts(s)
 
 
 def tags_of(text: str) -> tuple[str, ...]:

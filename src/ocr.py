@@ -145,6 +145,14 @@ def merge_lines(raw, y_ratio: float = 0.35, min_width_ratio: float = 0.45,
     """
     if not raw:
         return []
+    # 幂等：喂进来的是**已经解析过的 `Line`**（调用方把 merge_lines 的输出又传回来，
+    # 或把 `page.lines` 当 raw 传入）时原样返回。
+    # 2026-12-12 复盘：`.safe_skips.jsonl` 里 14,102 条
+    # `'Line' object is not subscriptable` 就是这个函数被喂了自己的输出 ——
+    # 每次「跳过一条 → 返回空」，OCR 合并结果一直为空，而没人发现。
+    _pre = [x for x in raw if isinstance(x, Line)]
+    if _pre:
+        return [x for x in _pre if (x.text or "").strip()]
     items = []
     for it in raw:
         try:

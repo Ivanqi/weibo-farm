@@ -19,6 +19,7 @@ float 有时是 BSON datetime；其中 `subject.py` 甚至用 `mktime(...) - 8*3
 from __future__ import annotations
 
 import datetime as dt
+import re
 import time
 
 from src import safe
@@ -37,10 +38,55 @@ _FMT = (
 )
 
 
+def _relative(s: str) -> float:
+    """微博移动端的相对时间 → epoch。认不出返回 0。
+
+    `created_at` 对新帖给的是「刚刚 / 3分钟前 / 2小时前 / 今天 10:31 / 昨天 21:00」，
+    而格式表只认绝对时间 → `hot_probe._when()` 拿到 0，最新那批帖被当成「没有时间」：
+    卡上的「首发」「跨度」全靠这段，最近一小时的帖反而丢了时刻
+    （2026-12-12 复盘：`parse_when | 认不出的时间格式` 591 条/天，全是这一类）。
+
+    相对时间只能相对**取数时刻**算，所以基准是 `now`，误差受采集延迟影响（分钟级）；
+    这就是它能给的精度上限，写成注释而不是假装精确。
+    """
+    t = (s or "").strip()
+    if not t:
+        return 0.0
+    now = dt.datetime.now(CST)
+    if t in ("刚刚", "现在", "秒前"):
+        return float(now.timestamp())
+    m = re.match(r"^(\d+)\s*(秒|分钟|分|小时|天)前$", t)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        step = {"秒": 1, "分钟": 60, "分": 60, "小时": 3600, "天": 86400}[unit]
+        return float((now - dt.timedelta(seconds=n * step)).timestamp())
+    m = re.match(r"^(今天|昨天|前天)\s*(\d{1,2}):(\d{2})$", t)
+    if m:
+        back = {"今天": 0, "昨天": 1, "前天": 2}[m.group(1)]
+        day = (now - dt.timedelta(days=back)).replace(
+            hour=int(m.group(2)), minute=int(m.group(3)), second=0, microsecond=0)
+        return float(day.timestamp())
+    return 0.0
+
+
 def _from_str(s: str) -> float:
     s = (s or "").strip()
     if not s:
         return 0.0
+    _rel = _relative(s)
+    if _rel > 0:
+        return _rel
+    # ISO 8601（`2026-12-11T10:00:00Z` / `+08:00`）：微博接口偶尔给这个形态，
+    # 而 strptime 的格式表里一个都不匹配 → 会被当成「认不出」。
+    # 先试一次，成功就走，避免把合法时间写成 0（R7：缺失被当成没有）。
+    try:
+        _iso = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        _iso = None
+    if _iso is not None:
+        if _iso.tzinfo is None:
+            _iso = _iso.replace(tzinfo=CST)
+        return float(_iso.timestamp())
     # RFC 2822（带逗号的老格式）
     try:
         from email.utils import parsedate_to_datetime
@@ -50,19 +96,20 @@ def _from_str(s: str) -> float:
             if d.tzinfo is None:
                 d = d.replace(tzinfo=CST)
             return float(d.timestamp())
-    except Exception as e:                      # noqa: BLE001
-        safe.skip(__file__, e)
+    except Exception:                      # noqa: BLE001 - 不是 RFC 2822 就走下面的格式表
+        pass
     for f in _FMT:
         try:
             d = dt.datetime.strptime(s, f)
-        except Exception as e:                  # noqa: BLE001
-            safe.skip(__file__, e)
-            continue
+        except ValueError:
+            continue                       # 「这条格式不匹配」是正常路径，不记异常
         if "%Y" not in f:                 # "11-27 10:31" 这种没年份的，补当前年
             d = d.replace(year=dt.datetime.now(CST).year)
         if d.tzinfo is None:              # 微博的时间都是北京时间
             d = d.replace(tzinfo=CST)
         return float(d.timestamp())
+    # 全部格式都不匹配才算「真的认不出」：一条记一次，而不是每种格式记一次
+    safe.skip(__file__, ValueError("认不出的时间"), note="no_fmt")
     return 0.0
 
 

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from src import safe
@@ -251,16 +252,16 @@ def detail(get_json, uid: str, cache: dict | None = None) -> dict:
         d = profile_detail(get_json, uid) or {}
         if d:
             bd = (d.get("birthday") or "").strip()
+            # 生日只用来算年龄：`"1990-05-20"` 取年份，`"5-20"`（微博允许只填月日）算不出年龄，
+            # 空/「2020年」这类脏值也直接当没有。
+            # 2026-12-12 复盘：原来 `int(bd.split("-")[0])` 对空串与「2020年」抛
+            # `ValueError: invalid literal for int()`，`.safe_skips.jsonl` 里 2,855 条。
             age = None
-            for fmt in ("%Y-%m-%d", "%m-%d"):
-                try:
-                    if fmt == "%Y-%m-%d":
-                        y = int(bd.split("-")[0])
-                        age = _now_year() - y
-                    break
-                except Exception as e:
-                    safe.skip(__file__, e)
-                    continue
+            _m = re.match(r"\s*(\d{4})\s*[-/.年]", bd)
+            if _m:
+                _y = int(_m.group(1))
+                if 1900 <= _y <= _now_year():
+                    age = _now_year() - _y
             cr = (d.get("created_at") or "")[:19]
             days = None
             if cr:

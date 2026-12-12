@@ -30,6 +30,21 @@ def test_pub_ts_datetime_and_iso():
     d = dt.datetime(2026, 11, 27, 10, 31)
     assert T.fmt(T.pub_ts({"when": d})) == "11-27 10:31"
     assert T.fmt(T.pub_ts({"when": "2026-11-27 10:31"})) == "11-27 10:31"
+    # ISO 带 Z（接口偶发形态）：以前格式表全不匹配 → 0.0，被当成「没有发布时间」
+    assert T.pub_ts({"when": "2026-11-27T02:31:00Z"}) == 1795746660.0
+
+
+def test_relative_time_uses_now_as_base():
+    """移动端给「刚刚 / N分钟前 / 今天 HH:MM」——相对时间只能相对取数时刻算。"""
+    now = dt.datetime.now(T.CST)
+    t = T.ts_of("刚刚")
+    assert now.timestamp() - 120 <= t <= now.timestamp() + 120
+    t = T.ts_of("2小时前")
+    assert abs((now.timestamp() - 7200) - t) <= 120
+    t = T.ts_of("今天 10:31")
+    assert T.fmt(t) == "今天 10:31" or T.fmt(t) == now.strftime("%m-%d") + " 10:31"
+    # 认不出的相对写法（「前天」的分钟级、外文）仍然是 0，不能瞎猜
+    assert T.ts_of("上周三") == 0.0
 
 
 def test_pub_ts_never_falls_back_to_processing_time():

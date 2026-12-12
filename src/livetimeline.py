@@ -97,19 +97,12 @@ def bucket_width(span_min: float) -> int:
 def parse_time(s: str) -> float:
     """`"Thu Nov 13 10:00:00 +0800 2025"` → epoch 秒。失败返回 0。
 
-    这个格式和 `created_at` 那三个 header 里的完全一样（`%a %b %d %H:%M:%S %z %Y`），
-    但**时区在中间**，`strptime("%a %b %d %H:%M:%S %z %Y")` 能吃。
+    实现在 `src/times.py`（R4）。2026-12-12 复盘：这里原来自己写了一份格式试探，
+    每次不匹配都 `safe.skip` 一条，`.safe_skips.jsonl` 里留下 140 条
+    `time data ... does not match format` —— 正常的「试下一种格式」不该算异常。
     """
-    s = (s or "").strip()
-    if not s:
-        return 0.0
-    for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
-        try:
-            return datetime.strptime(s, fmt).timestamp()
-        except ValueError as e:
-            safe.skip(__file__, e)
-            continue
-    return 0.0
+    from src.times import ts_of as _ts
+    return _ts(s)
 
 
 @dataclass

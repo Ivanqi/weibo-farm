@@ -96,6 +96,19 @@ echo "[8/8] 静默降级检查"
 "$PY" -u -m scripts.check_silent_except --path src || fail=1   # 注意是 fail（小写）：大写的 FAIL 从来没人读，于是「✗ 19 个未声明键」也会打印「preflight 通过」
 "$PY" -m scripts.check_silent_except --resident || fail=1   # 同一行注释：大写的 FAIL 没人读，所以这里用 fail
 
+# ── 9/9 被吞异常指纹（R46）───────────────────────────────────────────────
+# 记了不看等于没记：38,558 条被吞异常里 99% 只有 8 个指纹，最老的一个躺了 3 天
+# 才被发现（OCR 合并路径一直是空）。这里只对「近 24h 新出现的指纹」报警，
+# 存量缺陷在 docs/skip_baseline.json 里登记，不会天天红。
+echo "[9/9] 被吞异常指纹（R46）"
+# 注意：不能写成 `... | tail -6 || fail=1` —— 管道的退出码是 tail 的，永远 0。
+if _st=$("$PY" -u -m scripts.skip_triage --check --days 1 --min-n "${SKIP_MIN_N:-200}" 2>&1); then
+  printf '%s\n' "$_st" | tail -3
+else
+  printf '%s\n' "$_st" | tail -10
+  fail=1
+fi
+
 if [ "$FULL" = "1" ]; then
   step "附加：全量测试"
   "$PY" -m tests._runner 2>&1 | tail -2 || fail=1

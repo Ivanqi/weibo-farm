@@ -199,15 +199,40 @@ def as_db(obj):
 
 
 def parse_when(s: str) -> datetime | None:
+    """微博时间串 → **带时区（CST）**的 datetime；认不出返回 None。
+
+    2026-12-12 复盘修的两处：
+    1. 原来返回 naive datetime，和 `datetime.now(CST)` 一比就抛
+       `TypeError: can't compare offset-naive and offset-aware datetimes`
+       （`.safe_skips.jsonl` 里 3,868 条）。这里统一补 CST。
+    2. 格式试探不再逐次 `safe.skip`：「这条格式不匹配、试下一条」是正常路径，
+       记成异常会把真失败淹掉（另 584 条噪声）。全都不匹配才记一条。
+    """
     s = (s or "").strip()
     if not s:
         return None
+    # R47：时间串解析只有 `src/times.py` 一处实现。先委托它（它认 epoch 字符串、
+    # 毫秒、ISO、微博格式），认不出再走下面的 strptime 兜底。
+    # 2026-12-12 复盘：`hot_probe._when()` 把发布时间算成 float epoch，落库成
+    # `"1796981279.0"`，只有这里认不出来 → `when_ts=0.0`，下游按 when_ts 取行的
+    # coord / claims / attribution 全部把「有时间的帖」当「没有时间」（591 条/天）。
+    from src.times import ts_of as _ts_of
+
+    _e = _ts_of(s)
+    if _e > 0:
+        return datetime.fromtimestamp(_e, CST)
     for fmt in _WHEN_FORMATS:
         try:
-            return datetime.strptime(s, fmt)
-        except ValueError as e:
-            safe.skip(__file__, e)
+            d = datetime.strptime(s, fmt)
+        except ValueError:
             continue
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=CST)
+        return d
+    # 指纹里**不放原始串**：raw 进 note 会让每个不同写法各成一个指纹，
+    # `skip_triage` 就再也聚不起来了（2026-12-12 实测：1,300 条分成几十个指纹）。
+    # 要看具体值去 `docs/skip_baseline.json` 的 method 说明，或临时打点。
+    safe.skip(__file__, ValueError("认不出的时间格式"), note="parse_when")
     return None
 
 
@@ -387,8 +412,19 @@ def iso(ts: Any) -> str:
 def _times(doc: dict) -> dict:
     """给文档补三份时间表示。**就地补，返回同一个 dict。**"""
     raw = str(doc.get("when") or doc.get("when_raw") or "")
-    dt = parse_when(raw)
-    if dt is not None:
+    # 先走 `times.ts_of`：它认 epoch 字符串（"1796981279.0"）、毫秒整数、
+    # datetime 与微博 when 串，比只认日期格式的 `parse_when` 宽。
+    # 2026-12-12 preflight 第 3 步抓到 `monitor.posts` 72/400 行「有 when 但
+    # when_ts=0.0」，样例正是 epoch 字符串 —— 这就是 R47 说的第二份实现漏掉的分支。
+    from src.times import ts_of as _ts_of
+    epoch = _ts_of(raw)
+    dt = parse_when(raw) if epoch <= 0 else None
+    if epoch > 0:
+        from datetime import datetime as _dt
+        d = _dt.fromtimestamp(epoch, CST)
+        doc["when_ts"] = float(epoch)
+        doc["when_iso"] = d.strftime("%Y-%m-%d %H:%M:%S")
+    elif dt is not None:
         doc["when_ts"] = dt.timestamp()
         doc["when_iso"] = dt.strftime("%Y-%m-%d %H:%M:%S")
     else:
