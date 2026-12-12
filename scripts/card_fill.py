@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import os
 import re
 import subprocess
@@ -119,6 +120,39 @@ def _snap_uids(path) -> list[str]:
         return []
 
 
+def _today_cards(day: dt.date | None = None) -> list[dict]:
+    """今天出过的卡（按记账表 + 文件 mtime 判日期），号集合 = 登记录 ∪ 卡尾快照。
+
+    ## 为什么要有这个（P2，2026-12-12）
+
+    `--all-today` 之前，补一天 48 张卡要启动 48 次 `fill`：每次都要
+    `DG.load_cache()` 读 3 万多条缓存、重算 missing、补完再各自重建卡。
+    更要命的是**串行去重不存在**：同一个大 V 在 6 张卡里出现，就被问 6 遍。
+
+    这里把「今天哪些卡、各自缺谁」一次算清，union 去重后只发一轮请求。
+    """
+    today = day or dt.date.today()
+    out: list[dict] = []
+    for rec in CID.all_cards():
+        p = rec.get("path")
+        if not p:
+            continue
+        path = Path(p)
+        try:
+            if not path.exists():
+                continue
+            if dt.datetime.fromtimestamp(path.stat().st_mtime).date() != today:
+                continue
+        except OSError as e:                            # noqa: BLE001
+            safe.skip("card_fill.today_cards", e)
+            continue
+        uids = list(dict.fromkeys(list(rec.get("uids") or []) + _snap_uids(path)))
+        out.append({"uid": rec.get("uid"), "kind": rec.get("kind"),
+                    "subject": rec.get("subject") or path.stem,
+                    "path": str(path), "uids": uids})
+    return out
+
+
 def _db_uids(subject: str, days: int = 3) -> list[str]:
     """从检测库里把该对象**全部**证据号取出来。
 
@@ -172,7 +206,7 @@ def _db_uids(subject: str, days: int = 3) -> list[str]:
 
 def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = False,
          force: bool = False,
-         dry: bool = False, why: str = "all") -> dict:
+         dry: bool = False, why: str = "all", record: bool = True) -> dict:
     cache = DG.load_cache()
     # --force：不管缓存有没有，全部重问一遍（补判据变了之后的字段，比如性别/粉丝）。
     _all = list(dict.fromkeys(str(x) for x in uids if x))
@@ -261,12 +295,13 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
              float(_snap.get("taken") or 0)))
     DG.save_cache(cache)
 
-    rec = CID.load(uid) or {"uid": uid, "kind": _infer_kind(uid, subject), "subject": subject}
-    rec["uids"] = uids
-    rec["filled_at"] = True
-    rec["missing_after"] = CID.missing(uids, DG.load_cache())
-    CID.save(uid, rec)
-    _ma = rec["missing_after"]
+    _ma = CID.missing(uids, DG.load_cache())
+    if record:
+        rec = CID.load(uid) or {"uid": uid, "kind": _infer_kind(uid, subject), "subject": subject}
+        rec["uids"] = uids
+        rec["filled_at"] = True
+        rec["missing_after"] = _ma
+        CID.save(uid, rec)
     # 「仍缺 N」要能区分「暂时没问到」与「这个号没了」：不然永远缺 1 个，看着像 bug。
     _term = {u for u, r in PF.load().items() if r.get("terminal")}
     _ma_gone = [u for u in _ma if u in _term]
@@ -278,7 +313,7 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     # 2026-12-12：原因不再写死「资料卡/detail 没返回」，改成资料卡返回的接口原话；
     # 账号已注销（`ok:0 这里还没有内容`）记为终态，不再进 1/3/7/30 天重试。
     try:
-        _still = set(rec["missing_after"])
+        _still = set(_ma)
         _done = [u for u in todo if u not in _still]
         _fail = [u for u in todo if u in _still]
         _why = {}
@@ -308,7 +343,7 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     except Exception as _e:                             # noqa: BLE001
         safe.skip("card_fill.profile_fail", _e)
 
-    if rebuild and todo:
+    if rebuild and todo and record:
         _run_rebuild(rec)
     return {"uid": uid, "missing": len(todo), "filled": dom.get("n") or 0}
 
@@ -468,6 +503,8 @@ def main(argv=None) -> int:
     g.add_argument("--uid", help="卡片 uid（卡头 `<!-- card:uid=… -->`）")
     g.add_argument("--path", help="卡片文件路径（自动推 uid 与 kind/subject）")
     g.add_argument("--list", action="store_true", help="列出所有记过账的卡与缺口")
+    g.add_argument("--all-today", action="store_true",
+                   help="今天所有卡缺的号合并去重、一次补完（省掉逐卡启动与重复请求）")
     ap.add_argument("--cap", type=int, default=0,
                     help="最多核几个号；0=全补（默认）。后台轮转另有上限")
     ap.add_argument("--dry", action="store_true", help="只报缺谁，不发请求")
@@ -483,6 +520,47 @@ def main(argv=None) -> int:
                     help="要补什么：all=领域+属性（默认）；audience=只补受众构成"
                          "（性别/年龄/属地/粉丝），跳过领域画像，每号从 3.46 个请求降到 2 个")
     a = ap.parse_args(argv)
+
+    if a.all_today:
+        cards = _today_cards()
+        if not cards:
+            print("今天还没有出过卡（`data/evidence/.cards/` 里没有今天的记录）")
+            return 0
+        cache = DG.load_cache()
+        per: list[tuple[dict, list[str]]] = []
+        union: list[str] = []
+        for c in cards:
+            miss = CID.missing(c["uids"], cache, need="profile")
+            per.append((c, miss))
+            union += miss
+        union = list(dict.fromkeys(union))
+        _need_n = sum(1 for _c, m in per if m)
+        print("今日 %d 张卡 · 有缺口的 %d 张 · 去重后要补 %d 个号"
+              "（原来要启动 %d 次、问 %d 次）"
+              % (len(cards), _need_n, len(union), _need_n,
+                 sum(len(m) for _c, m in per)))
+        for c, m in per[:10]:
+            print("  %-30s 号 %3d · 缺 %3d" % (str(c["subject"])[:30], len(c["uids"]), len(m)))
+        if len(per) > 10:
+            print("  …其余 %d 张" % (len(per) - 10))
+        if a.dry:
+            print("  （--dry 只报不抓）")
+            return 0
+        if not union:
+            print("  所有卡的号都补过了，不发请求。")
+            return 0
+        fill("_all_today", "今日 %d 张卡" % len(cards), union, cap=a.cap,
+             rebuild=False, dry=False, why=a.why, record=False)
+        # 卡是快照：缓存补好之后逐卡重算影响段即可，零请求（读卡尾 snap）
+        n_ok = 0
+        for c, _m in per:
+            try:
+                render_only(Path(c["path"]))
+                n_ok += 1
+            except Exception as e:                      # noqa: BLE001
+                safe.skip("card_fill.all_today_render", e)
+        print("  重算了 %d 张卡的影响段（零请求，用的是卡尾快照）" % n_ok)
+        return 0
 
     if a.list:
         rows = CID.all_cards()
