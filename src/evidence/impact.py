@@ -420,9 +420,12 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
     A("### 性别与年龄（要补主页画像）")
     A("")
     if aud["known"] < MIN_KNOWN:
+        _step = round(100.0 / aud["known"]) if aud["known"] >= 2 else None
         A("> **样本不足，这一栏不给**：补过画像的只有 %d 个号（门槛 %d）。"
-          "在这个规模上算百分比，差 ±1 个号就是 ±25 个百分点。"
-          % (aud["known"], MIN_KNOWN))
+          "%s"
+          % (aud["known"], MIN_KNOWN,
+             ("这个规模上，差 1 个号就是 %d 个百分点。" % _step)
+             if _step else "这个规模上算百分比没有意义。"))
         A(">")
         if aud["n_uids"] >= MIN_KNOWN:
             _req = aud["n_uids"] * 3
