@@ -88,6 +88,20 @@ def one_cycle(cfg, db, n: int, pages: int, verbose: bool = True) -> dict:
     return out
 
 
+def _beat(r: dict) -> None:
+    """报活。`--once` 与 `--loop` 两条入口都走这里（R4）——2026-12-12 事故：
+    心跳只写在 `--loop` 分支里，而 daemons.sh 跑的是 `--once` 循环，于是
+    `monitor.heartbeat` 里**从来没有 comments 这一行**，`sched` 天天报
+    「comments: absent · 从未心跳」，实际它每轮都在入库 170 条评论（R2 的活样本）。
+    """
+    try:
+        from src import heartbeat as HB
+        HB.beat("comments", items_out=int(r["comments"]),
+                extra={"posts": int(r["posts"]), "groups": int(r["groups"])})
+    except Exception as e:                 # noqa: BLE001
+        safe.skip(__file__, e)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="评论区采样（同句同窗检测）")
     ap.add_argument("--once", action="store_true")
@@ -106,6 +120,7 @@ def main() -> int:
 
     if args.once:
         r = one_cycle(cfg, db, args.n, args.pages, not args.quiet)
+        _beat(r)
         return 0 if r["posts"] else 1
 
     if not args.loop:
@@ -124,13 +139,7 @@ def main() -> int:
         rounds += 1
         try:
             r = one_cycle(cfg, db, args.n, args.pages, not args.quiet)
-            try:
-                from src import heartbeat as HB
-                HB.beat("comments", items_out=int(r["comments"]),
-                        extra={"posts": int(r["posts"]), "groups": int(r["groups"])})
-            except Exception as e:
-                safe.skip(__file__, e)
-                pass
+            _beat(r)
             print("[%s] 第 %d 轮 · 帖 %d · 评论 %d · 组 %d" % (
                 dt.datetime.now(C.CST).strftime("%H:%M:%S"), rounds,
                 r["posts"], r["comments"], r["groups"]))
