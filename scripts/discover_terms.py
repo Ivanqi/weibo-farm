@@ -21,19 +21,19 @@ from src.mongo_store import MongoStore, default_db, default_uri
 
 
 def _ts(v) -> float:
-    """把 posts.at（datetime）／hot_posts.ts（epoch）／字符串统一成 epoch。"""
-    if isinstance(v, dt.datetime):
-        d = v if v.tzinfo else v.replace(tzinfo=dt.timezone.utc)
-        return d.timestamp()
-    if isinstance(v, (int, float)):
-        return float(v)
-    if isinstance(v, str) and v.strip():
-        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
-            try:
-                return dt.datetime.strptime(v[:19], fmt).replace(tzinfo=dt.timezone.utc).timestamp()
-            except ValueError:
-                continue
-    return 0.0
+    """把 posts.at（UTC datetime）／hot_posts.ts（epoch）／字符串统一成 epoch。
+
+    2026-12-12 复盘（C2 第二份实现）：这里原来另有一份 strptime 表，与
+    `src/times.py` 平行。改为委托 `times.ts_of`，只保留**一个**本地例外：
+    库里 `posts.at` / `hot_posts.at` 存的是 **UTC-naive datetime**，
+    而 `times` 把 naive 当北京时间（差 8 小时）。这个差别是数据语义，不是实现细节，
+    所以显式写在前面并注释，而不是靠"两边都记着改"。
+    """
+    if isinstance(v, dt.datetime) and v.tzinfo is None:
+        return v.replace(tzinfo=dt.timezone.utc).timestamp()
+    from src.times import ts_of as _ts_of
+
+    return _ts_of(v)
 
 
 def _db():

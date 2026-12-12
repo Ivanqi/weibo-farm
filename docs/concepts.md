@@ -23,3 +23,8 @@
 | 被吞异常 | `src/safe.py` | 记录 + `scripts/skip_triage.py` 读它（R46）。**格式试探的「不匹配」不是异常，不许 skip** |
 | 测试是否在跑 | `src/safe.py::in_test` | 测试注入打 `s=test`，triage 默认排除 |
 | 账号状态 | `src/antiban.py::AccountStore` + `src/filelock.py` | 字段所有权 + 锁内重读合并（R49） |
+| 时间解析 | `src/times.py::parse_when`（另 `ts_of` 收 datetime/epoch/str） | **唯一实现**；`cohort.py` / `livetimeline.py` / `mongo_store.py` 均已委托它（R47）。新代码不许再写 `_parse_when` |
+| 重复实现判定 | `scripts/dup_impl.py` | AST 同名/同形状扫描，`--check` 有未登记就红（R47 的判据） |
+| 产出量级判定 | `scripts/out_volume.py` | 各守护自己的 p10 当地板，比最近 3 轮；`stall` 才判失败（R50） |
+| 删行数判定 | `scripts/del_lines.py` | 一次删 >80 行要 `--allow "理由"`（R48） |
+| 测试入口 | `tests/_runner.py` | 只认**无参函数**；fixture 用例会被 SKIP 并计成「通过 0」（R51） |

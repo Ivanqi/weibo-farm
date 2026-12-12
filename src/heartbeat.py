@@ -84,8 +84,13 @@ def beat(name: str, items_out: int | None = None, *, ok: bool = True,
         }
         if extra:
             doc["extra"] = extra
+        # 历史只记**有产出概念的轮次**（`items_out is not None`）。
+        # 2026-12-12：长任务每 45 秒打一次保活（items=None），20 条保活会把
+        # 20 条真轮次挤出 `KEEP` 窗口，`scripts/out_volume.py` 的量级基线随之消失
+        # —— 判据存在、样本被自己的保活冲掉，是同一类「观测设施自杀」。
         hist = (prev.get("history") or [])
-        hist.append({"at": now, "items_out": items_out, "ok": bool(ok)})
+        if items_out is not None:
+            hist.append({"at": now, "items_out": items_out, "ok": bool(ok)})
         doc["history"] = hist[-KEEP:]
         db[COLL].replace_one({"_id": name}, doc, upsert=True)
     except Exception as e:

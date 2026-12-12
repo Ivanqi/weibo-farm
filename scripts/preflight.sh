@@ -109,12 +109,52 @@ else
   fail=1
 fi
 
+# ── 10/12 重复实现（R49）─────────────────────────────────────────────────
+# `as_db` 在 23 个模块里各有半份、`coord._coll` 写在 9 处：改一处漏八处。
+# 只报「没登记」的新组，存量在 scripts/dup_impl.py 的 KNOWN 里。
+echo "[10/12] 重复实现（R49）"
+# 注意：不能写成 `... | tail -N || fail=1` —— 管道退出码是 tail 的，永远 0。
+if _dp=$("$PY" -u -m scripts.dup_impl --check 2>&1); then
+  printf '%s\n' "$_dp" | tail -2
+else
+  printf '%s\n' "$_dp" | tail -12
+  fail=1
+fi
+
+# ── 11/12 产出量级（R50）─────────────────────────────────────────────────
+# 心跳早就在记 items_out，但只有「连续 3 轮 == 0」一条判据；真实坏法是从
+# 每轮 90 条掉到 3 条。这里拿每个守护自己的 p10 当地板，比较最近 3 轮。
+echo "[11/12] 产出量级（R50）"
+if _ov=$("$PY" -u -m scripts.out_volume --check 2>&1); then
+  printf '%s\n' "$_ov" | tail -2
+else
+  printf '%s\n' "$_ov" | head -14
+  fail=1
+fi
+
+# ── 12/12 删行数（R48）───────────────────────────────────────────────────
+# buzz.py 1301→658 行那次没有任何一步会阻止它：语法过、测试过、preflight 过。
+# 这里量的是减法：一次删超过 80 行必须写理由。
+echo "[12/12] 删行数（R48）"
+if _dl=$("$PY" -u -m scripts.del_lines --check 2>&1); then
+  printf '%s\n' "$_dl" | tail -2
+else
+  printf '%s\n' "$_dl" | tail -8
+  fail=1
+fi
+
+# img 清洗只许一处（R4）—— 2026-12-12 删除这条检查，理由留档：
+# ① 它原来排在 `exit "$fail"` **后面**，从来没执行过（与 R48 同型：检查存在但不生效）；
+# ② 第一次真正运行就红：4 处命中全是合法用法（`reactions.py` 的 `<img alt>` 正则、
+#    `media.py` 注释、`backfill_text.py` 的查询、`probe_comment_coop.py` 注释），
+#    说明判据本身是错的 —— 「出现过 <img 字样」≠「另写了一份清洗」；
+# ③ 它想管的事（清洗逻辑只允许一处）已由 [10/12] `scripts/dup_impl.py`（R49）
+#    按函数体相似度覆盖，不需要一个字符串 grep。
+
 if [ "$FULL" = "1" ]; then
   step "附加：全量测试"
   "$PY" -m tests._runner 2>&1 | tail -2 || fail=1
 fi
-
-printf '\n'
 if [ "$fail" = "0" ]; then
   echo "preflight 通过"
   # 只有「全量」（含测试）才算验证过：快速模式只是体检，不记戳（H 类：改完没验证）
@@ -127,11 +167,3 @@ else
   echo "preflight 未通过 —— 上面的 ✗ 是必须修掉的，不是风格问题"
 fi
 exit "$fail"
-
-# img 清洗只许一处（R4）：除 mongo_store.py 外任何 .py 出现 "<img" 都说明有人另写了一份
-_bad_img=$(grep -rl "<img" src scripts --include="*.py" 2>/dev/null | grep -v "src/mongo_store.py" || true)
-if [ -n "$_bad_img" ]; then
-  echo "✗ img 清洗分散在多处：$_bad_img"
-else
-  echo "✓ img 清洗只许一处"
-fi

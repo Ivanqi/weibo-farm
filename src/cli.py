@@ -412,14 +412,17 @@ def cmd_early(cfg, args) -> int:
 
 
 def _ts(s):
-    """'2026-11-03 09:00' → epoch 秒（按 CST）。"""
+    """`'2026-11-03 09:00'` → epoch 秒（按 CST）；认不出返回 None。
+
+    2026-12-12 复盘（C2 第二份实现）：原来这里写死 `%Y-%m-%d %H:%M`，
+    与 `src/times.py` 是两份实现。改为委托 `times.ts_of`（R47），
+    顺手兼容了带秒、带时区、epoch 三种输入。
+    """
     if not s:
         return None
-    from datetime import datetime as _dt
+    from .times import ts_of as _ts_of
 
-    from .rumor import CST as _CST
-    return _dt.strptime(str(s).strip(), "%Y-%m-%d %H:%M").replace(
-        tzinfo=_CST).timestamp()
+    return _ts_of(s) or None
 
 
 # ---------------------------------------------------------------- main

@@ -545,3 +545,31 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 2. **单写者或加锁**：用 `src/filelock.py::locked()`，临时文件名带 pid，`replace` 退避重试。
 3. **写入探针**：状态里留「最后一笔写入时刻」，`scripts/sched.py` 的数据面探针读它；
    没有探针的状态，等于没有心跳。
+
+## R50 判「有没有产出」要比量级，不能只看「是不是 0」（2026-12-12 复盘）
+
+`src/heartbeat.py` 一直在记 `items_out`（每轮实际写进库的条数），但唯一的判据是
+`scripts/sched.py` 的「连续 3 轮 == 0」。而复盘里最贵的一次坏法（`scripts/hot_stream.py:48`
+把 `text_pair` 写进 `# noqa` 注释、没真 import）根本不是 0：词条从 172 掉到 204→54、
+≥8 帖的从 11 掉到 41 以外的一档 —— **掉了一个量级，日志一直是绿的，两天没人发现**。
+
+规矩：
+1. 判产出用 `bash scripts/out_volume.sh`（`python -m scripts.out_volume`）：拿每个守护
+   **自己的 p10** 当地板，比最近 3 轮均值；`stall`（≤1 条且地板 ≥5）才判失败，
+   `low` 只提醒 —— 词条变少是正常的，地板本身 <3 条/轮的守护不判（R5：阈值要先有分布）。
+2. **保活心跳不许进历史**：长任务每 45 秒打一次 `items_out=None`，20 条保活会把 20 条真轮次
+   挤出 `KEEP` 窗口，量级基线随之消失（观测设施被自己冲空）。`src/heartbeat.py` 已只记非 None。
+3. 新增守护必须调用 `beat(name, ..., items_out=<本轮写入条数>)`，否则它永远「历史不足」。
+
+## R51 测试 runner 不支持 fixture：不受支持的用例会被 SKIP 且**计成通过 0**（2026-12-12）
+
+`tests/_runner.py` 按函数签名挑参数，遇到 `monkeypatch` / `tmp_path` 这类 pytest fixture
+就打印 `SKIP ... 不支持的参数`，然后**统计成 `通过 0，失败 0`** —— 看起来是绿的。
+2026-12-12 我给 `tests/test_del_lines.py` 写了 5 项带 `monkeypatch` 的用例，
+`tests._runner del_lines` 输出「✓ 通过 0，失败 0」，差一点就当它验过了。
+
+规矩：
+1. 测试**只用无参函数**；需要临时状态就手工替换模块属性 + `try/finally` 还原
+   （见 `tests/test_del_lines.py::_Patched`），临时目录用 `tempfile.mkdtemp()`。
+2. 看到「通过 **0**」时一律当成红灯：说明一条都没跑（与 R2 同型：空结果必须与成功可区分）。
+3. 断言写在模块顶层函数里（`unittest.TestCase` 在这个 runner 下会「通过 0」，已有前科）。

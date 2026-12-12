@@ -53,31 +53,15 @@ def norm(text: str) -> str:
 
 
 def _ts(v) -> float:
-    """评论时间。接口给的是 epoch 秒；也兼容 '11-25 12:03' 这种串。"""
-    if isinstance(v, (int, float)) and v:
-        return float(v)
-    if isinstance(v, str) and v:
-        s = v.strip()
-        try:
-            return float(s)
-        except ValueError as _e:
-            # 预期分支：微博给的是 RFC 风格日期串，float() 必然失败。
-            # 2026-12-09：这里原来记 safe.skip，一天写了 2.2 万条「跳过」，
-            # 把真正的错误淹了（跳过计数里 65% 是它）。降级为正常控制流 ——
-            # 但仍留一句 noqa，告诉静态检查「这是已知的、故意的」，不是吞错。
-            del _e  # noqa: silent-except  已知：非数字串走下面的日期解析
-        for fmt in ("%a %b %d %H:%M:%S %z %Y", "%Y-%m-%d %H:%M:%S", "%m-%d %H:%M"):
-            try:
-                dt = _dt.datetime.strptime(s, fmt)
-            except ValueError as e:
-                safe.skip(__file__, e)
-                continue
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=CST)
-            if fmt == "%m-%d %H:%M":
-                dt = dt.replace(year=_dt.datetime.now(CST).year)
-            return dt.timestamp()
-    return 0.0
+    """评论时间 → epoch 秒。
+
+    2026-12-12 复盘（C2 第二份实现）：这里原本自己跑一遍 strptime 格式表，
+    与 `src/times.py` 是两份实现 —— 改一处另一处照旧。改为委托 `times.ts_of`：
+    它认 epoch / 毫秒 / 微博 RFC 串 / `11-25 12:03`（无年份补当年）/ 相对时间。
+    """
+    from src.times import ts_of as _ts_of
+
+    return _ts_of(v)
 
 
 def rows_of(payload) -> list[dict]:
