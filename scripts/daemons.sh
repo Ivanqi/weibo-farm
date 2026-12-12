@@ -31,6 +31,7 @@ STR_LOG="$LOG_DIR/stream.log"
 EVT_LOG="$LOG_DIR/event.log"
 THR_LOG="$LOG_DIR/threads.log"
 CMT_LOG="$LOG_DIR/comments.log"
+POL_LOG="$LOG_DIR/policy.log"
 
 pid_of() {   # pid_of <pattern>
   ps -ef | grep -a -F "$1" | grep -av grep | grep -av "daemons.sh" | awk '{print $2}' | head -1
@@ -84,6 +85,9 @@ alive_comments() { pid_alive comments || [ -n "$(pid_of 'scripts.comment_watch')
 alive_cards()   { pid_alive cards || [ -n "$(pid_of 'scripts.cards_watch')" ]; }
 alive_cprobe()  { pid_alive cprobe || [ -n "$(pid_of 'scripts.comment_probe')" ]; }
 alive_words()   { pid_alive words || [ -n "$(pid_of 'scripts.words_watch')" ]; }
+# 政策语料每日增量（2026-12-12 从「每天 23:10 的定时任务」改成常驻）：
+# 定时任务没跑没人知道 —— `monitor.policy` 的 fetched_at 实测停在 12-07 五天没动。
+alive_policy()  { pid_alive policy || [ -n "$(pid_of 'scripts.policy_all')" ]; }
 
 # 名字 → 命令行片段。给「进程还活着但 pidfile 丢了」补 pidfile 用。
 # 2026-12-08 实测：cards / cprobe 被外层循环 nohup 拉起，pidfile 没写，
@@ -100,6 +104,7 @@ pattern_of() {
     cards)    echo "scripts.cards_watch" ;;
     cprobe)   echo "scripts.comment_probe" ;;
     words)    echo "scripts.words_watch" ;;
+    policy)   echo "scripts.policy_all" ;;
     *)        echo "" ;;
   esac
 }
@@ -283,6 +288,17 @@ start_words() {
   echo "  → words（词条卡 · 热点覆盖）已启动（日志 $WORD_LOG）"
 }
 
+start_policy() {
+  # 政策语料每日增量（2026-12-12）：原来靠 DSH 定时任务每天 23:10 触发一次，
+  # 后果是「没跑没人知道」—— monitor.policy 最新 fetched_at 停在 12-07（五天）。
+  # 常驻后自带心跳（policy）+ 运行记录（monitor.policy_runs），sched 的探针
+  # 查运行记录而不是 fetched_at：0 命中时 fetched_at 本来就不该变（R2）。
+  rm -f data/.policy_stop
+  nohup "$PY" -u -m scripts.policy_all >> "$POL_LOG" 2>&1 < /dev/null &
+  echo $! > "$(pidfile policy)"
+  echo "  → policy_all 已启动（pid $!，log $POL_LOG，每天 ${POLICY_AT:-23:10} 一轮）"
+}
+
 start_cprobe() {
   rm -f data/.cprobe_stop
   nohup bash -c '
@@ -309,6 +325,8 @@ cmd_status() {  printf "%-14s %-6s %s\n" "" "状态" "代码"
   printf "%-14s %-6s %s\n" "comments" "$(alive_comments && echo 在跑 || echo 停了)" "$(code_age comments)"
   printf "%-14s %-6s %s\n" "cards" "$(alive_cards && echo 在跑 || echo 停了)" "$(code_age cards)"
   printf "%-14s %-6s %s\n" "words" "$(alive_words && echo 在跑 || echo 停了)" "$(code_age words)"
+  # 政策增量（2026-12-12 从定时任务改常驻）：一天一轮，别因为「刚起来还没跑」看着像空的
+  printf "%-14s %-6s %s\n" "policy" "$(alive_policy && echo 在跑 || echo 停了)" "$(code_age policy)"
   printf "%-14s %-6s %s\n" "cprobe" "$(alive_cprobe && echo 在跑 || echo 停了)" "$(code_age cprobe)"
   printf "%-14s %-6s %s\n" "patrol" "$(alive_patrol && echo 在跑 || echo 停了)" "$(code_age patrol)"
   echo "---- 请求配额（跨进程共用） ----" 2>/dev/null || true
@@ -360,12 +378,13 @@ cmd_stop() {
       cards) touch data/.cards_stop; echo "  → 证据卡进程收到 .cards_stop，本轮结束后退出" ;;
       words) for pid in $(ps -ef | grep -a -F "scripts.words_watch" | grep -av grep | awk '{print $2}'); do kill "$pid" 2>/dev/null; done
              touch data/.words_stop; echo "  → 词条卡进程已停（.words_stop 会在下轮清掉）" ;;
+      policy) touch data/.policy_stop; echo "  → 政策增量收到 .policy_stop，本轮结束后退出" ;;
       stream) for pid in $(ps -ef | grep -a -F "scripts.hot_stream" | grep -av grep | awk '{print $2}'); do kill "$pid" 2>/dev/null && echo "  已停 hot_stream ($pid)"; done ;;
     esac
     sleep 3
     return 0
   fi
-  for name in monitor cascade hot stream event threads comments cards; do
+  for name in monitor cascade hot stream event threads comments cards words policy; do
     if pid_alive "$name"; then
       kill "$(cat "$(pidfile "$name")")" 2>/dev/null && echo "  已停 $name"
     fi
@@ -439,6 +458,7 @@ is_stale_proc() {
     cards)   alive_cards   || return 1 ;;
     cprobe)  alive_cprobe  || return 1 ;;
     words)   alive_words   || return 1 ;;
+    policy)  alive_policy  || return 1 ;;
     patrol)  alive_patrol  || return 1 ;;
   esac
   is_stale "$name"
@@ -456,6 +476,7 @@ cmd_ensure() {
   alive_cards    || { start_cards;    n=$((n+1)); }
   alive_cprobe   || { start_cprobe;   n=$((n+1)); }
   alive_words    || { start_words;    n=$((n+1)); }
+  alive_policy   || { start_policy;   n=$((n+1)); }
   alive_patrol   || { start_patrol;   n=$((n+1)); }
 
   # --reload：把「代码比进程新」的常驻重载掉。
@@ -480,7 +501,7 @@ cmd_ensure() {
         echo 0 > data/daemons/monitor.defer
       fi
     fi
-    for pair in "cascade:cascade_watch" "hot:hot_watch" "stream:hot_stream" "event:event_sweep" "threads:hot_threads" "comments:scripts.comment_watch" "cards:cards_watch" "words:words_watch"; do
+    for pair in "cascade:cascade_watch" "hot:hot_watch" "stream:hot_stream" "event:event_sweep" "threads:hot_threads" "comments:scripts.comment_watch" "cards:cards_watch" "words:words_watch" "policy:policy_all"; do
       name="${pair%%:*}"; label="${pair##*:}"
       if is_stale_proc "$name"; then stop_one "$name"; "start_${name}"; m=$((m+1)); fi
     done

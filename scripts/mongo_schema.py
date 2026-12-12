@@ -1566,6 +1566,23 @@ FIELD_DOC.setdefault(("monitor", "policy"), {}).update({
     "repealed_by": "这条规范是被哪份决定废止/修改的（`_key`）；只在骨架行与连回的行上写",
 })
 
+COLL_DOC[("monitor", "policy_runs")] = (
+    "政策增量常驻的**运行记录**（2026-12-12 建）：每天一行，`_id` 是东八区日期。"
+    "存在的理由是「空与失败必须可区分」——政策库只覆盖国务院层面，"
+    "`--hot` 命中 0 个词是常态，这时 `policy.fetched_at` 不会变，"
+    "拿它当探针会把「跑了但今天没有新政」误报成停摆。所以另记这份运行记录，"
+    "`sched` 的 policy 探针查它的 `at`（36 小时没有 = 真的没跑）。")
+FIELD_DOC.setdefault(("monitor", "policy_runs"), {}).update({
+    "_id": "东八区日期 YYYY-MM-DD（一天一行，同日重跑覆盖）",
+    "at": "这一轮跑完的时刻（UTC naive）",
+    "hits": "`--hot` 命中的词数（0 是正常：只到国务院层面）",
+    "n_words": "这一轮实际检索的词数",
+    "ins": "入库/更新条数（走 upsert，重复命中也会计数）",
+    "bodies": "成功抓到正文的条数",
+    "n_bodies": "这一轮计划抓正文的条数（`--bodies N`）",
+    "repeals": "连回废止/修改决定的条数（`--link-repeals`）",
+})
+
 COLL_DOC[("monitor", "events")] = "事件档：一条事件 = 一批词条的集合（2026-12-05 建）"
 FIELD_DOC.setdefault(("monitor", "events"), {}).update({
     "_id": "事件键（实体名，如 厉娜 / 黄仁勋）",

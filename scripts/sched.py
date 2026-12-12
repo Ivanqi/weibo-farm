@@ -49,6 +49,13 @@ PLUGINS = {
     # 所以由循环末尾调 `sched beat <名>` 报活，items_out=None（不参与零产出判定）。
     "event":     {"stale_after": 2700, "zero_rounds": 3, "every": "~10 分钟"},
     "threads":   {"stale_after": 3600, "zero_rounds": 3, "every": "~15 分钟"},
+    # 政策增量常驻（2026-12-12）：一天一轮，一轮最长三段合计约 45 分钟（900+1500+600）。
+    # stale_after 取 3 小时（等一轮跑完 + 余量）；items_out 为 None 是常态
+    # （0 命中按 R7 记 None），所以 zero_rounds 实际不参与判定。
+    "policy":    {"stale_after": 10800, "zero_rounds": 3, "every": "每天 23:10"},
+    # 实体车道：hot_all 里的第三个子任务（每 30 分钟），自己有心跳（items_out=本轮跑成数）。
+    # stale_after 取 90 分钟 = 3 个周期，避开「一轮被 hot 抓帖挤后」。
+    "entity":    {"stale_after": 5400, "zero_rounds": 3, "every": "30 分钟"},
 }
 
 
@@ -68,6 +75,14 @@ DATA_PROBES = {
     "monitor":  {"coll": "posts",      "field": "fetched_at", "max_age": 7200,  "what": "议题帖"},
     "cascade":  {"coll": "post_stats", "field": "at",         "max_age": 7200,  "what": "级联采样"},
     "comments": {"coll": "comments",   "field": "fetched_at", "max_age": 10800, "what": "评论"},
+    # 政策常驻（2026-12-12）：每天一轮，阈值取 36 小时（错过一轮就该响）。
+    # **查运行记录不看 `policy.fetched_at`**：0 命中（政策库只到国务院层面）时
+    # fetched_at 本来就不变，拿它当探针会把「正常空跑」误报成停摆（R2）。
+    "policy":   {"coll": "policy_runs", "field": "at",        "max_age": 129600, "what": "政策运行记录"},
+    # 实体车道（2026-12-12 接常驻验收）：它和 hot 写在同一个集合，只能靠 `src` 区分 ——
+    # 不补这条的话，`hot` 探针永远新鲜（拍榜/抓帖在写），实体子任务死了半个月也没人知道。
+    "entity":   {"coll": "hot_posts",  "field": "ts",         "max_age": 7200,  "what": "实体采集帖",
+                 "query": {"src": "entity"}},
 }
 
 
@@ -91,10 +106,11 @@ def probe_data(name: str, now: float) -> tuple[str, str]:
 
         db = as_db(MongoStore(default_uri(), default_db()))
         f, cut = p["field"], now - float(p["max_age"])
+        base = dict(p.get("query") or {})            # 同一集合里的分车道用 query 区分（实体车道）
         # 两种存法都试，谁命中用谁 —— 别按集合名硬编码类型，换集合就错。
         newest = None
-        for q in ({f: {"$gte": cut}},
-                  {f: {"$gte": datetime.fromtimestamp(cut, timezone.utc).replace(tzinfo=None)}}):
+        for q in (dict(base, **{f: {"$gte": cut}}),
+                  dict(base, **{f: {"$gte": datetime.fromtimestamp(cut, timezone.utc).replace(tzinfo=None)}})):
             d = db[p["coll"]].find_one(q, {f: 1, "_id": 0}, sort=[(f, -1)])
             if d and d.get(f) is not None:
                 newest = d.get(f)

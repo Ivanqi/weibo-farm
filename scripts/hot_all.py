@@ -74,84 +74,23 @@ ENTITY_N = int(os.environ.get("HOT_ENTITY_N", "5"))
 def _run(mod: str, args: list[str], timeout: float, env: dict | None = None) -> int:
     """跑一个子任务；失败只记日志，不打断循环。
 
-    **2026-12-10：跑的时候必须继续心跳。** 原来是 `subprocess.run` 阻塞等结果，
-    期间没有任何 beat —— 实体子任务（entity 车道 0.02 qps，5 个请求 + 搜索 ≈ 4~6 分钟）
-    一跑，hot 的心跳就断 4~6 分钟，守护判 stale 直接重启，子任务被杀又从头来，
-    日志表现成「→ 实体子任务 开始」紧跟「hot_all 起来」，永远跑不完。
-    拍榜（15 分钟一张）同样有这个问题，只是以前恰好没超过阈值。
-    改法：Popen + 每 KEEPALIVE 秒打一次心跳（items=None，不污染零产出计数）。
+    实现搬到了 `src/subrun.py`（2026-12-12）：政策常驻也要「跑子任务 + 期间继续心跳」，
+    同一件事写两份就是 R4 说的那种复制粘贴（改一处漏一处）。这里的教训留在那边：
+    `subprocess.run` 阻塞会拖死心跳、`PIPE` 会死锁、143 是外部终止不是失败。
     """
-    cmd = [PY, "-u", "-m", mod] + args
-    keepalive = float(os.environ.get("HOT_KEEPALIVE_S", "45"))
-    t0 = time.time()
-    # 子进程输出写**文件**而不是 PIPE（2026-12-11）。用 PIPE + 轮询 `poll()` 时，
-    # 子进程一旦写出超过管道缓冲（Windows 约 64 KB）就会**阻塞在 write 上**，
-    # 而父进程要等它退出才去 `communicate()` → 互相等死，只能靠 timeout 杀。
-    # 现场表现：`hot_all` 心跳每 45 秒照打（保活线程），但热点日志十几分钟不前进，
-    # 手动跑同一个子任务只要 365 秒。写文件既不会阻塞，也能 `tail` 实时看。
-    logf = ROOT / "data" / "daemons" / ("sub_%s.log" % mod.rsplit(".", 1)[-1])
-    try:
-        logf.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(logf, "w", encoding="utf-8", errors="replace")
-    except OSError as e:
-        safe.skip(__file__, e)
-        fh = None
-    try:
-        _env = dict(os.environ, **(env or {}))
-        proc = subprocess.Popen(cmd, cwd=str(ROOT), env=_env,
-                                stdout=(fh or subprocess.DEVNULL),
-                                stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", errors="replace")
-    except OSError as e:
-        safe.skip(__file__, e)
-        print("  [%s] 起不来：%s" % (mod, e))
-        return 1
-    last_beat = time.time()
-    timed_out = False
-    while True:
-        if proc.poll() is not None:
-            break
-        if time.time() - t0 > timeout:
-            timed_out = True
-            proc.kill()
-            break
-        time.sleep(1.0)
-        if time.time() - last_beat >= keepalive:
-            # items=None：这不是一轮的产出，只是"我还活着"，不能冲掉零产出口径
-            beat(0, 0, items=None, err=False)
-            last_beat = time.time()
-    if fh is not None:
-        try:
-            fh.close()
-        except OSError as e:
-            safe.skip(__file__, e)
-    out = ""
-    try:
-        out = logf.read_text(encoding="utf-8", errors="replace")
-    except OSError as e:
-        safe.skip(__file__, e)
-    if timed_out:
-        print("  [%s] 超时 %.0fs，跳过（已跑 %.0fs，明细见 %s）"
-              % (mod, timeout, time.time() - t0, logf.name))
-        return 1
-    # 143 = 128+15(SIGTERM)：子进程被外部杀掉（daemons restart / taskkill /T 会连子进程一起杀）。
-    # 这不是子任务失败，不该记「失败」——本机 2026-12-10 就因为这条把重启当成失败刷进日志。
-    if proc.returncode == 143:
-        print("  [%s] 被外部终止（重启/停止），不计失败" % mod)
-        return 0
-    out = (out or "").strip()
+    from src import subrun
+    rc, out = subrun.run(mod, args, timeout, env=env,
+                         logname=mod.rsplit(".", 1)[-1],
+                         keepalive=float(os.environ.get("HOT_KEEPALIVE_S", "45")),
+                         # items=None：这不是一轮的产出，只是"我还活着"，不能冲掉零产出口径
+                         on_keepalive=lambda: beat(0, 0, items=None, err=False))
     # 2026-12-03：原来只打印最后 4 行，导致「出榜续跟」「额度重分配」这类**中间行**
     # 永远进不了日志 —— 我在 daemons/hot.log 里找它找了半小时，明明跑了却查不到
     # （不是缓冲问题：cmd 本来就带 -u，是这里把行丢了）。
     # 规则：含关键标记的行一律保留，再补最后 4 行。
-    _KEY = ("出榜续跟", "热榜取词", "额度重分配", "去重", "失败", "Traceback", "Error",
-            "跳过", "实体", "选中", "搜到", "写库", "本轮")
-    lines = out.splitlines()
-    keep = [ln for ln in lines if any(k in ln for k in _KEY)]
-    tail = [ln for ln in lines[-4:] if ln not in keep]
-    for line in keep + tail:
-        print("  " + line)
-    return proc.returncode
+    subrun.echo(out, ("出榜续跟", "热榜取词", "额度重分配", "去重", "失败", "Traceback",
+                      "Error", "跳过", "实体", "选中", "搜到", "写库", "本轮"))
+    return rc
 
 
 def beat(n_snap: int = 0, n_stream: int = 0, items: int | None = 0,
@@ -163,6 +102,21 @@ def beat(n_snap: int = 0, n_stream: int = 0, items: int | None = 0,
     except Exception as e:
         safe.skip(__file__, e)
         pass
+
+
+def beat_entity(rc: int) -> None:
+    """实体子任务自己的心跳（2026-12-12）。
+
+    为什么它要单独一条：实体子任务和拍榜/抓帖写在同一个集合 `hot_posts`，
+    `hot` 的数据面探针永远新鲜 —— 实体车道死了半个月，sched 也只会说「hot ok」。
+    现在 `sched` 里 `entity` 插件用自己的探针（`hot_posts` 里 `src="entity"`）。
+    """
+    try:
+        from src import heartbeat as HB
+        HB.beat("entity", items_out=(1 if rc == 0 else 0), ok=(rc == 0),
+                extra={"n": ENTITY_N, "every": ENTITY_EVERY})
+    except Exception as e:
+        safe.skip(__file__, e)
 
 
 def main() -> int:
@@ -226,6 +180,7 @@ def main() -> int:
             last_entity = time.time()
             if rc == 0:
                 n_entity = 1
+            beat_entity(rc)
 
         # items_out 用「跑成的子任务数」而不是条文数：节流跳过与去重跳过都算跑成。
         # 2026-11-29：**两个子任务都还没到点**时不写条目数（items=None），
