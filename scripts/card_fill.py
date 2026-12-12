@@ -169,6 +169,9 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
           % (uid, subject, len(uids), len(todo), "（--dry 只报不抓）" if dry else ""))
     if not todo:
         print("  没有要补的号。")
+        # R2：这条队列空着也要说话 —— 否则「失败队列里还有 18 个」这类事
+        # 只有在恰好有 todo 的时候才会被打印出来（2026-12-12 就是这么藏了两个月）。
+        print("  " + PF.line())
         return {"uid": uid, "missing": 0}
     cli = None if dry else _client()
     if not dry and cli is None:
@@ -205,8 +208,10 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     print("  ② 属性（性别/昵称/粉丝 + 生日/属地/注册日）…")
     # 两件事要分两次问：性别/昵称/粉丝在资料卡（container/getIndex），
     # 生日/属地/注册日在 profile/detail。只做后者 → 卡上「性别 未知 10」（2026-12-02 实测）。
+    # 资料卡的结果要留着：失败原因（接口原话 / 账号已注销）就在里面，不能只取条数。
+    profs: list[dict] = []
     try:
-        DG.harvest(gj, todo, cache=cache, throttle=_thr)
+        profs = DG.harvest(gj, todo, cache=cache, throttle=_thr) or []
     except Exception as e:                             # noqa: BLE001
         print("     资料卡失败：%s: %s" % (type(e).__name__, e))
     det = DG.harvest_details(gj, todo, cache=cache, throttle=_thr)
@@ -226,21 +231,45 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     rec["filled_at"] = True
     rec["missing_after"] = CID.missing(uids, DG.load_cache())
     CID.save(uid, rec)
-    print("  已写回缓存；补完后仍缺 %d 个" % len(rec["missing_after"]))
+    _ma = rec["missing_after"]
+    # 「仍缺 N」要能区分「暂时没问到」与「这个号没了」：不然永远缺 1 个，看着像 bug。
+    _term = {u for u, r in PF.load().items() if r.get("terminal")}
+    _ma_gone = [u for u in _ma if u in _term]
+    print("  已写回缓存；补完后仍缺 %d 个%s"
+          % (len(_ma),
+             ("（其中 %d 个账号已注销，永远补不上）" % len(_ma_gone)) if _ma_gone else ""))
     # 失败号落盘 + 出队（2026-12-11）：只对**这一趟真正问过**的号记账，
     # 没进 todo 的老缺号不动 —— 否则它们的重试时间会被反复推后，永远排不到队。
+    # 2026-12-12：原因不再写死「资料卡/detail 没返回」，改成资料卡返回的接口原话；
+    # 账号已注销（`ok:0 这里还没有内容`）记为终态，不再进 1/3/7/30 天重试。
     try:
         _still = set(rec["missing_after"])
         _done = [u for u in todo if u not in _still]
         _fail = [u for u in todo if u in _still]
+        _why = {}
+        for _p in profs:
+            _u = str(_p.get("uid") or "")
+            if _u:
+                _why[_u] = (str(_p.get("why") or "资料卡没返回"), bool(_p.get("gone")))
         if _done:
             PF.resolve(_done)
-        if _fail:
-            PF.record(_fail, reason="资料卡/detail 没返回")
+        _gone = [u for u in _fail if (_why.get(u) or ("", False))[1]]
+        _by_reason: dict[str, list[str]] = {}
+        for u in _fail:
+            if u in _gone:
+                continue
+            _r = (_why.get(u) or ("资料卡没返回", False))[0]
+            _by_reason.setdefault(_r, []).append(u)
+        for _r, _us in _by_reason.items():
+            PF.record(_us, reason=_r)
+        if _gone:
+            PF.record(_gone, reason="账号已注销（接口 ok:0 这里还没有内容）", terminal=True)
         print("  " + PF.line())
         if _fail:
-            print("     这批没问到（已记入 data/vet/profile_fail.jsonl，隔天再试）："
+            print("     这批没问到（已记入 data/vet/profile_fail.jsonl，到期再试）："
                   + ", ".join(_fail[:10]) + (" …" if len(_fail) > 10 else ""))
+        if _gone:
+            print("     其中账号已注销（永远补不上，不再重问）：" + ", ".join(_gone[:10]))
     except Exception as _e:                             # noqa: BLE001
         safe.skip("card_fill.profile_fail", _e)
 

@@ -67,18 +67,39 @@ def all_cards() -> list[dict]:
     return out
 
 
+def rows_of(cache: dict, u: str) -> tuple[dict, dict, dict]:
+    """一个号的三份画像：`(资料卡 u:, 领域 p:/裸 uid, 明细 d:)`。
+
+    缓存里同时住着三种键（见 `src/evidence/demog.py::key_prof` 的说明），任何
+    「这个号补完了吗」的判断都必须同时看这三份，否则会把「已经问到了」当成「缺」。
+    """
+    c = cache or {}
+    return (c.get("u:" + u) or {}, c.get("p:" + u) or c.get(u) or {}, c.get("d:" + u) or {})
+
+
 def missing(uids, cache: dict) -> list[str]:
-    """哪些号在缓存里「没有画像」。（空领域、ns=0 都算没有。）"""
+    """哪些号在缓存里「一份画像都没有」。
+
+    ## 这里错过一次（2026-12-12，代价：失败队列永远有 18 个号）
+
+    旧版只读 `p:`（领域画像）与 `d:`（明细），**从不读资料卡 `u:`**；而 12-11
+    demog 迁库时资料卡的键从 `p:` 改成了 `u:`（`p:` 让给领域画像，R4 键位说明）。
+    结果：一个号资料卡问到了（有昵称/性别/粉丝）、领域也核了，只要 detail 的 `ip`
+    是空串（明星蓝V 常态），就被判成「缺」→ 每轮 fill 把它记进失败队列 →
+    隔天再问一遍 → 还是「缺」→ 队列永远非空，而接口一次都没真的失败过。
+
+    教训与 R2 同源：**「补完了吗」要用「问到了什么」判，不能用别的字段代理。**
+    `gone`（账号已注销，接口 `ok:0 这里还没有内容`）也算补过 —— 再问一百次也没有。
+    """
     out = []
     for u in dict.fromkeys([str(x) for x in (uids or []) if x]):
-        r = (cache or {}).get("p:" + u) or (cache or {}).get(u) or {}
-        d = (cache or {}).get("d:" + u) or {}
-        if not r and not d:
-            out.append(u)
+        prof, dom, det = rows_of(cache, u)
+        if prof.get("gone"):
             continue
-        # 「补过」的标准不是「有过一次请求」，而是**画像有内容**：
-        # 领域/昵称/性别/粉丝/属地 任一有值才算补过。
-        # 第一版只认领域 → 补完领域就再也补不上性别和粉丝（2026-12-02 卡上「性别 未知 10」）。
-        if not (r.get("name") or r.get("gender") or r.get("fans") or d.get("ip")):
-            out.append(u)
+        if (prof.get("name") or prof.get("gender") or prof.get("fans") is not None
+                or dom.get("top") or dom.get("domains")
+                or det.get("ip") or det.get("reg_day") or det.get("birthday")
+                or det.get("created_at")):
+            continue
+        out.append(u)
     return out

@@ -64,3 +64,35 @@ def test_duplicate_uid_in_one_call_recorded_once():
     n = PF.record(["1001", "1001", ""], now=0.0)
     assert n == 1
     assert PF.load()["1001"]["tries"] == 1
+
+
+def test_terminal_uid_never_comes_due_again():
+    """账号已注销 = 终态：留在台账里好解释「为什么这个号补不上」，但永不重试。"""
+    p = _tmp()
+    PF.record(["2001"], reason="这里还没有内容", terminal=True, now=0.0)
+    assert PF.load()["2001"]["terminal"] is True
+    assert PF.due(now=100 * DAY) == []
+    assert "已注销 1 个" in PF.line(now=0.0)
+    # 还留在文件里（不是被删掉），这样卡上能说出原因
+    assert p.read_text(encoding="utf-8").count("2001") == 1
+
+
+def test_queue_file_is_compacted_to_one_row_per_uid():
+    """曾经 append-only：132 行只有 115 个 uid，靠「最后一条」语义猜状态。"""
+    p = _tmp()
+    PF.record(["3001"], now=0.0)
+    PF.record(["3001"], now=0.1 * DAY)
+    PF.record(["3002"], now=0.2 * DAY)
+    lines = [x for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert len(lines) == 2
+    assert PF.load()["3001"]["tries"] == 2
+    PF.resolve(["3001"])
+    lines2 = [x for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    assert len(lines2) == 1 and "3001" not in p.read_text(encoding="utf-8")
+
+
+def test_reason_is_kept_verbatim():
+    """原因必须是接口原话 —— 写死一句「没返回」会掩盖我们自己的判据错误。"""
+    _tmp()
+    PF.record(["4001"], reason="这里还没有内容")
+    assert PF.load()["4001"]["reason"] == "这里还没有内容"

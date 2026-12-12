@@ -40,6 +40,10 @@ CAP = int(os.environ.get("DEMOG_CAP", "60"))
 
 _KIND = {"m": "男", "f": "女", "": "未知"}
 
+# 账号已注销/被封时 m.weibo.cn 的原话（`ok:0`）。命中这些词就是**终态**：
+# 再问一百次也还是这句，不该进 1/3/7/30 天重试队列（2026-12-12 修队列永远非空时加的）。
+_GONE_MSG = ("这里还没有内容", "不存在", "已被删除", "已注销", "没有找到")
+
 
 def _int(v):
     try:
@@ -146,11 +150,21 @@ def profile(get_json, uid: str, cache: dict | None = None) -> dict:
                 "default_avatar": ("default" in (u.get("profile_image_url") or "").lower()
                                    or not (u.get("profile_image_url") or "")),
             })
+        else:
+            # 没 userInfo 有两种：账号没了（`ok:0 这里还没有内容`）与接口抽风（拿到了
+            # 别的 JSON）。原来两种情况都不留证据，调用方只能写死一句「资料卡/detail
+            # 没返回」—— 2026-12-12 查失败队列时，18 个「失败」号里有 17 个当场是正常的，
+            # 就是被这句假原因误导的。这里把接口原话记下来，`gone` 交给调用方决定不再重试。
+            _msg = str(r.get("msg") or "").strip()
+            out["why"] = _msg or ("ok=%s 但没有 userInfo" % (r.get("ok"),))
+            out["gone"] = any(k in _msg for k in _GONE_MSG)
     except Exception as e:                         # noqa: BLE001
         out["why"] = "%s: %s" % (type(e).__name__, e)
     # 只缓存「问到了」的结果：把失败也写进缓存，会让后面每次调用都拿同一条失败，
     # 看起来像「这批号没有主页」——2026-11-26 评论者画像连续几轮 n_prof=0 就是这个坑。
-    if cache is not None and out.get("ok"):
+    # 例外是 `gone`（接口明确说这个号没了）：它是终态，不是抽风，缓存它才能让
+    # `cardid.missing()` / 对账脚本从此不再把它算进「待补」。
+    if cache is not None and (out.get("ok") or out.get("gone")):
         cache[key_prof(uid)] = out
     return out
 
@@ -273,6 +287,10 @@ def detail(get_json, uid: str, cache: dict | None = None) -> dict:
             out.update({"ok": True, "birthday": bd, "ip": (d.get("ip") or "").strip(),
                         "reg_day": (d.get("reg_day") or ""), "age": age,
                         "created_at": cr, "age_days": days})
+        else:
+            # 空 dict = 接口没给（不是「这个号没有生日」）。留一句原话，别让调用方
+            # 只能编一个「detail 没返回」的假原因。
+            out["why"] = "detail 返回空"
     except Exception as e:                         # noqa: BLE001
         out["why"] = "%s: %s" % (type(e).__name__, e)
     if cache is not None:
