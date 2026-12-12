@@ -153,6 +153,16 @@ def refs(db, curve: dict, hours: float = 48) -> dict:
         "span_med": _st.median(spans) if spans else 0.0,
         "window_h": hours,
     }
+    # 2026-12-12 用户问「同期参照怎么每张卡都一样」——因为这三行只印**全局分布**，
+    # 与这张卡的词条无关，同批出的卡自然一字不差。补两个**本卡在分布里的位置**：
+    # `rank_pct` = 最好位次比它差的词条占比（越大越靠前）；`span_pct` = 在榜时长比它短的占比。
+    _best = float(curve.get("best") or 0)
+    if _best and bests:
+        out["rank_pct"] = round(100.0 * sum(1 for x in bests if x > _best) / len(bests), 0)
+        out["self_best"] = _best
+    _span = float(curve.get("span_h") or 0)
+    if spans:
+        out["span_pct"] = round(100.0 * sum(1 for x in spans if x < _span) / len(spans), 0)
     # ③ 自身首末两小时：用每小时最好位次（curve["ranks"] 已按小时升序）
     ranks = curve.get("ranks") or []
     if len(ranks) >= 3:
@@ -367,6 +377,10 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
               "**%.1f 小时** |"
               % (_rf["window_h"], _rf["n_words"], _rf["rank_med"],
                  _rf["rank_p25"], _rf["rank_p75"], _rf["span_med"]))
+            if _rf.get("rank_pct") is not None:
+                A("| **本词条在这批里的位置** | 最好位次比 **%.0f%%** 的同期词条更靠前；"
+                  "在榜时长比 **%.0f%%** 的同期词条更长 |"
+                  % (_rf["rank_pct"], float(_rf.get("span_pct") or 0)))
             if _rf.get("self_delta") is not None:
                 _d = _rf["self_delta"]
                 _judge = ("往后掉了 %.0f 位" % _d) if _d >= 2 else (

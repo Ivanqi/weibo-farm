@@ -172,7 +172,7 @@ def _db_uids(subject: str, days: int = 3) -> list[str]:
 
 def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = False,
          force: bool = False,
-         dry: bool = False) -> dict:
+         dry: bool = False, why: str = "all") -> dict:
     cache = DG.load_cache()
     # --force：不管缓存有没有，全部重问一遍（补判据变了之后的字段，比如性别/粉丝）。
     _all = list(dict.fromkeys(str(x) for x in uids if x))
@@ -217,7 +217,10 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     toks = 0.0
     try:
         if os.environ.get("WF_DAEMON") != "1":
-            _need = min(3 * len(todo) + 30, 200)
+            # `--why=audience` 只吃资料卡（性别/粉丝/昵称）→ 每号 2 个请求，
+            # 不是 3.46（少的那个是领域画像的 feed 请求）。借令牌也跟着少借。
+            _need = (2 * len(todo) + 20) if why == "audience" else (3 * len(todo) + 30)
+            _need = min(_need, 200)
             toks = _RL.burst("card", _need, why="交互式补画像")
             if toks:
                 _q = max(_RL.rate_of("card"), 1e-6)
@@ -226,11 +229,17 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     except Exception as _e:                             # noqa: BLE001
         safe.skip("card_fill.burst", _e)
     _thr = 0.0 if toks else 1.2
-    print("  ① 领域（先看自有语料，缺了才翻主页）…")
-    dom = DP.verify(gj, todo, cache=cache, cap=cap or len(todo) or 1,
-                    throttle=_thr, db=_store())
-    print("     核到 %d / %d 个号 · 主领域 %s"
-          % (dom.get("n") or 0, len(todo), dom.get("domains") or {}))
+    if why == "audience":
+        # 受众构成只用「性别/年龄/属地」——来自资料卡与 profile/detail，
+        # 与「这个号主发什么领域」无关。领域画像每号要一条 feed 请求（占 3.46 → 2）。
+        print("  ① 领域：跳过（--why=audience，受众构成不吃领域）")
+        dom = {"n": 0, "domains": {}, "skipped": True}
+    else:
+        print("  ① 领域（先看自有语料，缺了才翻主页）…")
+        dom = DP.verify(gj, todo, cache=cache, cap=cap or len(todo) or 1,
+                        throttle=_thr, db=_store())
+        print("     核到 %d / %d 个号 · 主领域 %s"
+              % (dom.get("n") or 0, len(todo), dom.get("domains") or {}))
     print("  ② 属性（性别/昵称/粉丝 + 生日/属地/注册日）…")
     # 两件事要分两次问：性别/昵称/粉丝在资料卡（container/getIndex），
     # 生日/属地/注册日在 profile/detail。只做后者 → 卡上「性别 未知 10」（2026-12-02 实测）。
@@ -470,6 +479,9 @@ def main(argv=None) -> int:
                     help="只写缓存，不动卡")
     ap.add_argument("--force", action="store_true",
                     help="不管缓存有没有，全部重问（补判据新增的字段，如性别/粉丝）")
+    ap.add_argument("--why", choices=("all", "audience"), default="all",
+                    help="要补什么：all=领域+属性（默认）；audience=只补受众构成"
+                         "（性别/年龄/属地/粉丝），跳过领域画像，每号从 3.46 个请求降到 2 个")
     a = ap.parse_args(argv)
 
     if a.list:
@@ -517,7 +529,8 @@ def main(argv=None) -> int:
         rec["uids"] = uids            # 关键：--dry 也要把名单记账，否则下次还得重解析
         rec.setdefault("path", str(p))
         CID.save(uid, rec)
-        r = fill(uid, subj, uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry, force=a.force)
+        r = fill(uid, subj, uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry, force=a.force,
+                 why=a.why)
         if a.rebuild and not a.dry and not r.get("filled") and not r.get("error"):
             print("  缓存已齐，但卡是旧快照 —— 仍然重建：")
             _run_rebuild(rec)
@@ -534,6 +547,7 @@ def main(argv=None) -> int:
     if rec.get("path"):
         uids = list(dict.fromkeys(list(uids) + _snap_uids(rec["path"])))
     fill(a.uid, rec.get("subject") or "", uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry,
+         why=a.why,
          force=a.force)
     return 0
 
