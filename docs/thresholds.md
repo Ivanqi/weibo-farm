@@ -297,6 +297,17 @@ spam 没有 rescore：它的 verdict 依赖 formations/repeaters 的完整重算
 加「list 与 Counter 结果一致」「分母只算带标签成员」两项（现 8 项）。判据改完必须重出一次真卡
 看那一行在不在 —— 单跑 `facets()` 通过不等于卡上有。
 
+**判据改完的固定动作**（2026-12-13 起，缺一步就会重演上面那种「代码对、卡上没有」）：
+
+```bash
+"$PY" -u -m scripts.family_fill --day YYYYMMDD --dry   # 先看会改哪些卡、改成什么
+"$PY" -u -m scripts.family_fill --day YYYYMMDD         # 写回（零抓取，只查库）
+"$PY" -u -m scripts.family_audit                       # 卡 vs 判据对账（preflight 第 13 步也跑）
+```
+
+族行是在 `buzz.build()` 里算的，`card_fill --render-only` **只重算影响段**，不会动族行 ——
+所以老卡永远带着旧族行（或根本没有）。实测 2026-12-13：53 张卡里 38 张族行是旧的/缺的。
+
 **没做的事**：不切族。族标识必须跨天稳定，切开就变；这条只用于让读卡的人知道「这族混了」。
 
 改动口径后必须重跑这个脚本；数字变了写回本节。
