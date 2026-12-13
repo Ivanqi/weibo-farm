@@ -143,7 +143,19 @@ else
   fail=1
 fi
 
-# img 清洗只许一处（R4）—— 2026-12-12 删除这条检查，理由留档：
+echo "[13] 族行与判据一致（R46）"
+# 为什么要有这一步：2026-12-13 的静默失败 —— `src/lexicon.py` 的判据单元测试全过、
+# docs 写着「已上线」，但真建卡时抛异常被 `safe.skip` 吞掉，卡上那行**从来没出现过**。
+# 「单跑判据通过」≠「卡上有」。这里比的是：卡上实际印的族行 vs 判据现在判的族。
+# 编号仍写 /12 的那 12 步是历史编号，不做批量改名（改一次全文件 diff，噪声大于收益）。
+if _fa=$("$PY" -u -m scripts.family_audit 2>&1); then
+  printf '%s\n' "$_fa" | tail -2
+else
+  printf '%s\n' "$_fa" | tail -10
+  fail=1
+fi
+
+
 # ① 它原来排在 `exit "$fail"` **后面**，从来没执行过（与 R48 同型：检查存在但不生效）；
 # ② 第一次真正运行就红：4 处命中全是合法用法（`reactions.py` 的 `<img alt>` 正则、
 #    `media.py` 注释、`backfill_text.py` 的查询、`probe_comment_coop.py` 注释），
