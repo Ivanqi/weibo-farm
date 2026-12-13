@@ -101,12 +101,22 @@ def main() -> int:
 
     st.last_comment_at = time.time() - 99999
     st.burst_count = 5
+    st.burst_at = time.time()          # 不给时间戳，roll() 会按「连发窗口已过期」清零
     ok, why = ab.can_comment(st, "b2")
     check("连发超限拒绝", not ok and "连发" in why, why)
 
     st.burst_count = 0
     ok, why = ab.can_comment(st, "b2")
     check("全部条件满足放行", ok, why)
+
+    # 2026-12-13：评论从养号号挪到采集号。no_comment 只关「说话」，
+    # 不关养号动作（浏览/点赞）—— 所以它是独立开关，不能拿 act=False 兼任。
+    st.no_comment = True
+    ok, why = ab.can_comment(st, "b2")
+    check("no_comment 的号拒绝评论", not ok and "不参与评论" in why, why)
+    st.no_comment = False
+    ok, _ = ab.can_comment(st, "b2")
+    check("关掉 no_comment 立刻恢复", ok)
 
     print("\n== 6. 记录与冷却 ==")
     st.last_comment_at = 0

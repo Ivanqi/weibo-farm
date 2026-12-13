@@ -115,6 +115,10 @@ class AccountState:
     # 能不能用来**互动/发内容**（评论、点赞、转发、发帖）。采集账号设为 False：
     # 它信用正常适合抓数据，但不该在别人的评论区说话。
     act: bool = True
+    # 只关「说话」，不关「养号动作」（浏览/点赞/停留）。2026-12-13 用户要求把评论从
+    # 养号号挪到采集号：养号号继续做养号动作（浏览、点赞），但不再发评论。
+    # 与 `act`（整体禁止互动）分开 —— 上个号粉丝/信用停摆，要停的是「说话」这一项。
+    no_comment: bool = False
     followers: int = 0
     statuses: int = 0
     profile_at: float = 0.0            # 上次刷新画像的时间
@@ -449,6 +453,8 @@ class AntiBan:
             return False, f"全局熔断中，剩余 {self.breaker.remaining()/60:.0f} 分钟"
         if st.archived:
             return False, "账号已封存"
+        if getattr(st, "no_comment", False):
+            return False, "本号不参与评论（no_comment，2026-12-13 改由采集号评论）"
         if not st.cookies.get("SUB"):
             return False, "无登录态(Cookie 缺失)"
         if time.time() < st.cooldown_until:
