@@ -437,6 +437,9 @@ def _families_from_index(rows: list[dict], per: dict, df: dict, n: dict) -> tupl
         _legacy_entity([by_word[w] for w in rest], fams, why)
     # 出口自证（R31/R2）：看过多少词条 · 多少条边过判据 · 成几个族 · 多少条只能靠实体保底
     _LAST["edges"] = edges            # lines() 要用它印「这条词条凭哪条边进来」
+    _LAST["fams"] = fams              # lines() 要用族成员判「族内是不是混了两件事」
+    _LAST["per"] = per                # 词条 → 标签（lexicon 认品牌/场地用）
+    _LAST["df"] = df                  # 标签 → 持有它的词条（同上）
     _LAST["stats"] = {"words": len(words), "edges_ok": len(pairs),
                       "groups": len([1 for ws in groups.values() if len(ws) >= MIN_WORDS]),
                       "merged": merged, "capped": capped,
@@ -791,6 +794,19 @@ def lines(fam, word: str) -> list[str]:
     _own = own_evidence(word)
     if _own:
         out.append("> 本条的连边：%s" % _own)
+    # 族内是不是混了两件事（品牌/场地两类实体各占一摊）——认不出就不印（R2：不印猜测）
+    try:
+        from src import lexicon as _LX
+        _g = _LAST.get("gram")
+        if _g is None:
+            _g = _LX.gram_counts(list((_LAST.get("df") or {}).keys()))
+            _LAST["gram"] = _g
+        _fl = _LX.line(fam, [r["word"] for r in ((_LAST.get("fams") or {}).get(key) or [])],
+                       _LAST.get("per") or {}, key, _g)
+        if _fl:
+            out.append(_fl)
+    except Exception as e:                     # noqa: BLE001  判读行，坏了不能毁掉族行
+        _safe.skip("eventfamily.lexicon", e)
     if why:
         out.append("> %s。若你认为这不是同一件事，报这个词条，我加反例。" % why)
     return out
