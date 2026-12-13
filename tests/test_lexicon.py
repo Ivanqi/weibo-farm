@@ -57,3 +57,36 @@ def test_line_silent_when_not_two_blocks():
     for i in range(6):
         per["w%d" % i] = Counter(["某场演唱会"])
     assert LX.line(("k", 1, 6, []), ["w%d" % i for i in range(6)], per, "k", gram) == ""
+
+
+def test_facets_accepts_plain_list_tags():
+    """`per` 的两种形态都要收：list 与 Counter。
+
+    2026-12-13：真建卡时 `per` 给的是 Counter，而 `facets` 只按 list 写，
+    行 dict 被当键 → 抛异常被 `safe.skip` 吞掉，卡上那行长期不出现。
+    """
+    tags = ["岚图汽车代言", "12小时耐力赛排位", "12小时耐力赛完赛", "岚图汽车发布会"]
+    gram = _gram(tags)
+    ws = ["w%d" % i for i in range(8)]
+    per_list = {w: [tags[i % len(tags)]] for i, w in enumerate(ws)}
+    per_cnt = {w: Counter([tags[i % len(tags)]]) for i, w in enumerate(ws)}
+    a = LX.facets(ws, per_list, "王一博", gram)
+    b = LX.facets(ws, per_cnt, "王一博", gram)
+    assert a["ok"] == b["ok"] is True, (a, b)
+    assert a["cover"] == b["cover"], (a, b)
+
+
+def test_facets_denominator_excludes_untagged_members():
+    """没标签的词条不进覆盖率分母（拿「没拍到」当「不是」= R7）。"""
+    tags = ["岚图汽车代言", "岚图汽车发布会", "12小时耐力赛排位", "12小时耐力赛完赛"]
+    gram = _gram(tags)
+    ws = ["w%d" % i for i in range(10)]
+    per = {}
+    for i in range(4):
+        per["w%d" % i] = Counter(["岚图汽车代言"])
+    for i in range(4, 8):
+        per["w%d" % i] = Counter(["12小时耐力赛排位"])
+    r = LX.facets(ws, per, "王一博", gram)
+    assert r["base"] == 8, r          # w8/w9 没有标签，不进分母
+    assert r["ok"] is True, r
+    assert abs(r["cover"] - 1.0) < 1e-9, r

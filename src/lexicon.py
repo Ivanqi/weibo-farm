@@ -86,6 +86,20 @@ def entities_of(tag: str, gram: Counter) -> list[tuple]:
     return out
 
 
+def _tags_of(v) -> list:
+    """`per` 里一个词条对应的标签：list / tuple / Counter / dict 都收成 list[str]。
+
+    eventfamily 给的是 `Counter(标签→次数)`，测试里给的是 list（2026-12-13：只按
+    list 写 → 真建卡时把 Counter 当 list 迭代、把行 dict 当键，`_LX.line` 抛异常被
+    `safe.skip` 吞掉，卡上「族内像两件事」那行长期不出现）。
+    """
+    if not v:
+        return []
+    if isinstance(v, dict):
+        return [str(t) for t in v]
+    return [str(t) for t in v]
+
+
 def facets(ws, per, key: str = "", gram: Counter | None = None) -> dict:
     """族内能不能认出一块「另一件事」→ {ok, facets:[...], cover}。
 
@@ -95,8 +109,9 @@ def facets(ws, per, key: str = "", gram: Counter | None = None) -> dict:
     if gram is None or len(ws) < FACET_MIN * 2:
         return {"ok": False, "facets": [], "cover": 0.0}
     hold: dict[tuple, set] = defaultdict(set)
-    for w in ws:
-        for t in (per.get(w) or []):
+    tagged = [w for w in ws if _tags_of(per.get(w))]
+    for w in tagged:
+        for t in _tags_of(per.get(w)):
             if not t or t in ws:
                 continue
             for kind, tok in entities_of(t, gram):
@@ -123,9 +138,12 @@ def facets(ws, per, key: str = "", gram: Counter | None = None) -> dict:
             keep.append(r)
         elif not any(o["kind"] != keep[0]["kind"] for o in cand):
             keep.append(r)
-    cover = len(set().union(*[set(r["words"]) for r in keep])) / float(len(ws)) if keep else 0.0
+    # 覆盖率的分母只算**带标签**的成员：没标签的词条对「这块是不是另一件事」没有证词，
+    # 让它进分母等于拿「没拍到」当「不是」（R7）。分母同时印在卡上，读者能复核。
+    base = len(tagged) or len(ws)
+    cover = len(set().union(*[set(r["words"]) for r in keep])) / float(base) if keep else 0.0
     ok = len(keep) >= 2 and cover >= COVER_MIN
-    return {"ok": ok, "facets": keep, "cover": cover}
+    return {"ok": ok, "facets": keep, "cover": cover, "base": base}
 
 
 def line(fam, ws, per, key: str, gram) -> str:
