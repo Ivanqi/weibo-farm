@@ -648,3 +648,21 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    并写清「别用这里的跨度去读这件事什么时候开始的」。
 5. 测试钉住：`tests/test_exposure.py::test_single_snapshot_prints_not_computable_instead_of_zero`
    与 `::test_first_post_judgement_is_shared_with_timeline`。
+
+## R55 写库时把「已经算得出来的派生字段」一起写，别留给下游补（2026-12-13）
+
+**事故**：`scripts/hot_stream.py` 写 `monitor.hot_posts` 时只写 `when`（字符串），
+`when_ts` 一直是 `None` —— 近段 62,629 行里 **30,203 行**没有（48%）。
+而下游全读 `when_ts`：`src/attribution.py:93`、`src/claims.py:214-221`、
+`src/causal.py:943`、`src/coord.py:78`。读到 None 当 0 → 按发布时刻分桶的统计
+**整片空着**，看上去像「这类数据就是没有」。
+
+两点判据：
+
+1. **抓的那一刻就知道的，写进去**。发布 epoch 在抓取时就是 `p["when"]`，
+   存成字符串再让下游解析，等于把一次确定的转换变成 N 个下游各自猜。
+   （同类：`tags` 也是抓的时候就有、2026-12-10 才开始存。）
+2. **派生字段缺失要有判据**：`when` 有值而 `when_ts` 为空 = 写入路径漏了，
+   不是「这条帖没有发布时间」。`scripts/backfill_when_ts.py` 一键补（--all 已跑完 30,204 行），
+   补完 `hot_posts` 全库 502,712 行 `when_ts` 无空值。
+3. 新加派生字段时，顺手在 `scripts/mongo_schema.py` 登记，preflight 第 2/3 步才管得住。

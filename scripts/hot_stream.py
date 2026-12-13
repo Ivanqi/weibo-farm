@@ -380,6 +380,10 @@ def main() -> int:
                      "comments": p["comments"],
                      "when": time.strftime("%a %b %d %H:%M:%S %z %Y", time.localtime(p["when"]))
                      if p["when"] else "", "text": p["text"],
+                     # 2026-12-13：`when` 只存了字符串，`when_ts` 一直是 None（近 62,629 行里
+                     # 30,203 行没有），而 `attribution/claims/causal/coord` 全都读 `when_ts`
+                     # → 按发布时刻分桶的地方整片空着。抓的那一刻就知道 epoch，直接写。
+                     "when_ts": float(p["when"] or 0.0),
                      # 2026-12-10：tags 从来没写进 hot_posts，下游实体抽取只能从正文
                      # 再正则一遍。抓的时候就有，直接存。
                      "tags": p["tags"],
