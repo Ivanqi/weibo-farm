@@ -12,7 +12,7 @@
 | 库 / 集合访问 | `src/mongo_store.py::as_db`、`MongoStore` | `as_db(x)` 拿 `Database`（**只能读**）；写要用 `MongoStore` 实例的方法（`add_posts` 等）。`Database` 上没有 `add_posts`（2026-12-12 抓到的 644 次静默失败） |
 | 资料卡缓存 | `src/evidence/demog_store.py` | 集合 `monitor.demog_cache`，键 `u:<uid>` 资料卡 / `d:<uid>` 明细（生日/注册日）/ `p:<uid>` 领域画像（`src/domain_profile.py` 写）。**三个前缀不许复用**（2026-12-11 撞键事故） |
 | 主页画像抓取 | `src/evidence/demog.py`（`profile` / `detail`） | 只走 `load_cache()`/`save_cache()`，不许直接读文件 |
-| 词条 → 事件 → 事件族 | `src/eventid.py`（`entity_norm` / `key_of` / `assign`）、`src/eventfamily.py` | 族键 = 主实体（`entity_norm(word)`），不是词形相似也不是作者重叠 |
+| 词条 → 事件族 | `src/eventfamily.py` | 族由「两条词条之间有可核对的边」并查集而成，判据 `_link_ok`：标题共享双字片段 + 标签共现，或共用标签里有 ≥2 个提到这对词条之一。**主实体（`entity_norm`）只是没有标签时的保底**——2026-12-13 前把主实体当族键，动宾式标题（`霍启山亲吻娜然`）切不出标记 → 每条自成一族，卡上永远「事件族：未建立」 |
 | 卡的名字 / 落盘日 | `src/evidence/card.py`（`slug` / `write`） | subject 卡按天一份；法卷卡按「对象+结论+正文」去重（R1） |
 | 段序 / 段号 | `src/evidence/pipeline.py::render`（对 buzz 调 `sources.buzz.reorder`） | **只允许一处排**；`reorder()` 幂等，单独调用者（`card_fill.render_only`）可以调，但不要新增第二个出口 |
 | 卡片里「谁被转/谁在买」 | `src/evidence/impact.py::ben_lines` + `src/evidence/sources/buzz.py` §2.7 | 一处算、两处用（`skip_ben=True` 时由 buzz 自己印） |

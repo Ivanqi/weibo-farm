@@ -576,9 +576,10 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     try:
         from src import eventfamily as EF
         if db is not None:
-            _f = EF.family_of(db, d.get("kw") or "")
+            _kw0 = str(d.get("kw") or d.get("word") or d.get("subject") or "")
+            _f = EF.family_of(db, _kw0)
             if _f:
-                _fam = {"lines": EF.lines(_f, d.get("kw") or ""), "key": _f[0],
+                _fam = {"lines": EF.lines(_f, _kw0), "key": _f[0],
                         "idx": _f[1], "total": _f[2]}
     except Exception as e:                     # noqa: BLE001
         print("  [buzz] 事件族失败：%r" % (e,))
@@ -590,7 +591,7 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     _causal = None
     try:
         from src import causal as CL
-        _led = CL.ledger(posts, limit=400, db=db, word=d.get("kw") or "")
+        _led = CL.ledger(posts, limit=400, db=db, word=str(d.get("kw") or d.get("word") or d.get("subject") or ""))
         _cl = CL.lines(_led)
         if _cl:
             _causal = {"lines": _cl, "n_conn": _led.get("n_conn", 0)}
@@ -651,8 +652,8 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
             from src.evidence import reactions as _RC2
             _mood = _RC2.mood(_mb_rows)
             if db is not None:
-                _mood["baseline"] = _RC2.baseline(db, d.get("kw") or "")
-                _RC2.remember(db, d.get("kw") or "", _mood, str(d.get("day") or ""))
+                _mood["baseline"] = _RC2.baseline(db, str(d.get("kw") or d.get("word") or d.get("subject") or ""))
+                _RC2.remember(db, str(d.get("kw") or d.get("word") or d.get("subject") or ""), _mood, str(d.get("day") or ""))
         except Exception as _em:  # noqa: BLE001
             print("  [buzz] 情绪读数失败：%r" % (_em,), file=__import__("sys").stderr)
             _safe.skip('buzz.py:498', _em)
@@ -660,7 +661,7 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     if db is not None:
         try:
             from src import policy_ctx as _PC
-            _pol = _PC.context(db, d.get("kw") or "")
+            _pol = _PC.context(db, str(d.get("kw") or d.get("word") or d.get("subject") or ""))
         except Exception as _e:                              # noqa: BLE001
             print("  政策库核对跳过：%r" % (_e,), file=__import__("sys").stderr)
             _safe.skip('buzz.py:493', _e)

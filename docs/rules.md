@@ -599,3 +599,22 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 
 `tests/test_exposure.py` 把 5 条口径钉住（拍榜间隔实测、掉榜分段、在榜率分母、截断标记、
 同龄池按年龄分桶），以后谁改回去立刻红。
+
+## R53 同一个「词条名」在渲染链上有三个别名：`kw` / `word` / `subject`（2026-12-13）
+
+**事故**：`scripts/card_fill.py` 的 `--rebuild` 走卡尾快照快路时，塞进
+`src/evidence/sources/buzz.py::build()` 的 dict 里只有 `word`（快照 `{"word": …}`），
+而该文件里有 5 处只读 `d.get("kw")`（事件族 `family_of`、因果账本 `CL.ledger`、
+情绪基线 `_RC2.baseline/remember`、政策库 `_PC.context`）。
+结果是：**跑真卡重建，事件族段永远印「未建立」**，因果/政策段同样静默变空 ——
+而直接 import 调用 `EF.family_of(db, "霍启山亲吻娜然")` 是好的（我自己测的就是这条），
+所以自测会通过、卡上仍错。
+
+判据：
+
+1. 取词条名一律走同一句：`str(d.get("kw") or d.get("word") or d.get("subject") or "")`，
+   不许只写其中一个（同一行里别的段已经用全了，抄近的那句就行）。
+2. **改动必须用真卡验证，不许只 import 调函数**（`WF_FILL_FULL_REBUILD=1 bash mongo.sh fill --path … --rebuild`），
+   因为快照快路只重算影响段，事件族/因果/政策这几段是**原始出卡时**写死的文本。
+3. 卡上「未建立 / 0 条 / 空」时，先分辨是「真的没有」还是「词条名传丢了」：打印一次
+   `repr(d)` 里的三个键。

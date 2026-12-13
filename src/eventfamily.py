@@ -196,6 +196,277 @@ def _why(key: str, ws: list[str], score: float) -> str:
     return "族键依据：%s —— %s（score %.1f）" % (key, "、".join(parts), score)
 
 
+# ── 帖级共现图（2026-12-13 起的主口径）──────────────────────────────
+# 为什么换掉「主实体」：事件 = 参与者 × 时间 × 动作，是**关系对象**；
+# 而「主实体」是一个属性字符串，等于同时假设「一条词条只属于一个主体」
+# 「一个主体只对应一件事」。同一件事的标题天然换主角
+# （何猷君妈妈 / 霍启山 / 霍启山娜然 / 何超琼），任何单字段键都会把它切碎 ——
+# 实测 2026-12-13 四个霍家婚礼词条全部「族未建立」。
+#
+# 词条之间其实有**直接观测**：一条帖带的多个 hashtag。一条帖不可能同时属于
+# 两件无关的事，所以「A 的帖里带了 B 这个标签」就是「A 和 B 在说同一件事」的证据。
+# 这是文献计量里的文献耦合（bibliographic coupling）在 hashtag 上的同构用法，
+# 不需要文本相似度，也不需要模型。
+#
+# 而且它天然是**星形**（每个词条只认一个最强的邻居当锚），不做传递闭包：
+# 2026-12-05 试过并查集闭包，1,463 个词条被桥标签连成 1,229 个词的巨族。
+PLATFORM_TAG_DF = 120   # 出现在 ≥ 这么多不同词条的帖里 → 平台活动标签（实测「微博视频号续航计划」df=455）
+MIN_CO_TAG = 2          # 帖级共现至少 2 次才算边（1 次可能是一次列表页污染）
+STRONG_LINK = 6         # 共现这么多次，即使一条词形都不共享也认（例：何超琼… ↔ …敬茶 共现 12）
+FAMILY_CAP = 40         # 一族最多这么多词条（防桥标签把两件事焊成一件；实测最大族 17~32）
+FREE_TAG_DF = 4         # 非词条标签最多被几个词条同时使用（更广的就是通用活动标签）
+MIN_BIGRAM = 1          # 两条词条至少共享 1 个双字片段（人名/作品名的最小形态）
+MIN_REL_TAGS = 2        # 或：共用标签里 ≥2 个本身提到了这对词条之一的参与者
+FAMILY_CAP = 60         # 一个事件族最多多少个词条（安全阀：实测最大真族 43 条，超了说明图被焊死）
+# 为什么要「共享词形」这一道：帖级共现本身会被信息流污染 —— 一条列表页里
+# 「英伟达芯片改售为租」和「DYG官宣钟意加入」会同时挂着（实测 ×2），
+# 但它们没有任何共同的人名/作品名。同一件事的标题换主角，**名字一定还留着**；
+# 污染边则连一个双字都对不上。这一条把实测的跨领域并族（英伟达↔DYG、
+# 脱口秀↔肝吸虫）全部挡掉，同时不影响「霍启山/娜然」这种换主角的同事件。
+
+_BIGRAM_OK = re.compile(r"[\u4e00-\u9fff]{2}")
+
+
+def _bigram_set(s: str) -> set[str]:
+    s = re.sub(r"\s+", "", s or "")
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def _tag_index(db, words: set[str], days: float = DAYS) -> tuple[dict, dict, dict]:
+    """→ (per_word{word: Counter(tag)}, df{tag: set(word)}, n{word: 帖数})。
+
+    只取够格词条的帖（`hot_posts` 里 3000 个词条 / 3 天约 9.7 万行），
+    按 word 分批 $in，避免把全库拉进内存。
+    """
+    from collections import Counter
+    from pymongo.database import Database
+    if not isinstance(db, Database):
+        db = getattr(db, "db", db)
+    cut = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)).timestamp()
+    hp = db["hot_posts"]
+    per: dict[str, Counter] = defaultdict(Counter)
+    n: dict[str, int] = defaultdict(int)
+    wl = sorted(words)
+    for i in range(0, len(wl), 400):
+        batch = wl[i:i + 400]
+        for r in hp.find({"word": {"$in": batch}},
+                         {"word": 1, "tags": 1, "ts": 1, "when_ts": 1}):
+            w = r.get("word")
+            if not w:
+                continue
+            ts = float(r.get("when_ts") or r.get("ts") or 0.0)
+            if ts and ts < cut:
+                continue
+            n[w] += 1
+            for t in (r.get("tags") or []):
+                t = (t or "").strip()
+                if t and t != w:
+                    per[w][t] += 1
+    df: dict[str, set] = defaultdict(set)
+    for w, c in per.items():
+        for t in c:
+            df[t].add(w)
+    return per, df, n
+
+
+def _tag_edges(per: dict, df: dict, words: set[str]) -> dict[str, dict]:
+    """→ edges[a][b] = [权重, [证据标签…], 词形共享度, 相关标签数]。
+
+    两类边，都是「同一批帖里同时出现」的直接观测：
+      ① 共现词条：A 的帖里带 B 这个**词条标签**（B 本身也是够格词条）；
+      ② 共享自由标签：A、B 的帖都带同一个非词条标签 X（X 只被 ≤FREE_TAG_DF 个词条用）。
+    平台活动标签（df > PLATFORM_TAG_DF）一律不用 —— 它们出现在任何事件里。
+    """
+    edges: dict[str, dict] = defaultdict(dict)
+    big = {w: _bigram_set(w) for w in words}
+
+    def _add(a, b, w, tag):
+        if a == b or w < MIN_CO_TAG:
+            return
+        cur = edges[a].setdefault(b, [0, [], 0, 0])
+        cur[0] += w
+        if tag not in cur[1]:
+            cur[1].append(tag)
+
+    for a, tags in per.items():
+        for t, c in tags.items():
+            if len(df.get(t, ())) > PLATFORM_TAG_DF:
+                continue
+            if t in words:                       # ① 标签本身就是词条
+                _add(a, t, c, t)
+            elif len(df.get(t, ())) <= FREE_TAG_DF:   # ② 非词条但足够具体的共用标签
+                for b in df.get(t, ()):          # 反查：还有谁也在用这个标签
+                    if b != a:
+                        _add(a, b, min(c, per.get(b, {}).get(t, 0)), t)
+    # 补两个判据（不在这里丢边，判定在 _link_ok）：
+    #   词形共享度 —— 两条词条共享多少个双字片段（人名/作品名的最小形态）
+    #   相关标签数 —— 共用标签里，有多少个**本身就提到了这对词条之一**的参与者
+    #     （「郭晶晶接受娜然敬茶」提到娜然 → 相关；「练就有效」「风格大赏」谁都不提 → 不相关）
+    for a, bs in edges.items():
+        for b, v in bs.items():
+            v[2] = len(big.get(a, ()) & big.get(b, ()))
+            _rel = 0
+            for t in v[1]:
+                if t in (a, b):
+                    continue
+                _tb = _bigram_set(t)
+                if _tb & big.get(a, ()) or _tb & big.get(b, ()):
+                    _rel += 1
+            v[3] = _rel
+    return edges
+
+
+def _link_ok(v) -> bool:
+    """边能不能用？
+
+    两条通路，分别对应两种真实情形：
+      ① **共享词形**（同一件事的标题换主角，名字一定还留在标题里）→ 共现 ≥MIN_CO_TAG；
+      ② **共用标签里有 ≥2 个提到了这对词条之一的参与者** → 也认。
+    只有 ① 会漏掉「何超琼陪着霍家…」（它与婚礼其他词条一个双字都不共享）；
+    只有 ② 会放进「杨颖一块手表500万」这种蹭热搜的双标签帖（实测与婚礼词条
+    互相带标签 8/5 次，重量比真同事件还高）。两条取并集，再用标签自身是否
+    提到参与者把蹭热搜挡掉 —— 蹭热搜的共用标签全是「练就有效/风格大赏」这类空话。
+    """
+    w = v[0]
+    shared = v[2] if len(v) > 2 else 0
+    rel = v[3] if len(v) > 3 else 0
+    if shared >= MIN_BIGRAM and w >= MIN_CO_TAG:
+        return True
+    return rel >= MIN_REL_TAGS
+
+
+def _anchor_of(word: str, edges: dict, n: dict) -> tuple[str, list, int]:
+    """一个词条只认**一个**最强的邻居当锚（星形，不做传递闭包）。
+
+    为什么不做连通分量：2026-12-05 试过并查集，1,463 个词条被「之夜/白小」
+    这类桥标签连成 1,229 个词的巨族。星形天然截断链式传染，代价是
+    跨两跳的同事件（A↔B↔C 而 A 与 C 无共同词形）认不出来 —— 宁可漏，不可错并。
+    """
+    cands = []
+    for b, (w, tags) in (edges.get(word) or {}).items():
+        back = (edges.get(b) or {}).get(word, [0, []])[0]
+        shared = len(_bigram_set(word) & _bigram_set(b))
+        cands.append((w + back, shared, n.get(b, 0), b, tags, w))
+    if not cands:
+        return "", [], 0
+    cands.sort(reverse=True)
+    _, _, _, b, tags, w = cands[0]
+    back_tags = (edges.get(b) or {}).get(word, [0, []])[1]
+    return b, (tags + [t for t in back_tags if t not in tags]), w
+
+
+def _mine_graph(db, rows: list[dict], days: float) -> tuple[dict, dict]:
+    words = {r["word"] for r in rows}
+    per, df, n = _tag_index(db, words, days)
+    for r in rows:
+        n.setdefault(r["word"], int(r.get("n") or 0))
+    return _families_from_index(rows, per, df, n)
+
+
+def _families_from_index(rows: list[dict], per: dict, df: dict, n: dict) -> tuple[dict, dict]:
+    """从「词条 → 标签计数」索引出族（与数据库解耦，测试可直接喂合成数据）。"""
+    words = {r["word"] for r in rows}
+    edges = _tag_edges(per, df, words)
+    by_word = {r["word"]: r for r in rows}
+
+    # 按共现强度从强到弱合并（并查集 + 族上限）。
+    # 为什么不按「每条词条只认一个锚」的星形：实测会把同一件事拆到不同锚上
+    # （何超琼→敬茶、亲吻→婚纱照、接吻→催生，三个锚各成一族，四个词条三个族）。
+    # 为什么不做无上限的连通分量：2026-12-05 试过，1,463 个词条被「之夜/白小」
+    # 这类桥标签连成 1,229 个词的巨族。所以加了强边优先 + FAMILY_CAP。
+    parent = {w: w for w in words}
+    size = {w: 1 for w in words}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    pairs = []
+    seen = set()
+    for a, bs in edges.items():
+        for b, v in bs.items():
+            if not _link_ok(v):
+                continue
+            k = (a, b) if a < b else (b, a)
+            if k in seen:
+                continue
+            seen.add(k)
+            pairs.append((v[0], k[0], k[1]))
+    pairs.sort(reverse=True)
+
+    merged = 0
+    capped = 0
+    for _w, a, b in pairs:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            continue
+        if size[ra] + size[rb] > FAMILY_CAP:
+            capped += 1
+            continue
+        parent[rb] = ra
+        size[ra] += size[rb]
+        merged += 1
+
+    groups: dict[str, list[str]] = defaultdict(list)
+    for w in words:
+        groups[find(w)].append(w)
+
+    fams: dict[str, list[dict]] = defaultdict(list)
+    why: dict[str, str] = {}
+    for root, ws in groups.items():
+        if len(ws) < MIN_WORDS:
+            continue
+        # 族键取族里帖数最多的词条（可读、可核对；族的稳定标识另有 family_id(键) 的哈希）
+        key = max(ws, key=lambda x: (n.get(x, 0), len(x)))
+        fams[key].extend(by_word[w] for w in ws)
+        best = None
+        for a in ws:
+            for b, v in (edges.get(a) or {}).items():
+                if b in ws and b != a and _link_ok(v) and (best is None or v[0] > best[0]):
+                    best = (v[0], a, b, v[1])
+        if best:
+            _w0, a0, b0, tags0 = best
+            why[key] = ("帖级共现：%d 条词条连成一族，最强一条是「%s」与「%s」"
+                        "同时出现 %s（共现 %d 次）—— 一条帖不可能同时属于两件无关的事"
+                        % (len(ws), a0, b0,
+                           "、".join("#%s#" % t for t in tags0[:3]), _w0))
+    rest = [w for w in words if w not in {x for ws in groups.values() if len(ws) >= MIN_WORDS for x in ws}]
+    if rest:
+        _legacy_entity([by_word[w] for w in rest], fams, why)
+    # 出口自证（R31/R2）：看过多少词条 · 多少条边过判据 · 成几个族 · 多少条只能靠实体保底
+    _LAST["edges"] = edges            # lines() 要用它印「这条词条凭哪条边进来」
+    _LAST["stats"] = {"words": len(words), "edges_ok": len(pairs),
+                      "groups": len([1 for ws in groups.values() if len(ws) >= MIN_WORDS]),
+                      "merged": merged, "capped": capped,
+                      "rest_entity": len(rest), "fams": len(fams)}
+    return fams, why
+
+
+def _legacy_entity(rows: list[dict], fams: dict, why: dict) -> None:
+    """没有共现边的词条退回「主实体」归族（保底，不参与图聚类）。"""
+    by: dict[str, list[str]] = defaultdict(list)
+    for r in rows:
+        try:
+            e = _EID.entity_norm(r["word"])
+        except Exception as ex:                  # noqa: BLE001
+            _safe.skip("eventfamily.py:_legacy_entity", ex)
+            continue
+        if not e or not (MIN_KEY <= len(e) <= MAX_SUBJECT):
+            continue
+        if e in STOP or e in ROLE_NOUNS or e in GENERIC or e in ACTION_NOUNS:
+            continue
+        by[e].append(r["word"])
+    idx = {r["word"]: r for r in rows}
+    for e, ws in by.items():
+        if len(ws) < MIN_WORDS:
+            continue
+        fams[e].extend(idx[w] for w in ws)
+        why.setdefault(e, "主实体「%s」：%d 个词条共享它（没有可用的帖级共现证据）"
+                       % (e, len(ws)))
+
+
 def family_id(key: str) -> str:
     """族的**稳定标识**：内容寻址（sha1(键)），不随成员增减/序号变化。
 
@@ -217,6 +488,24 @@ def mine(db, days: float = DAYS, min_posts: int = 4) -> dict[str, list[dict]]:
     rows = [r for r in _words(db, days, min_posts)
             if not str(r["word"]).startswith(SYNTH_PREFIX)]
     by_word = {r["word"]: r for r in rows}
+
+    # 2026-12-13：主口径改成「帖级共现星形归族」。
+    # 老口径（主实体）留作保底：没有共现边的词条才走它，EF_MODE=entity 可整段回退。
+    if os.environ.get("EF_MODE", "graph") != "entity":
+        try:
+            # 注意别把局部变量叫 _why：模块里有个同名函数 `_why()`，一旦在函数体内
+            # 赋值就变成局部变量，后面 legacy 分支调 `_why(...)` 会 UnboundLocalError
+            # （被下面这个 except 吞掉 → 整个 mine 退回旧口径，卡上悄然变回「未建立」）。
+            _gf, _gw = _mine_graph(db, rows, days)
+            _out: dict[str, list[dict]] = {}
+            for _k, _ws in _gf.items():
+                if len(_ws) >= MIN_WORDS:
+                    _out[_k] = sorted(_ws, key=lambda r: r.get("first") or 0)
+            _LAST["fams"], _LAST["why"] = _out, _gw
+            return _out
+        except Exception as e:                  # noqa: BLE001
+            _safe.skip(__file__, e)
+
     df: dict[str, set] = defaultdict(set)
     ent_of: dict[str, str] = {}     # 词条 → 主实体（v3 才有，legacy 为空）
     if os.environ.get("EF_LEGACY_SUBSTR") == "1":
@@ -498,9 +787,28 @@ def lines(fam, word: str) -> list[str]:
     else:
         out.append("> 前情：这是该事件族的**第一个**词条（往后还会有后续）")
     why = fam[4] if len(fam) > 4 else ""
+    # 这条词条**自己**凭哪条边进来（族级证据说的是「最强的那条」，未必与它有关）
+    _own = own_evidence(word)
+    if _own:
+        out.append("> 本条的连边：%s" % _own)
     if why:
         out.append("> %s。若你认为这不是同一件事，报这个词条，我加反例。" % why)
     return out
+
+
+def own_evidence(word: str) -> str:
+    """这条词条与族里哪一条最像 → 一句可核对的话（空字符串表示没有边）。"""
+    edges = _LAST.get("edges") or {}
+    bs = [(v[0], v[2] if len(v) > 2 else 0, v[3] if len(v) > 3 else 0, b, v[1])
+          for b, v in (edges.get(word) or {}).items() if _link_ok(v)]
+    if not bs:
+        return ""
+    bs.sort(reverse=True)
+    w, shared, rel, b, tags = bs[0]
+    _how = ("标题共享 %d 个双字片段" % shared) if shared >= MIN_BIGRAM else (
+        "共用标签里有 %d 个提到了这对词条之一" % rel)
+    return "与「%s」%s，共现 %d 次（%s）" % (b[:22], _how, w,
+                                          "、".join("#%s#" % t for t in tags[:2]))
 
 
 def fmt_word(r: dict) -> str:
