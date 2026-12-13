@@ -121,3 +121,38 @@ def test_cohort_compares_same_age_not_best_rank():
     _c2, r2 = _run(_with_grid(rows + old_word))
     assert r1.get("coh_n"), r1
     assert r2["coh_n"] == r1["coh_n"], (r1["coh_n"], r2["coh_n"])
+
+
+def test_single_snapshot_prints_not_computable_instead_of_zero():
+    """只被拍到 1 张时，跨度/爬升/段数一律「不可算」。
+
+    2026-12-13 用户的原话：「观察窗 15:48 → 15:48 是不是有问题」。那一版把
+    `t1-t0=0`、`ascend_min=0`、`n_seg=1`、`span=0.0 小时` 直接印成读数，
+    读者只能理解成「它只存在了一瞬间」—— 事实是我们只看了它一眼。
+    """
+    rows = _rows(ranks=(9,))                     # 只有 1 张快照
+    _orig = IM.dbref
+    IM.dbref = lambda _db: _DB(_with_grid(rows, extra_words=6))
+    try:
+        out = IM.render(None, "词条", [], hours=48, skip_ben=True)
+    finally:
+        IM.dbref = _orig
+    assert "只被拍到 **1 张**" in out, out[:600]
+    assert out.count("不可算") >= 3, out[:1200]
+    # 两个窗口必须分开说：它自己几张 vs 同期共拍几张
+    assert "我们看它的频率" in out
+    assert "0.0 小时" not in out.split("### 位置")[1].split("### 参照")[0]
+
+
+def test_first_post_judgement_is_shared_with_timeline():
+    """「这条帖是不是在说这件事」只许一处实现（R4）。
+
+    曝光段要说「帖子早于上榜」，首发时序要剔除借标签的帖 —— 两份实现会让同一张卡上
+    两个「最早一条」差 18 小时（2026-12-13 实测：12-12 21:15 vs 12-13 10:00）。
+    """
+    from src.evidence import about
+    from src.evidence.sources import buzz
+    assert buzz._own_about is about.own_about
+    w = "医保惠民政策落地见效"
+    assert about.own_about(w, "#医保惠民政策落地见效# 医保惠民政策落地见效，生育保险覆盖面扩大") is True
+    assert about.own_about(w, "#医保惠民政策落地见效# 今天股市又跌了") is False

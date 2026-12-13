@@ -439,6 +439,34 @@ def _hhmm(ts) -> str:
     return d.strftime("%m-%d %H:%M")
 
 
+def _first_post_ts(rows, word: str = "") -> tuple[float, float]:
+    """样本里最早一条帖的**发布时间**，返回 `(真在说这件事的最早, 全部样本的最早)`。
+
+    2026-12-13 用户问「观察窗 15:48 → 15:48，可首发时序最早是 10:00」：帖子的时间线与
+    榜单的时间线是两条线，卡上不写清楚就会被读成「数据坏了」。
+
+    但第一版只取「样本里最早的帖」，拿到 12-12 21:15 —— 那是一条把话题挂进 `#…#`、
+    正文说别的事的帖（首发时序里已被 `own_about` 剔除，最早是 12-13 10:00）。
+    同一张卡上两个「最早」差 18 小时，比不说更糟。所以这里也用**同一份判定**
+    （`src/evidence/about.py`，R4），并把两个数都带出去，让渲染层能说清差额。
+    """
+    from src.times import pub_ts as _pub
+    from src.evidence.about import own_about as _about
+    t_all = 0.0
+    t_about = 0.0
+    for r in (rows or []):
+        if not isinstance(r, dict):
+            continue
+        t = _pub(r)
+        if not t:
+            continue
+        if not t_all or t < t_all:
+            t_all = t
+        if _about(word, r.get("text") or "") and (not t_about or t < t_about):
+            t_about = t
+    return (t_about or t_all), t_all
+
+
 def spark(curve: dict) -> str:
     """把每小时最好位次画成一行（第 1 名最高）。"""
     ranks = curve.get("ranks") or []
@@ -629,13 +657,31 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
     A("")
     if cur.get("n"):
         _rf = refs(db, cur, hours)
-        A("**统计截至 %s**（榜单最新一张快照）。观察窗 %s → %s，窗口内拍榜 **%d 张**、"
-          "相邻间隔中位 **%.1f 分钟**、每张约 %d 个词条 —— 这就是分辨率："
-          "两次快照之间发生的事我们看不到。"
-          % (_hhmm(cur.get("asof")), _hhmm(cur["t0"]), _hhmm(cur["t1"]),
-             int(cur.get("grid_n") or 0), float(cur.get("gap_min") or 0),
+        _n_self = int(cur.get("n") or 0)
+        A("**统计截至 %s**（榜单最新一张快照）。这里有两组不相干的数，先说清是哪一组：" % _hhmm(cur.get("asof")))
+        A("")
+        A("- **这个词自己的在榜时间**：%s → %s，只被拍到 **%d 张**%s"
+          % (_hhmm(cur["t0"]), _hhmm(cur["t1"]), _n_self,
+             " —— 等于「只在某一刻看见过它一次」，前后没有对比，下面凡是要前后对比的行都标「不可算」"
+             if _n_self < 2 else ""))
+        A("- **我们看它的频率**：同期共拍 **%d 张**榜、相邻间隔中位 **%.1f 分钟**、每张约 %d 个词条"
+          % (int(cur.get("grid_n") or 0), float(cur.get("gap_min") or 0),
              int(cur.get("board_n") or 0)))
         A("")
+        A("> 两组数不是一回事：前者是「它被看见了几次」，后者是「我们多久看一次榜」。"
+          "两次快照之间发生的事，我们没有数据 —— 所以「观察窗」为 0 分钟不等于「它只存在了一瞬间」。")
+        A("")
+        _fp, _fp_all = _first_post_ts(rows, word)
+        _t0 = float(cur["t0"])
+        if _fp and _fp < _t0 - 20 * 60:
+            A("> **帖子早于上榜**：样本里最早一条**真在说这件事**的帖 %s 就发了（首发时序只排最大那一簇，"
+              "起点可能比这更晚）—— 但这个词条 %s 才第一次被拍到在榜上。这一节的时刻来自**榜单**，"
+              "首发时序的时刻来自**帖子**，两条线起点不同，别用这里的跨度去读「这件事什么时候开始的」。"
+              % (_hhmm(_fp), _hhmm(_t0)))
+            if _fp_all and _fp_all < _fp - 20 * 60:
+                A("> （样本里更早还有 %s 的帖，但它只把话题挂进标签、正文说的别的事，"
+                  "这一节和首发时序都把它剔掉了。）" % _hhmm(_fp_all))
+            A("")
         A("### 位置（有多靠前）")
         A("")
         A("| 项 | 值 | 这份数是怎么来的 |")
@@ -653,27 +699,38 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
         A("")
         A("| 项 | 值 |")
         A("|---|---|")
-        A("| 首次被拍到 → 最好位次 | **%.0f 分钟** |" % float(cur.get("ascend_min") or 0))
-        A("| 距峰值（最好位次）已过 | **%.0f 分钟** |" % float(cur.get("since_peak_min") or 0))
+        A("| 首次被拍到 → 最好位次 | %s |"
+          % ("**不可算**（只有 1 张快照，没有「从哪到哪」）" if _n_self < 2
+             else ("**0 分钟**（第一次被拍到时就已是最好的位次，之后没再往前）"
+                   if float(cur.get("ascend_min") or 0) <= 0
+                   else "**%.0f 分钟**" % float(cur.get("ascend_min") or 0))))
+        A("| 距峰值（最好位次）已过 | %s |"
+          % ("**不可算**（1 张快照里，峰值就是那一刻）" if _n_self < 2
+             else "**%.0f 分钟**" % float(cur.get("since_peak_min") or 0)))
         _d1 = cur.get("delta_1h")
         A("| 近 1 小时位次变化 | %s |"
           % ("还没到 1 小时，无法算" if _d1 is None else
              ("往前 **%d 位**" % -_d1) if _d1 < 0 else
              ("往后 **%d 位**" % _d1) if _d1 > 0 else "持平"))
         A("| 最近 3 次采样 | %s |"
-          % ("连续上爬（位次在变小）" if cur.get("climbing")
-             else "没有连续上爬（可能在掉或已平）"))
+          % ("**不可算**（采样 %d 次，不足 3 次）" % _n_self if _n_self < 3 else
+             ("连续上爬（位次在变小）" if cur.get("climbing")
+              else "没有连续上爬（可能在掉或已平）")))
         A("")
         A("### 持续（待了多久、还会不会待）")
         A("")
         A("| 项 | 值 |")
         A("|---|---|")
-        A("| 首末相接跨度 | **%.1f 小时**（第一次被拍到 → 最近一次）|" % (float(cur.get("span_s") or 0) / 3600.0))
-        A("| 真正在榜 | **%.0f%%** 的快照里有它（%d/%d 张）|"
-          % (100.0 * float(cur.get("presence") or 0), cur["n"], int(cur.get("grid_n") or 0)))
-        A("| 在榜段数 | **%d 段**，最长一段 **%.0f 分钟**%s |"
-          % (int(cur.get("n_seg") or 1), float(cur.get("longest_seg_min") or 0),
-             "（掉过榜又回来）" if int(cur.get("n_seg") or 1) > 1 else ""))
+        A("| 首末相接跨度 | %s |"
+          % ("**不可算**（只有 1 张快照，跨度恒为 0，别当「只待了一瞬间」读）" if _n_self < 2
+             else "**%.1f 小时**（第一次被拍到 → 最近一次）" % (float(cur.get("span_s") or 0) / 3600.0)))
+        A("| 真正在榜 | **%d/%d 张**（这个词出现的张数 / 同期全部快照张数）→ 折算 **%.1f%%** |"
+          % (_n_self, int(cur.get("grid_n") or 0), 100.0 * float(cur.get("presence") or 0)))
+        A("| 在榜段数 | %s |"
+          % ("**不可算**（1 次采样没有「段」）" if _n_self < 2 else
+             "**%d 段**，最长一段 **%.0f 分钟**%s"
+             % (int(cur.get("n_seg") or 1), float(cur.get("longest_seg_min") or 0),
+                "（掉过榜又回来）" if int(cur.get("n_seg") or 1) > 1 else "")))
         A("| 现在还在一张快照里吗 | %s |"
           % ("**在**，所以上面的时长到这里被截断，会继续涨" if cur.get("on_board")
              else "不在（已掉榜，时长就是最终值）"))
@@ -699,6 +756,10 @@ def render(db, word: str, rows: list[dict], hours: float = 48,
                 if _rf.get("fallback"):
                     A("| ⚠ 口径 | — | — | 这个词只被拍到 **1 张快照**，没有它自己的时段，"
                       "参照退回最近 %d 小时的全局分布 |" % int(_rf.get("window_h") or 48))
+                if _n_self < 2:
+                    A("| ⚠ 同龄池 | — | — | 它只被拍到 1 次，「已上线时长」按 0 小时算 → 同龄池就是"
+                      "「跟它同一刻刚冒头的词条」。这一栏说的是那一批词条后来怎样，"
+                      "**不是它的耐久度**；要看它自己的耐久，得等它被多拍几张 |")
         A("")
         _fc = forecast(db, cur)
         if _fc:

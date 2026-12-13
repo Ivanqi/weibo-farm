@@ -29,3 +29,4 @@
 | 产出量级判定 | `scripts/out_volume.py` | 各守护自己的 p10 当地板，比最近 3 轮；`stall` 才判失败（R50） |
 | 删行数判定 | `scripts/del_lines.py` | 一次删 >80 行要 `--allow "理由"`（R48） |
 | 测试入口 | `tests/_runner.py` | 只认**无参函数**；fixture 用例会被 SKIP 并计成「通过 0」（R51） |
+| 「这条帖是不是在说这件事」 | `src/evidence/about.py::own_about` | 剥掉 `#…#` 后正文还提不提。首发时序剔除借标签帖、曝光段算「帖子早于上榜」都用它（R54） |

@@ -122,27 +122,10 @@ from src import times as T
 
 RE_TAG_FULL = _re.compile(r"#[^#\s]{1,30}#")
 
-
-def _own_about(word: str, text: str) -> bool:
-    """这条帖是不是**真的在说这件事**（剥掉话题标签后，正文还提不提）。
-
-    为什么要这个：热搜词条常常被当成流量入口 —— 一条帖把热点话题挂进 `#…#`，
-    正文却写另一件事。按「文本里出现过这个词」收进来，时间线就混进了不相干的人。
-
-    判定：把 `#…#` 全删掉，剩下的正文里要出现词条的核心片段（长度 ≥2 的连续片段
-    任意一个命中即算）。词条本身太短（≤3 字）时放宽为「出现过任意 2 字片段」。
-    """
-    body = RE_TAG_FULL.sub(" ", text or "")
-    body = " ".join(body.split())
-    if not body:
-        return False
-    w = "".join((word or "").split())
-    if not w:
-        return True
-    if len(w) <= 8 and w in body:
-        return True
-    grams = {w[i:i + 3] for i in range(max(1, len(w) - 2))}
-    return any(g in body for g in grams if len(g) >= 2)
+# 「这条帖是不是真在说这件事」的判定搬去了 `src/evidence/about.py`（2026-12-13）：
+# 曝光段也要用它算「帖子比上榜早多久」，两处各写一份就会出现「最早一条」差 18 小时的情况。
+# 名字保留 `_own_about`，本文件里的调用点不用改。
+from src.evidence.about import own_about as _own_about  # noqa: E402
 
 
 def _t(ts) -> str:
