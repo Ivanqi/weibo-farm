@@ -120,6 +120,85 @@ def _snap_uids(path) -> list[str]:
         return []
 
 
+def _reposter_uids(rec: dict | None) -> list[str]:
+    """登记录里记的转发者（§转发者画像 的样本）。
+
+    ## 为什么必须单独记（2026-12-15，用户问「平时发什么（领域）一直没有」）
+
+    「转发者画像」这一节只印聚合数（样本 N 次转发 / N 个账号、性别、粉丝），
+    **不印任何 uid** → `--path` 那条路从卡文里捞号（`_uids_from_text`）和卡尾
+    快照（`_snap_uids`，那是发帖人）都捞不到转发者。台账里没有他们，`fill`
+    就永远只补发帖人与评论者，卡上那行停在「没核到（0 / N 个号）」。
+    """
+    out = []
+    for u in ((rec or {}).get("reposters") or []):
+        s = str(u or "")
+        if s:
+            out.append(s)
+    return list(dict.fromkeys(out))
+
+
+def _rep_domain_todo(reposters, cache: dict) -> list[str]:
+    """转发者里「还没有领域画像（`p:<uid>`）」的号。
+
+    `cardid.missing()` 判的是资料卡 `u:`（性别/粉丝/昵称）；一个号有 `u:` 但
+    没有 `p:` 时**不算缺** → 只按 `missing()` 排队的 `fill` 永远不会去补领域
+    （2026-12-15 实测：调整消费税卡 19 个转发者，u: 与 p: 都是 0，但哪怕补到
+    u: 之后 p: 仍要靠这条判据才进队列）。领域只在 `why != "audience"` 时补。
+    """
+    try:
+        from src.evidence import domains as _DMS
+    except Exception:                                   # noqa: BLE001
+        return []
+    return [u for u in dict.fromkeys([str(x) for x in (reposters or []) if x])
+            if not _DMS.one(cache, u)]
+
+
+def _refresh_domains(md: str, uids: list[str], cache: dict | None = None) -> str:
+    """用缓存里最新的领域画像重画「转发者画像」里的领域表（零请求）。
+
+    `render_only` 只重算影响段（曝光强度/受众构成…），「转发者画像」的领域表是
+    出卡时 `domains.lines()` 印的；补完 `p:<uid>` 不重画这一行，卡上就永远停在
+    「没核到（0 / N）」。
+    """
+    from src.evidence import domains as DMS
+    uids = [str(u) for u in (uids or []) if u]
+    if not uids:
+        return md
+    try:
+        _c = DMS.load() if cache is None else cache
+        tbl = DMS.lines(DMS.combine(_c, uids, cap=60), label="转发者")
+    except Exception as e:                              # noqa: BLE001
+        safe.skip("card_fill.refresh_domains", e)
+        return md
+    if not tbl:
+        return md
+    lines = md.splitlines()
+    start = next((i for i, l in enumerate(lines)
+                  if l.startswith("## ") and "转发者画像" in l), None)
+    if start is None:
+        return md
+    end = next((j for j in range(start + 1, len(lines))
+                if lines[j].startswith("## ")), len(lines))
+    # 段内第一张表（表头 | 维度 | 分布 | + 分隔行）里，从「平时发什么（领域）」
+    # （或已重画过的「主领域（按号）」）那一行起、到表尾，都是领域块。
+    i = next((k for k in range(start + 1, end) if lines[k].startswith("|")), None)
+    if i is None:
+        return md
+    j = i
+    while j < end and lines[j].startswith("|"):
+        j += 1
+    if j - i < 2:                                       # 至少要有表头 + 分隔行
+        return md
+    row = next((k for k in range(i + 2, j)
+                if ("平时发什么（领域）" in lines[k] or "主领域（按号）" in lines[k])), None)
+    if row is None:
+        out = lines[:j] + tbl + lines[j:]
+    else:
+        out = lines[:row] + tbl + lines[j:]
+    return chr(10).join(out) + (chr(10) if md.endswith(chr(10)) else "")
+
+
 def _today_cards(day: dt.date | None = None) -> list[dict]:
     """今天出过的卡（按记账表 + 文件 mtime 判日期），号集合 = 登记录 ∪ 卡尾快照。
 
@@ -146,10 +225,13 @@ def _today_cards(day: dt.date | None = None) -> list[dict]:
         except OSError as e:                            # noqa: BLE001
             safe.skip("card_fill.today_cards", e)
             continue
-        uids = list(dict.fromkeys(list(rec.get("uids") or []) + _snap_uids(path)))
+        uids = list(dict.fromkeys(list(rec.get("uids") or [])
+                                  + list(rec.get("reposters") or [])
+                                  + _snap_uids(path)))
         out.append({"uid": rec.get("uid"), "kind": rec.get("kind"),
                     "subject": rec.get("subject") or path.stem,
-                    "path": str(path), "uids": uids})
+                    "path": str(path), "uids": uids,
+                    "reposters": _reposter_uids(rec)})
     return out
 
 
@@ -206,13 +288,21 @@ def _db_uids(subject: str, days: int = 3) -> list[str]:
 
 def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = False,
          force: bool = False,
-         dry: bool = False, why: str = "all", record: bool = True) -> dict:
+         dry: bool = False, why: str = "all", record: bool = True,
+         reposters: list[str] | None = None) -> dict:
     cache = DG.load_cache()
     # --force：不管缓存有没有，全部重问一遍（补判据变了之后的字段，比如性别/粉丝）。
     _all = list(dict.fromkeys(str(x) for x in uids if x))
     # 卡片表格有渲染上限，库里可能还有号 → 合并（R7：别把「没显示」当「不存在」）
-    uids = list(dict.fromkeys(list(uids) + _db_uids(subject)))
+    # 转发者排最前：他们只影响「转发者画像」的领域表，`--cap` 截断时不能先被评论者挤掉。
+    _rp = _reposter_uids({"reposters": reposters})
+    uids = list(dict.fromkeys(_rp + list(uids) + _db_uids(subject)))
     todo = (list(CID.missing(uids, cache)) or _all) if force else CID.missing(uids, cache)
+    if why != "audience":
+        # `missing()` 只认 `u:`（资料卡），有 u: 没 p: 的号不算缺 → 领域永远不补。
+        _dm = [u for u in _rep_domain_todo(_rp, cache) if u not in todo]
+        if _dm:
+            todo = list(dict.fromkeys(list(todo) + _dm))
     # 隔天重试（2026-12-11 用户要求）：`profile/detail` 对一部分号反复返回空，
     # 每次 fill 都重问它们既花配额、又让「仍缺 N 个」看不出是「暂时没问到」还是
     # 「接口就没有」。失败的号记进 `data/vet/profile_fail.jsonl`，到期（1/3/7/30 天退避）
@@ -299,6 +389,8 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     if record:
         rec = CID.load(uid) or {"uid": uid, "kind": _infer_kind(uid, subject), "subject": subject}
         rec["uids"] = uids
+        if _rp:
+            rec["reposters"] = _rp
         rec["filled_at"] = True
         rec["missing_after"] = _ma
         CID.save(uid, rec)
@@ -491,6 +583,14 @@ def render_only(path: Path) -> int:
             print("  ⚠ 章序重排失败：%r" % (e,))
     else:
         out = _dedupe_sections(out)
+    # 补完缓存重画「转发者画像」的领域表（2026-12-15）：这一段不重算，
+    # 就算 `p:<uid>` 已经补到缓存里，卡上也永远停在「没核到（0 / N）」。
+    try:
+        _kind, _subj = _infer_from_path(path)
+        _rec = CID.load(CID.uid_of(_kind, _subj)) or {}
+        out = _refresh_domains(out, _reposter_uids(_rec))
+    except Exception as _e:                             # noqa: BLE001
+        safe.skip("card_fill.refresh_domains", _e)
     path.write_text(out, encoding="utf-8")
     print("  已用快照重算影响段：%d 行 → %s" % (len(new.splitlines()), path.name))
     print("  样本 %d 条（来自快照，未重抓）" % len(rows))
@@ -529,11 +629,20 @@ def main(argv=None) -> int:
         cache = DG.load_cache()
         per: list[tuple[dict, list[str]]] = []
         union: list[str] = []
+        _rp_all: list[str] = []
         for c in cards:
             miss = CID.missing(c["uids"], cache, need="profile")
             per.append((c, miss))
             union += miss
+            _rp_all += list(c.get("reposters") or [])
         union = list(dict.fromkeys(union))
+        _rp_all = list(dict.fromkeys(_rp_all))
+        if a.why != "audience":
+            # 转发者有资料卡 u: 没领域 p: → missing() 不算缺，单独并进要补的号
+            _dm = [u for u in _rep_domain_todo(_rp_all, cache) if u not in union]
+            if _dm:
+                print("  转发者缺领域画像 %d 个（有 u: 没有 p:）" % len(_dm))
+                union = list(dict.fromkeys(list(union) + _dm))
         _need_n = sum(1 for _c, m in per if m)
         print("今日 %d 张卡 · 有缺口的 %d 张 · 去重后要补 %d 个号"
               "（原来要启动 %d 次、问 %d 次）"
@@ -550,7 +659,7 @@ def main(argv=None) -> int:
             print("  所有卡的号都补过了，不发请求。")
             return 0
         fill("_all_today", "今日 %d 张卡" % len(cards), union, cap=a.cap,
-             rebuild=False, dry=False, why=a.why, record=False)
+             rebuild=False, dry=False, why=a.why, record=False, reposters=_rp_all)
         # 卡是快照：缓存补好之后逐卡重算影响段即可，零请求（读卡尾 snap）
         n_ok = 0
         for c, _m in per:
@@ -608,7 +717,7 @@ def main(argv=None) -> int:
         rec.setdefault("path", str(p))
         CID.save(uid, rec)
         r = fill(uid, subj, uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry, force=a.force,
-                 why=a.why)
+                 why=a.why, reposters=_reposter_uids(rec))
         if a.rebuild and not a.dry and not r.get("filled") and not r.get("error"):
             print("  缓存已齐，但卡是旧快照 —— 仍然重建：")
             _run_rebuild(rec)
@@ -626,7 +735,7 @@ def main(argv=None) -> int:
         uids = list(dict.fromkeys(list(uids) + _snap_uids(rec["path"])))
     fill(a.uid, rec.get("subject") or "", uids, cap=a.cap, rebuild=a.rebuild, dry=a.dry,
          why=a.why,
-         force=a.force)
+         force=a.force, reposters=_reposter_uids(rec))
     return 0
 
 

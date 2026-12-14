@@ -666,3 +666,29 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    不是「这条帖没有发布时间」。`scripts/backfill_when_ts.py` 一键补（--all 已跑完 30,204 行），
    补完 `hot_posts` 全库 502,712 行 `when_ts` 无空值。
 3. 新加派生字段时，顺手在 `scripts/mongo_schema.py` 登记，preflight 第 2/3 步才管得住。
+
+## R56 只印聚合数的段，样本 uid 必须出卡时记账，否则永远补不到（2026-12-15）
+
+**事故**：用户跑 `bash mongo.sh fill --path "…/buzz-调整消费税.md" --cap 30`，
+「转发者画像」的「平时发什么（领域）」一直是「没核到（0 / 19 个号，缓存里没有）」。
+
+三条各自看着都对、合起来就补不到的缝：
+
+1. **转发者不在台账里**：`回复/转发者画像` 只印聚合数（样本 N 次转发 / N 个号、性别、粉丝），
+   不印 uid；卡尾快照只有发帖人；`_uids_from_text` 捞不到。
+   `evidence_words`（cards_watch 那条路）也不写 `data/evidence/.cards/<uid>.json` 台账。
+   → 出卡时把 `spread.items` 的 uid 记进台账的 `reposters` 键（`evidence_words.py`、
+   `evidence_buzz.py`、`card_fill._reposter_uids` 三处），且排在待补队列最前。
+2. **判据只看 `u:`**：`cardid.missing()` 认的是资料卡（性别/粉丝），一个号有 `u:`
+   没有 `p:`（领域）不算缺 → 永远不进队列。→ `card_fill._rep_domain_todo()` 另判 `p:`。
+3. **只重算影响段**：`card_fill.render_only` 只换「曝光强度…一个人」那几段；
+   「转发者画像」的领域表是出卡时印的 → 补完缓存卡上不变。
+   → `card_fill._refresh_domains()` 用缓存在原地重画那一行（只动领域块、别动样本/团建表）；
+   `evidence_words` 出卡前也按需补 12 个转发者的领域（与 `evidence_buzz._topup_domains` 同口径）。
+
+判据：
+- 卡片里**只印聚合数不印 uid** 的段（转发者、评论者、互动者…），出卡时必须把样本 uid
+  写进台账（`reposters` / 对应键），否则事后任何 `fill` 都补不到这一批。
+- 「补到了没」要能**在卡上看到**：判据改了必须真卡验证，且配 `tests/test_reposter_domains.py`
+  钉住「有 u: 无 p: 也进队列」「重画只换领域块」「幂等」。
+- 老卡（出卡时没记账）只能重出一次才拿得到样本 —— `fill --rebuild` 不会凭空知道那批号是谁。

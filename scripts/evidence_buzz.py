@@ -719,12 +719,16 @@ def main() -> int:
     # 出卡时画像常常没补齐（15 分钟里有 10 分钟在逐个问主页），事后用
     # `python -m scripts.card_fill --uid <uid> --rebuild` 补完再重建同一张卡。
     try:
+        _ru = [str(x.get("uid")) for x in ((c.get("spread") or {}).get("items") or []) if x.get("uid")]
         _uids = list(dict.fromkeys(
-            [str(x.get("uid")) for x in ((c.get("spread") or {}).get("items") or []) if x.get("uid")]
+            _ru
             + [str(x.get("uid")) for x in ((c.get("demand") or {}).get("commenters") or []) if x.get("uid")]
             + [str(p.get("uid")) for p in (c.get("sample") or c.get("posts") or []) if p.get("uid")]))
         CID.save(CID.uid_of("buzz", args.word), {
             "kind": "buzz", "subject": args.word, "uids": _uids,
+            # 转发者单列（2026-12-15）：卡上「转发者画像」只印聚合数不印 uid，
+            # 不单列的话 fill 只按 uids 里的发帖/评论者补，转发者的领域永远补不到。
+            "reposters": _ru,
             "rebuild": "%s -u -m scripts.evidence_buzz --word \"%s\""
                        % (sys.executable, args.word),
         })

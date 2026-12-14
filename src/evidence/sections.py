@@ -106,6 +106,8 @@ SECTIONS_BZ: tuple[Sec, ...] = (
 INTERNAL: frozenset[str] = frozenset({
     "posts", "first", "sample", "mood_rows", "_snap", "tags", "hist", "kw", "at",
     "n", "dup_share", "promo_shape", "domain", "link_case",
+    # evidence_buzz 出卡前补领域的返回值（只打印进度，段里读的是缓存，不是这个键）
+    "domains_up",
 })
 
 RENAME = {"一个人（材料里能指认的当事人）": "一个人名，一个数字，一个后果"}

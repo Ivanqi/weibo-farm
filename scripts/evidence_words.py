@@ -609,6 +609,24 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
             spread = AU.collect(cli, d["posts"], pages=1, top=layers)
         except Exception as e:                      # noqa: BLE001
             print("  转发链抓取失败：%s: %s" % (type(e).__name__, e))
+        # 转发者的「平时发什么（领域）」（2026-12-15）：出卡只读缓存，不在这里按需补，
+        # 领域列就会永远停在「没核到（0 / N）」—— 用户在「调整消费税」卡上直接问了。
+        # 与 `evidence_buzz._topup_domains` 同一口径：最多 12 个号，缺了才翻主页。
+        try:
+            from src.evidence import domains as _DMS
+            from src import domain_profile as _DP
+            _uj = [str(x.get("uid")) for x in ((spread or {}).get("items") or []) if x.get("uid")]
+            _c2 = _DMS.load()
+            _mj = [u for u in dict.fromkeys(_uj) if not _DMS.one(_c2, u)]
+            if _mj:
+                from src.config import load as _load2
+                _cli2 = cli or HP._client(_load2())
+                _gj2 = getattr(getattr(_cli2, "s", None), "get_json", None) or _cli2.get_json
+                _rr = _DP.verify(_gj2, _mj[:12], cache=_c2, cap=12)
+                print("  转发者领域：核到 %d / %d（缺 %d）"
+                      % (_rr.get("n") or 0, len(_uj), len(_mj)))
+        except Exception as e:                      # noqa: BLE001
+            print("  转发者领域补料失败：%s: %s" % (type(e).__name__, e))
     # 画像：转发者 + 评论者的性别/生日/属地（主页 detail，必须带 Referer: weibo.com）
     dg = {}
     if demog:
@@ -724,6 +742,24 @@ def one_word(word: str, pages: int, write: bool, db=None, demand: bool = True,
         p = card.write(db, mids, extra=word)
         info["path"] = p
         info["unchanged"] = card.unchanged
+        # 台账（2026-12-15）：buzz 卡的「转发者画像」只印聚合数、不印 uid，卡尾快照
+        # 又只有发帖人 —— 只有出卡的这里知道转发者是谁。不记进台账，`mongo.sh fill --path`
+        # 就永远补不到转发者，脸上的领域列永远是「没核到（0 / 19 个号，缓存里没有）」。
+        try:
+            from src.evidence import cardid as _CID
+            _ru = [str(x.get("uid")) for x in ((spread or {}).get("items") or []) if x.get("uid")]
+            _cu = [str(x.get("uid")) for x in ((dem or {}).get("commenters") or []) if x.get("uid")]
+            _su = [str(x.get("uid")) for x in (d.get("posts") or []) if x.get("uid")]
+            _cid = _CID.uid_of("buzz", word)
+            _CID.save(_cid, {
+                "kind": "buzz", "subject": word, "path": str(p),
+                "uids": list(dict.fromkeys(_ru + _cu + _su)),
+                "reposters": _ru,
+                "filled_at": False,
+                "rebuild": ["bash", "mongo.sh", "fill", "--path", str(p), "--rebuild"],
+            })
+        except Exception as e:                      # noqa: BLE001
+            print("  台账写入失败：%s: %s" % (type(e).__name__, e))
     return info
 
 
