@@ -23,6 +23,7 @@ import re
 # ── 连接词：一句话里出现这些，说明它在讲"因为/所以"
 CONN = re.compile(
     r"因为|由于|导致|背后是|联系到|涉及|涉嫌|缘由|起因|为此|于是|所以"
+    r"|主要是|主要与|归因于|源于|主因|因素"          # 2026-12-15：常被漏掉的口语解释词
     r"|未说明原因|没说原因|没有说明|不能推断|未必|并非|不是因为"
     r"|另有任用|健康原因|到龄|正常调整|例行调整|届满"
 )
@@ -152,12 +153,41 @@ def official(rows, limit: int = 400) -> dict:
     return {"n": len(hits), "no_reason": no_reason, "samples": hits[:3]}
 
 
+def _rel_rows(rows, word: str) -> list:
+    """只看「在说这件事」的帖（2026-12-15）。
+
+    事故：会宁地震卡的「他们在说为什么」印了「因为这边土地上的人，也在用力地活着。」
+    —— 一条被 `因为` 连到上一句的抒情帖，与震因无关。原实现只按连接词抽句，
+    从不问「这句在不在说这件事」。这里用仓库已有的同一条判定（R4）：
+    正文/标签提到词条，或 `about.own_about` 判为真的在说它。
+    word 为空 → 不过滤（老调用与单测保持旧行为）。
+    """
+    if not word:
+        return list(rows or [])
+    from src.evidence.about import own_about
+    out = []
+    for r in (rows or []):
+        t = str(r.get("text") or r.get("title") or "")
+        tags = " ".join(str(x) for x in (r.get("tags") or []))
+        if word in t or word in tags or own_about(word, t):
+            out.append(r)
+    return out
+
+
 def ledger(rows, limit: int = 400, db=None, word: str = "") -> dict:
     """事件族级的因果假设账本。
 
     返回 `{hyp: [{key, name, support, against, ev_for[], ev_against[]}],
     official, unclassified, note}`；`unclassified` 是有连接词但没归到任何假设的条数。
     """
+    _all_rows = list(rows or [])
+    rows = _rel_rows(_all_rows, word)
+    _dropped = 0
+    if word and len(rows) != len(_all_rows):
+        try:
+            _dropped = max(0, len(scan(_all_rows, limit=limit)) - len(scan(rows, limit=limit)))
+        except Exception:                      # noqa: BLE001 — 计数失败不该让账本消失
+            _dropped = 0
     items = scan(rows, limit=limit)
     by = {}
     _PAT = {h[0]: h[2] for h in HYPS}
@@ -224,6 +254,8 @@ def ledger(rows, limit: int = 400, db=None, word: str = "") -> dict:
             for i in items if not i["hyps"]][:3],
         "priors": bool(_priors()),
         "n_conn": len(items),
+        "n_conn_dropped": _dropped,
+        "n_rel_rows": len(rows),
         "note": ("这是**报道中的因果说法分布**，不是本卡的因果判断："
                  "我们没有反事实、没有对照组，样本还按「上了热搜」选择，"
                  "任何「X 导致 Y」的估计都不可识别。"),
@@ -318,7 +350,9 @@ def presence(rows, limit: int = 400) -> dict:
 
 
 # ── B：从语料里挖解释（不预设假设，让解释从数据长出来）──────────────────────
-R_CAUSE_TAIL = re.compile(r"(?:因为|由于|原因是|缘由是|起因是|考虑到|鉴于)(.{4,40})")
+R_CAUSE_TAIL = re.compile(
+    r"(?:(?:因为|由于|原因是|缘由是|起因是|考虑到|鉴于|主要是|源于|归因于)"
+    r"|主要与[^，。；:：]{0,20}?有关[：:，,]?)(.{4,40})")
 
 
 def _norm_clause(x: str) -> str:
@@ -471,8 +505,16 @@ def lines(led: dict, cap: int = 3) -> list[str]:
                     "官方解释：%s。"
                     % (pre.get("n_expl") or 0, kinds or "-",
                        "**有**" if pre.get("official_explains") else "**没有**"))
+        _drop = int(led.get("n_conn_dropped") or 0)
         if not pre.get("n_expl"):
-            _out += ["", "这些帖只在描述现象，没有解释原因 —— 这本身是结论。"]
+            _out += ["",
+                     "样本里没有找到与本条相关、带因果连接词的句子 —— 这只说明这批样本里"
+                     "没人用「因为/由于」这类词把原因说出来，不等于没人解释。"
+                     + (("另有 %d 条带连接词的句子说的不是这件事，已剔除。" % _drop)
+                        if _drop else "")]
+        elif _drop:
+            _out += ["",
+                     "（另有 %d 条带连接词的句子说的不是这件事，已剔除不计。）" % _drop]
         _out.append("")
         _md = led.get("mined") or []
         # A（2026-12-10）：原来这里是 `if _md and not families` —— 而 `families`
@@ -689,6 +731,7 @@ def _cause_tail(rest: str) -> str:
     所以再加一道：遇到叙述转折词就截断，并削掉尾部的「的/了/啊/吧」。
     """
     seg = _CUT.split(rest, 1)[0].strip()
+    seg = re.sub(r"^[^，。；:：]{0,20}?有关[：:，,]?", "", seg)   # 「主要与三个因素有关：」→ 取后面
     seg = re.sub(r"^(是|说|说白|说白了|讲|就是|因为|由于|这|那|他|她|它|我|你)+", "", seg)
     m = _TURN.search(seg)
     if m and m.start() >= 4:

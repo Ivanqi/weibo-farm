@@ -71,3 +71,37 @@ def test_empty_rows_return_empty_table():
     out = C.lines(led)
     assert out and "0 条" in " ".join(out)
     assert all("|" not in ln or "假设" in ln for ln in out)
+
+
+def test_connective_sentence_about_other_thing_is_dropped():
+    """会宁地震卡（2026-12-15）：「因为这边土地上的人，也在用力地活着。」
+    句子有 `因为`，但整帖不在说地震 —— 有条目名时不许把它印成「为什么」。"""
+    rows = [_row("繁华通向城市，土地养出故乡。因为这边土地上的人，也在用力地活着。", "糖果不甜虾")]
+    led = C.ledger(rows, word="会宁5.8级地震61遇难121伤")
+    assert led["n_conn"] == 0, led["presence"]
+    assert led["n_conn_dropped"] == 1, led
+    out = " ".join(C.lines(led))
+    assert "用力地活着" not in out
+    assert "不等于没人解释" in out, out
+
+
+def test_word_given_keeps_own_reason_with_cue():
+    """在说这件事的帖，用口语解释词（主要是 / 主要与…有关）也要能抽出来。"""
+    w = "会宁5.8级地震61遇难121伤"
+    rows = [
+        _row("#会宁5.8级地震61遇难121伤#教授表示，人员伤亡主要与三个因素有关："
+             "一是震区位于黄土高原西部山区。", "热度新闻"),
+        _row("#会宁5.8级地震61遇难121伤#主要是当地多有老人，凌晨房子坍塌，天气又冷。", "玩车豆豆"),
+    ]
+    led = C.ledger(rows, word=w)
+    assert led["n_conn"] == 2, led["presence"]
+    keys = [b["key"] for b in led["mined1"]]
+    assert any("震区位于黄土高原" in k for k in keys), keys
+    assert any("当地多有老人" in k for k in keys), keys
+
+
+def test_no_word_keeps_legacy_behavior():
+    """word 为空时不过滤（老调用与单测的口径不变）。"""
+    rows = [_row("因为这边土地上的人，也在用力地活着。")]
+    led = C.ledger(rows)
+    assert led["n_conn"] == 1 and led["n_conn_dropped"] == 0, led["presence"]
