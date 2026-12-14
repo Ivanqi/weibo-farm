@@ -1,10 +1,19 @@
-"""跨事件账号线索（2026-12-14）。
+"""相关线索（2026-12-14 起；2026-12-15 拆成「内容相近」+「账号重合」两小节）。
 
 用户问：「buzz 卡能不能像推荐系统那样加个猜你喜欢？」
-答复：不做「猜你喜欢」，做**可解释的关联线索**；其中一条是
-「这批低粉号也在别的词条下发帖」—— 同一批号跨事件出现，值得再看一眼。
+答复：不做「猜你喜欢」，做**可解释的关联线索**。第一版只做了「这批低粉号也在别的
+词条下发帖」（账号重合），结果地震词条的候选是体育/财经/明星 —— 用户问「怎么一点
+都不相关、没有推荐关联的感觉」。根因：判据只有账号重合，**没有内容相关这一维**。
 
-口径与阈值（全库分布见 `docs/thresholds.md`「跨事件账号线索」一节）：
+所以现在一节两小节，分开命名、分开说清它答的是什么：
+- `相关词条（内容相近）`：`related()` —— 本族全部帖子的中文双字片段 TF-IDF 向量
+  vs 别的词条自己帖子的向量，余弦 ≥ `REL_MIN_COS`；候选按「标题与本族词条共享
+  双字片段」阻塞（省掉 ~10 倍计算）。这是「内容相关」，**不是**同一件事（另一场
+  地震也会上榜），也不是账号行为判定。
+- `跨事件账号重合`：`clue()` —— 同一批低粉号也在别的词条下出现。它回答的是
+  「这批号碰过哪些不相干的事」，**与主题是否相关无关**；卡上表格标题写明了这点。
+
+账号重合口径与阈值（全库分布见 `docs/thresholds.md`「相关线索」一节）：
 - 池子：近 7 天 `hot_posts` 里粉丝 < 1000 且数得出来的号（低粉池）。
   媒体/资讯大号（数万粉）不进池 —— 实测不滤的话头几名全是「同一批媒体都发」。
 - 目标池 A：本**事件族**所有词条的低粉号并集（一个族 = 一条事件；
@@ -21,8 +30,9 @@
 from __future__ import annotations
 
 import math
+import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from src import safe as _safe
 
@@ -35,7 +45,149 @@ MIN_LIFT = 2.0          # 观测 / 期望 至少 2 倍
 TOP = 3                 # 卡上列前几个候选
 SAMPLE = 3              # 每个候选列几个样本号
 
+# 相关词条（内容相近）：TF-IDF 余弦
+REL_TOP = 5             # 卡上列前几个相关词条
+REL_MIN_COS = 0.12      # 余弦门槛（全库零分布 max 0.045）
+REL_MIN_POSTS = 3       # 候选词条自己的帖子 < 3 条不评（向量太薄）
+REL_MIN_GRAMS = 3       # 片段在一边的帖子里出现 < 3 次不算（降噪）
+
 _POOL_CACHE: dict = {}
+_IDF_CACHE: dict = {}
+_REL_CACHE: dict = {}
+_CJK = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def _grams(s: str) -> set:
+    """中文双字片段集合（只取连续汉字段，标点/数字切段）。"""
+    out: set = set()
+    for seg in _CJK.findall(s or ""):
+        for i in range(len(seg) - 1):
+            out.add(seg[i:i + 2])
+    return out
+
+
+def _corpus(db, days: float = DAYS) -> dict:
+    """近 N 天全部 hot_posts 的片段逆文档频率（按小时缓存）。
+
+    返回 {idf, word_posts, n_docs}。全库 16 万条一次，实测 ~10 秒；
+    缓存键与 `pool()` 同一套小时键。
+    """
+    key = (round(days, 2), int(time.time() // 3600))
+    hit = _IDF_CACHE.get(key)
+    if hit is not None:
+        return hit
+    from src.coord import _coll
+    hp = _coll(db, "hot_posts")
+    cut = time.time() - days * 86400.0
+    df: Counter = Counter()
+    word_posts: Counter = Counter()
+    n = 0
+    for r in hp.find({"when_ts": {"$gte": cut}},
+                     {"word": 1, "text": 1, "tags": 1}).batch_size(20000):
+        n += 1
+        t = (r.get("text") or "") + " " + " ".join(r.get("tags") or [])
+        df.update(_grams(t))
+        w = str(r.get("word") or "").strip()
+        if w:
+            word_posts[w] += 1
+    idf = {g: math.log((n + 1.0) / (c + 1.0)) for g, c in df.items()}
+    res = {"idf": idf, "word_posts": dict(word_posts), "n_docs": n}
+    _IDF_CACHE.clear()
+    _IDF_CACHE[key] = res
+    return res
+
+
+def _profile(texts, idf: dict) -> dict:
+    """一组帖子的 TF-IDF 向量（片段 → 词频 × idf；出现 < REL_MIN_GRAMS 次的片段丢掉）。"""
+    c: Counter = Counter()
+    for t in texts:
+        c.update(_grams(t))
+    return {g: n * idf.get(g, 1.0) for g, n in c.items() if n >= REL_MIN_GRAMS}
+
+
+def _norm(v: dict) -> float:
+    return math.sqrt(sum(x * x for x in v.values()))
+
+
+def _cosine(fv: dict, fn: float, cv: dict, cn: float) -> float:
+    """两份 TF-IDF 向量的余弦（唯一实现，R4：`_related_from` 与审计脚本同吃）。"""
+    if fn <= 0 or cn <= 0:
+        return 0.0
+    dot = sum(x * cv[g] for g, x in fv.items() if g in cv)
+    return dot / (fn * cn)
+
+
+def _related_from(by_word: dict, fws: list, idf: dict, *,
+                  top: int = REL_TOP, min_cos: float = REL_MIN_COS,
+                  min_posts: int = REL_MIN_POSTS) -> dict:
+    """纯函数：{词条: [帖子文本]} + 本族词条 → 相关词条。
+
+    候选 = 自己的帖子 ≥ min_posts 条、标题与本族词条共享一个双字片段（阻塞键），
+    且与本族词条不是同一个；分数 = 两边 TF-IDF 向量的余弦。
+    """
+    fset = set(fws)
+    fg: set = set()
+    for w in fws:
+        fg |= _grams(w)
+    ftexts = [t for w in fws for t in (by_word.get(w) or [])]
+    fv = _profile(ftexts, idf)
+    fn = _norm(fv)
+    items = []
+    scanned = 0
+    for w, ts in by_word.items():
+        if w in fset or len(ts) < min_posts:
+            continue
+        if not (_grams(w) & fg):
+            continue
+        scanned += 1
+        cv = _profile(ts, idf)
+        cn = _norm(cv)
+        cos = _cosine(fv, fn, cv, cn)
+        if cos < min_cos:
+            continue
+        why = sorted((g for g in cv if g in fv),
+                     key=lambda g: -(fv[g] * cv[g]))[:3]
+        items.append({"word": w, "cos": round(cos, 3), "n": len(ts), "why": why})
+    items.sort(key=lambda x: (-x["cos"], x["word"]))
+    return {"items": items[:top], "above": len(items), "scanned": scanned,
+            "n_posts": len(ftexts)}
+
+
+def related(db, fws, *, days: float = DAYS) -> dict:
+    """本事件族的词条 → 帖子用词最像的其他热搜词条（内容相关，不是账号重合）。"""
+    fws = [str(w) for w in (fws or []) if str(w or "").strip()]
+    if not fws:
+        return {"status": "err", "why": "没有词条名", "items": []}
+    try:
+        C = _corpus(db, days)
+    except Exception as e:                      # noqa: BLE001
+        _safe.skip("xevent.corpus", e)
+        return {"status": "err", "items": [],
+                "why": "帖子词频读不出来（%s）" % type(e).__name__}
+    fset = set(fws)
+    fg: set = set()
+    for w in fws:
+        fg |= _grams(w)
+    cand = [w for w, n in C["word_posts"].items()
+            if w not in fset and n >= REL_MIN_POSTS and (_grams(w) & fg)]
+    from src.coord import _coll
+    hp = _coll(db, "hot_posts")
+    cut = time.time() - days * 86400.0
+    need = sorted(fset | set(cand))
+    by_word: dict = {}
+    try:
+        for r in hp.find({"word": {"$in": need}, "when_ts": {"$gte": cut}},
+                         {"word": 1, "text": 1, "tags": 1}).batch_size(5000):
+            w = str(r.get("word") or "").strip()
+            by_word.setdefault(w, []).append(
+                (r.get("text") or "") + " " + " ".join(r.get("tags") or []))
+    except Exception as e:                      # noqa: BLE001
+        _safe.skip("xevent.related_docs", e)
+        return {"status": "err", "items": [],
+                "why": "相关词条的帖子读不出来（%s）" % type(e).__name__}
+    res = _related_from(by_word, fws, C["idf"])
+    res.update(status="ok", n_docs=C["n_docs"], cand=len(cand), cos_min=REL_MIN_COS)
+    return res
 
 
 def _poisson_tail(k: int, lam: float) -> float:
@@ -123,11 +275,12 @@ def _family(word: str, fam_key: str | None, fams: dict | None) -> tuple[str | No
 
 def clue(db, word: str, *, fam_key: str | None = None, fams: dict | None = None,
          days: float = DAYS) -> dict:
-    """一个词条（或它所在的事件族）的低粉号还在哪些别的词条下出现。
+    """一个词条（或它所在的事件族）的两类线索：内容相近的相关词条 + 低粉号重合。
 
     返回 dict（进 buzz 卡 `xevent` 键）：
-      status: ok / thin / err
+      status: ok / thin / err（账号重合这一半）
       items: [{word, shared, b, e, lift, p, samples:[{uid,name,fans}]}]
+      related: {status, items:[{word, cos, n, why}], scanned, n_posts, ...}
       a / fam_key / fam_words / scanned / above / pool{...}
     """
     word = str(word or "").strip()
@@ -147,6 +300,22 @@ def clue(db, word: str, *, fam_key: str | None = None, fams: dict | None = None,
             _safe.skip("xevent.fams", e)
             fams = {}
     fam_key, fws = _family(word, fam_key, fams)
+    # 相关词条（内容相近）：与低粉池无关，先算，池子薄也照样印这一小节
+    rkey = ("rel", fam_key or word, round(days, 2), int(time.time() // 3600))
+    rel = _REL_CACHE.get(rkey)
+    if rel is None:
+        if db is None:
+            rel = {"status": "err", "items": [], "why": "没有库连接"}
+        else:
+            try:
+                rel = related(db, fws, days=days)
+            except Exception as e:              # noqa: BLE001
+                _safe.skip("xevent.related", e)
+                rel = {"status": "err", "items": [],
+                       "why": "相关词条算不出来（%s）" % type(e).__name__}
+        if len(_REL_CACHE) > 200:
+            _REL_CACHE.clear()
+        _REL_CACHE[rkey] = rel
     w2u = P["w2u"]
     A: set = set()
     for w in fws:
@@ -158,6 +327,7 @@ def clue(db, word: str, *, fam_key: str | None = None, fams: dict | None = None,
                 A |= us
     base = {"word": word, "fam_key": fam_key, "fam_words": len(fws), "a": len(A),
             "pool": {"n_words": P["n_words"], "n_uids": P["n_uids"], "edges": P["edges"]},
+            "related": rel,
             "items": [], "scanned": 0, "above": 0, "top_shared": 0}
     if len(A) < MIN_A:
         base.update(status="thin", fam_names=fws[:6])
@@ -199,15 +369,54 @@ def clue(db, word: str, *, fam_key: str | None = None, fams: dict | None = None,
     return base
 
 
+def _related_lines(rel: dict) -> list[str]:
+    """渲染「相关词条（内容相近）」这一小节。"""
+    rel = rel or {}
+    st = rel.get("status")
+    out = ["### 相关词条（帖子用词最像的其他热搜）", ""]
+    if st == "err":
+        out.append("> 算不出来：%s。这行缺失不代表没有相关词条。"
+                   % (rel.get("why") or "未知"))
+        return out
+    items = rel.get("items") or []
+    if st != "ok":
+        return out
+    if not items:
+        out.append("> **没有达到门槛的相关词条**：看过 %s 个候选词条（标题与本族词条"
+                   "共享双字片段、自己的帖子 ≥%d 条），最高相似度不到 %.2f。"
+                   % (_n(rel.get("scanned")), REL_MIN_POSTS, REL_MIN_COS))
+        return out
+    out.append("| 相关词条 | 内容相似度 | 共同在说的词 |")
+    out.append("|---|---|---|")
+    for it in items:
+        out.append("| %s | %.2f | %s |"
+                   % (it["word"], float(it.get("cos") or 0),
+                      " · ".join(it.get("why") or []) or "-"))
+    out.append("")
+    out.append("> 口径：本族 %s 条帖子 vs 候选词条自己的帖子，中文双字片段 TF-IDF 余弦；"
+               "候选只取标题与本族词条共享双字片段的 %s 个词条，门槛 %.2f"
+               "（无关词零分布 max 0.045）。**相关 ≠ 同一件事** —— 另一场地震也会上榜。"
+               % (_n(rel.get("n_posts")), _n(rel.get("scanned")), REL_MIN_COS))
+    return out
+
+
 def section(x: dict) -> str:
     """渲染成 H2 段正文（不含编号 —— reorder 会按章序重排）。"""
     x = x or {}
-    out = ["## 跨事件账号线索（这批低粉号还在说别的什么事）", ""]
+    out = ["## 相关线索（内容相近 · 同一批号）", ""]
     st = x.get("status")
     if st == "err":
         out.append("> 算不出来：%s。这一节缺失，不代表别的词条下没有同一批号。"
                    % (x.get("why") or "未知"))
         return "\n".join(out)
+    out.append("> 两类线索分开看：**相关词条**来自内容——帖子用词最像的其他热搜；"
+               "**账号重合**来自同一批低粉号也碰过，与这件事是否相关无关。"
+               "两类都只是线索，不是判定。")
+    out.append("")
+    out.extend(_related_lines(x.get("related") or {}))
+    out.append("")
+    out.append("### 跨事件账号重合（与这件事无关，只是同一批低粉号碰过）")
+    out.append("")
     p = x.get("pool") or {}
     out.append("> 线索，不是判定：只看**低粉号**（粉丝 <1000 且数得出来）"
                "在哪些词条下重复出现。普通同好/转发党也会出现在几个词条下 —— "
@@ -216,7 +425,7 @@ def section(x: dict) -> str:
     out.append("")
     if st == "thin":
         out.append("> 本事件族只有 **%d** 个低粉号（门槛 %d 个），池子太薄，"
-                   "这一节不做比对。低粉池：近 7 天 %s 个词条 · %s 个号。"
+                   "这一节不做账号比对。低粉池：近 7 天 %s 个词条 · %s 个号。"
                    % (int(x.get("a") or 0), MIN_A,
                       _n(p.get("n_words")), _n(p.get("n_uids"))))
         return "\n".join(out)

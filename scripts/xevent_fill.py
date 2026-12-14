@@ -1,4 +1,4 @@
-"""把「跨事件账号线索」段按当前判据重算并写回卡（零抓取，只查库）。
+"""把「相关线索」段（相关词条 + 跨事件账号重合）按当前判据重算并写回卡（零抓取，只查库）。
 
 和 `scripts/family_fill.py` 同一类问题：这一段是在 `buzz.build()` 里算的，
 `card_fill --render-only` 只重算影响段 —— 判据/段加上之后，**老卡不会自动有这一段**。
@@ -23,9 +23,14 @@ from scripts.family_fill import _norm
 from src.mongo_store import MongoStore, default_db, default_uri
 
 ROOT = Path(__file__).resolve().parent.parent
-TITLE = "跨事件账号线索"
+TITLE = "相关线索"
+OLD_TITLES = ("跨事件账号线索",)     # 2026-12-15 改名前的旧标题，重算时一并删掉
 RE_OBJ = re.compile(r"对象 \*\*(.+?)\*\*", re.M)
 RE_FAM_ID = re.compile(r"^> 事件族【.+?】（`(f:[0-9a-f]+)`）", re.M)
+
+
+def _ours(line: str) -> bool:
+    return line.startswith("## ") and (TITLE in line or any(o in line for o in OLD_TITLES))
 
 
 def cards(day: str) -> list[Path]:
@@ -40,7 +45,7 @@ def has_sec(md: str) -> bool:
 def splice(md: str, block: list[str]) -> str:
     """删掉旧的同名 H2 段，塞入 block，再按登记表重排。"""
     head, blocks = BZ._split_h2(md)
-    keep = [b for b in blocks if not (TITLE in b[0])]
+    keep = [b for b in blocks if not _ours(b[0])]
     keep.append(list(block) + [""])
     lines = list(head)
     for b in keep:
@@ -61,8 +66,10 @@ def one(db, path: Path, fams: dict, fid2key: dict, dry: bool) -> int:
         print("  = %s：已是最新" % path.name)
         return 0
     tag = "（dry）" if dry else ""
-    print("  ✓ %s：%s%s（状态 %s，候选 %d）"
-          % (path.name, TITLE, tag, x.get("status"), len(x.get("items") or [])))
+    print("  ✓ %s：%s%s（状态 %s，相关 %d，账号 %d）"
+          % (path.name, TITLE, tag, x.get("status"),
+             len((x.get("related") or {}).get("items") or []),
+             len(x.get("items") or [])))
     if not dry:
         path.write_text(out, encoding="utf-8")
     return 1

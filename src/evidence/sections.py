@@ -81,8 +81,9 @@ SECTIONS_BZ: tuple[Sec, ...] = (
         "能指认的当事人（显示名由 `buzz._RENAME` 改写成「一个人名，一个数字，一个后果」）"),
     Sec("在推什么", ("actors", "sample"), 170, "主体与利益方 / 谁受益 / 可复核账号"),
     Sec("同稿", ("dup_groups",), 180, "4-gram 包含率 ≥0.5 的号"),
-    Sec("跨事件账号线索", ("xevent",), 185,
-        "低粉号（<1000 粉）跨词条重合（`src/evidence/xevent.py`，线索不是判定，阈值见 docs/thresholds.md）"),
+    Sec("相关线索", ("xevent",), 185,
+        "内容相近的相关词条（帖子词 TF-IDF 余弦）+ 低粉号跨词条重合（`src/evidence/xevent.py`，"
+        "都是线索不是判定，阈值见 docs/thresholds.md）"),
     Sec("争论地图", ("debate",), 190, "要求/辩护两侧 + 论证链 + 在扩散的比喻"),
     Sec("解释框架", ("frameworks",), 200, "框架份额（`src/framework.py`，规则版 71%）"),
     Sec("争夺点", ("duel",), 210, "同一对象下的要求与挡回配对"),

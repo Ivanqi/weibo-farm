@@ -1,4 +1,4 @@
-"""跨事件账号线索（`src/evidence/xevent.py`，2026-12-14）。
+"""相关线索（`src/evidence/xevent.py`，2026-12-14 新增；2026-12-15 拆成内容相近 + 账号重合）。
 
 不连库：直接往 `_POOL_CACHE` 放一个合成池子（hour key 与 `pool()` 一致），
 `clue()` 走缓存路，`fams` 直接传合成族表。
@@ -92,3 +92,59 @@ def test_poisson_tail():
     assert XE._poisson_tail(1, 0.5) > 0.3
     assert XE._poisson_tail(5, 0.1) < 1e-4
     assert 0.0 <= XE._poisson_tail(3, 2.0) <= 1.0
+
+
+def _idf_uniform(by_word):
+    idf = {}
+    for ts in by_word.values():
+        for t in ts:
+            for g in XE._grams(t):
+                idf[g] = 1.0
+    return idf
+
+
+def test_related_from_keeps_content_similar_and_drops_unrelated():
+    fws = ["甘肃会宁地震"]
+    fam_posts = ["甘肃会宁地震救援 会宁地震 会宁地震 会宁地震 会宁地震"] * 3
+    by_word = {
+        "甘肃会宁地震": fam_posts,
+        "会宁地震救援现场": ["甘肃会宁地震救援 会宁地震 会宁地震 会宁地震 会宁地震 现场"] * 3,
+        # 标题共享「地震」但不是同一内容（帖子讲的是别的）
+        "地震局四级应急响应": ["应急响应 应急响应 应急响应 四级 四级 四级 响应 响应"] * 3,
+        "小米18今日发布": ["小米18今日发布 小米18今日发布 小米18今日发布"] * 3,
+    }
+    r = XE._related_from(by_word, fws, _idf_uniform(by_word))
+    ws = [i["word"] for i in r["items"]]
+    assert ws and ws[0] == "会宁地震救援现场", r
+    assert "地震局四级应急响应" not in ws, r
+    assert "小米18今日发布" not in ws, r
+    assert r["items"][0]["why"], r["items"][0]
+    assert r["scanned"] >= 2, r
+
+
+def test_related_from_cos_below_threshold_is_dropped():
+    fws = ["甘肃会宁地震"]
+    by_word = {
+        "甘肃会宁地震": ["甘肃会宁地震救援 会宁地震 会宁地震 会宁地震 会宁地震"] * 3,
+        "地震局四级应急响应": ["应急响应 应急响应 应急响应 四级 四级 四级 地震 地震 地震"] * 3,
+    }
+    r = XE._related_from(by_word, fws, _idf_uniform(by_word), min_cos=0.2)
+    assert all(i["word"] != "地震局四级应急响应" for i in r["items"]), r
+
+
+def test_section_prints_both_subsections():
+    x = {"status": "ok", "a": 6, "scanned": 1, "above": 0, "items": [],
+         "fam_words": 1, "top_shared": 0, "pool": {"n_words": 1, "n_uids": 1},
+         "related": {"status": "ok", "scanned": 10, "n_posts": 2926,
+                     "items": [{"word": "会宁地震救援现场", "cos": 0.3, "n": 5,
+                                "why": ["会宁", "地震"]}]}}
+    s = XE.section(x)
+    assert "相关词条" in s and "账号重合" in s, s
+    assert "与这件事无关" in s and "内容相近" in s, s
+    assert "会宁地震救援现场" in s and "0.30" in s, s
+
+
+def test_section_related_err_is_printed_not_blank():
+    s = XE.section({"status": "ok", "a": 0, "items": [],
+                    "related": {"status": "err", "why": "NoDB"}})
+    assert "算不出来" in s and "NoDB" in s, s
