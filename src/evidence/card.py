@@ -727,6 +727,78 @@ def _chg_note(f: Path, out: Path, text: str) -> str:
         return "-"
 
 
+# ---------- 索引摘要（2026-12-14 用户：buzz 卡在索引里加「曝光强度一句话」
+#            与「情绪结构：评论/转发条数 · 对立指数」） ----------
+# 这两列**从卡片正文读回来**，不重算：rebuild_index 不碰库，它的职责是
+# 「磁盘上这张卡自己说了什么」；数值仍由 impact.render / reactions.mood_block
+# 那一份实现算出（R4）。格式耦合由 tests/test_index_brief.py 钉住 ——
+# 改那两个渲染器的表格行时要一起改这里的正则。
+def _sec_of(md: str, name: str) -> str:
+    """标题含 name 的那一段正文（到下一个同级或更高级标题为止）。"""
+    m = re.search(r"^(#{1,6})[^\n]*?" + re.escape(name) + r"[^\n]*$", md, re.M)
+    if not m:
+        return ""
+    lvl = len(m.group(1))
+    rest = md[m.end():]
+    nxt = re.search(r"^#{1,%d}\s" % lvl, rest, re.M)
+    return rest[:nxt.start()] if nxt else rest
+
+
+def _exposure_brief(md: str) -> str:
+    """§曝光强度 的一句话（位次中位 · 在榜多久 · 在榜几张 · 是否还在榜 · 一小时前瞻）。"""
+    sec = _sec_of(md, "曝光强度")
+    if not sec:
+        return "-"
+    if "没有这个词的位次快照" in sec:
+        return "近 48 小时无位次快照"
+    mk = re.search(r"\|\s*位次中位数\s*\|\s*\*\*第\s*(\d+)\s*名\*\*", sec)
+    msp = re.search(r"\|\s*首末相接跨度\s*\|\s*\*\*([\d.]+)\s*小时\*\*", sec)
+    mpr = re.search(r"\|\s*真正在榜\s*\|\s*\*\*(\d+)/(\d+)\s*张\*\*", sec)
+    mon = re.search(r"\|\s*现在还在一张快照里吗\s*\|\s*(\*\*在\*\*|不在)", sec)
+    mfa = re.search(r"\|\s*再过\s*\d+\s*分钟仍在榜\s*\|\s*\*\*\s*(\d+)%\s*\*\*", sec)
+    parts = []
+    if mk:
+        parts.append("位次中位第 %s 名" % mk.group(1))
+    if msp:
+        parts.append("在榜 %s 小时" % msp.group(1))
+    elif "首末相接跨度" in sec:
+        parts.append("仅 1 张快照（持续不可算）")
+    if mpr:
+        n, g = int(mpr.group(1)), int(mpr.group(2))
+        parts.append("%d/%d 张" % (n, g) if not g else "%d/%d 张（%.1f%%）" % (n, g, 100.0 * n / g))
+    _on = None
+    if mon:
+        _on = "**在**" in mon.group(1)
+        parts.append("仍在榜" if _on else "已掉榜")
+    # 前瞻只在「此刻还在榜」时才有意义（已掉榜的词条再印「1 小时后仍在榜」会自相矛盾）
+    if mfa and _on:
+        parts.append("1 小时后仍在榜 %s%%" % mfa.group(1))
+    return " · ".join(parts) if parts else "-"
+
+
+def _mood_brief(md: str) -> str:
+    """§情绪结构 的一句话：用的是哪批文字、几条、对立指数（0=一边倒，0.5=势均力敌）。"""
+    m = re.search(r"^(#{1,6})\s+情绪结构（([^）\n]+)）", md, re.M)
+    if not m:
+        return "-"
+    arg = m.group(2).strip()
+    sec = _sec_of(md, "情绪结构")
+    mm = re.match(r"^(.*?)\s+(\d+)\s*条$", arg)
+    if mm:
+        label = (mm.group(1) or "").strip() or "样本"
+        mo = re.search(r"\|\s*对立指数\s*\|\s*([0-9.]+)", sec)
+        return "%s %s 条%s" % (label, mm.group(2),
+                               (" · 对立指数 %s" % mo.group(1)) if mo else "")
+    n = re.search(r"只有\s*(\d+)\s*条可判文本", sec) or re.search(r"样本\s*(\d+)\s*条", sec)
+    if arg == "样本不足":
+        return "样本不足（%s 条可判文本）" % (n.group(1) if n else "?")
+    if arg == "不给比例":
+        r = re.search(r"只有\s*([\d.]+)%", sec)
+        return "%s 条（表态率 %s%%，不给比例）" % (
+            n.group(1) if n else "?", r.group(1) if r else "?")
+    return arg
+
+
 def rebuild_index(day: str | None = None) -> Path:
     """按目录里实际存在的卡片重写 index.md（表格由文件自己说了算，不由追加顺序决定）。
 
@@ -753,7 +825,13 @@ def rebuild_index(day: str | None = None) -> Path:
         at = m_o.group(2) if m_o else "-"
         verd = m_v.group(1) if m_v else "-"
         scale = (m_v.group(2) or "-").strip() if m_v else "-"
-        rows.append((at, obj, verd, scale, _rel, _chg_note(f, out, text)))
+        # buzz 卡的「规模」列换成曝光强度一句话；再给 buzz 加一列情绪结构摘要
+        # （2026-12-14 用户要求）。spam/claim 卡没有这两段，留「-」。
+        _is_bz = _rel.startswith("buzz/")
+        if _is_bz:
+            scale = _exposure_brief(text)
+        mood = _mood_brief(text) if _is_bz else "-"
+        rows.append((at, obj, verd, scale, mood, _rel, _chg_note(f, out, text)))
     rows.sort()
     head = (
         "# 今日证据卡索引\n\n"
@@ -762,11 +840,17 @@ def rebuild_index(day: str | None = None) -> Path:
         "「与上次相比」这列是 B 项（2026-12-10）：没有这列时，读者只能按"
         "「今天出了几张卡」估覆盖，而卡片按天落盘、内容常常与前一日逐字相同 ——"
         "**卡数不是覆盖数**。\n\n"
-        "| 时刻 | 对象 | 结论 | 规模 | 与上次相比 | 卡片 |\n|---|---|---|---|---|---|\n"
+        "buzz 卡的「规模 / 曝光强度」一句话取自卡内 §曝光强度（位次中位 · 在榜时长 · "
+        "在榜张数 · 是否仍在榜）；「情绪结构」取自卡内 §情绪结构"
+        "（用的是哪批文字、可判文本条数、对立指数 —— **0 = 一边倒，0.5 = 势均力敌**）。"
+        "两列都从卡片正文读回，不重算。\n\n"
+        "| 时刻 | 对象 | 结论 | 规模 / 曝光强度 | 情绪结构 | 与上次相比 | 卡片 |\n"
+        "|---|---|---|---|---|---|---|\n"
     )
     body = "".join(
-        "| %s | %s | %s | %s | %s | [%s](%s) |\n" % (a, o, v, sc, ch, n, n)
-        for a, o, v, sc, n, ch in rows
+        "| %s | %s | %s | %s | %s | %s | [%s](%s) |\n"
+        % (a, o, v, sc, mo_, ch, n, n)
+        for a, o, v, sc, mo_, n, ch in rows
     )
     rep = []
     _bad = 0
