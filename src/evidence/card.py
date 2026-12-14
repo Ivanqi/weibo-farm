@@ -629,6 +629,12 @@ def diff_note(old_md: str, new_md: str, when: str = "", rev: int = 0) -> str:
 
 _OBJ = re.compile(r"对象 \*\*(.+?)\*\* · 抓取时刻 \*\*(.+?)\*\*")
 _VD = re.compile(r"> 结论（词表口径）：\*\*(.+?)\*\*(?: · 规模 (.+))?$", re.M)
+# 卡里的「事件族」行（src/eventfamily.py::lines 产出）：
+#   > 事件族【山东地震】（`f:5c7f9562`）当时第 **6 / 8** 个词条 —— …
+_FAM = re.compile(r"^> 事件族【(.+?)】（`(f:[0-9a-f]+)`）", re.M)
+# 索引表的表头（每个分组一张表都要带，否则 markdown 不成表）
+_TBL_HEAD = ("| 时刻 | 对象 | 结论 | 规模 / 曝光强度 | 情绪结构 | 与上次相比 | 卡片 |\n"
+             "|---|---|---|---|---|---|---|\n")
 
 # 判断「同一条证据」时要剔除的行：随观察时刻/窗口长大的那些，不是证据。
 _CLAIM_DROP = re.compile(
@@ -831,8 +837,30 @@ def rebuild_index(day: str | None = None) -> Path:
         if _is_bz:
             scale = _exposure_brief(text)
         mood = _mood_brief(text) if _is_bz else "-"
-        rows.append((at, obj, verd, scale, mood, _rel, _chg_note(f, out, text)))
-    rows.sort()
+        # 事件族（卡内族行）用于分组：同一件事的词条归到一张表，读者才不会把
+        # 同一件事的 6 个词条当成 6 件不同的事读（2026-12-14 用户要求）。
+        _mf = _FAM.search(text) if _is_bz else None
+        fam = (_mf.group(2), _mf.group(1)) if _mf else None
+        rows.append((at, obj, verd, scale, mood, _rel, _chg_note(f, out, text), fam))
+    rows.sort(key=lambda r: r[:7])
+    _groups: dict = {}
+    for _r in rows:
+        if _r[7]:
+            _groups.setdefault(_r[7][0], []).append(_r)
+    # 只有「当日 ≥2 张卡」的族才成组：单张卡的族对读者来说与「没有族」无区别，
+    # 给每张卡都套一个分组标题只会把表切碎。
+    _big = sorted(
+        [(fid, rs[0][7][1], rs) for fid, rs in _groups.items() if len(rs) >= 2],
+        key=lambda x: (-len(x[2]), x[2][0][0], x[0]))
+    _in_big = {fid for fid, _, _ in _big}
+    rest = [r for r in rows if not (r[7] and r[7][0] in _in_big)]
+
+    def _tbl(rs):
+        return _TBL_HEAD + "".join(
+            "| %s | %s | %s | %s | %s | %s | [%s](%s) |\n"
+            % (a, o, v, sc, mo_, ch, n, n)
+            for a, o, v, sc, mo_, n, ch, *_ in rs)
+
     head = (
         "# 今日证据卡索引\n\n"
         "一次抓取只是一次快照；**未命中的卡也在这里**——它们是负样本，"
@@ -844,14 +872,21 @@ def rebuild_index(day: str | None = None) -> Path:
         "在榜张数 · 是否仍在榜）；「情绪结构」取自卡内 §情绪结构"
         "（用的是哪批文字、可判文本条数、对立指数 —— **0 = 一边倒，0.5 = 势均力敌**）。"
         "两列都从卡片正文读回，不重算。\n\n"
-        "| 时刻 | 对象 | 结论 | 规模 / 曝光强度 | 情绪结构 | 与上次相比 | 卡片 |\n"
-        "|---|---|---|---|---|---|---|\n"
+        "同一件事的词条（卡内「事件族」行标着同一个 `f:…` 族标识）当日 ≥2 张卡时"
+        "归到「按事件分组」下的同一张表；其余卡片（单张卡的族、没有族的）在最后的"
+        "「其余」表里。\n\n"
     )
-    body = "".join(
-        "| %s | %s | %s | %s | %s | %s | [%s](%s) |\n"
-        % (a, o, v, sc, mo_, ch, n, n)
-        for a, o, v, sc, mo_, n, ch in rows
-    )
+    body = ""
+    if _big:
+        body += "## 按事件分组\n\n"
+        for _fid, _fname, _rs in _big:
+            body += "### 事件族【%s】（`%s`）· %d 张卡\n\n" % (
+                _fname, _fid, len(_rs))
+            body += _tbl(_rs) + "\n"
+        if rest:
+            body += "## 其余（单张卡的族 / 未成族）\n\n"
+    if rest:
+        body += _tbl(rest)
     rep = []
     _bad = 0
     rf = _repeats_file(out)

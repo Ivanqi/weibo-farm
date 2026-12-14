@@ -556,10 +556,11 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
 
     # 事件族（2026-12-05）：词条是切片，一条事件会被切成几十个词条
     _fam = None
+    _kw0 = str(d.get("kw") or d.get("word") or d.get("subject") or "")
+    _f = None
     try:
         from src import eventfamily as EF
         if db is not None:
-            _kw0 = str(d.get("kw") or d.get("word") or d.get("subject") or "")
             _f = EF.family_of(db, _kw0)
             if _f:
                 _fam = {"lines": EF.lines(_f, _kw0), "key": _f[0],
@@ -567,6 +568,19 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
     except Exception as e:                     # noqa: BLE001
         print("  [buzz] 事件族失败：%r" % (e,))
         _safe.skip('buzz.py:467', e)
+
+    # 跨事件账号线索（2026-12-14）：这批低粉号还在哪些别的词条下出现。
+    # 线索不是判定；算不出来印「算不出来」而不是静默消失（R2/R7）。
+    _xev: dict = {}
+    try:
+        from src.evidence import xevent as _XE
+        if db is not None and _kw0:
+            _xev = _XE.clue(db, _kw0, fam_key=(_f[0] if _f else None),
+                            fams=EF._LAST.get("fams"))
+    except Exception as e:                     # noqa: BLE001
+        print("  [buzz] 跨事件账号线索失败：%r" % (e,))
+        _safe.skip('buzz.xevent', e)
+        _xev = {"status": "err", "why": type(e).__name__, "items": []}
 
 
     # 因果假设账本（零请求，只用本卡全样本）：把"有人在说的因果"按假设分组，
@@ -792,6 +806,9 @@ def build(d: dict, db=None, spread: dict | None = None, demog: dict | None = Non
         # 所有 buzz 卡都静默没有这一段（段秩序表里它在、数据没人算）。现在在 build 里算，
         # 所有调用方都拿到；算不出来返回 {} —— 渲染端会印「没有样本」而不是空表。
         "coord": _coord,
+        # 跨事件账号线索（2026-12-14）：这批低粉号还在哪些别的词条下出现
+        # （`src/evidence/xevent.py`；线索不是判定，阈值见 docs/thresholds.md）。
+        "xevent": _xev,
     }
 
     # 卡段登记表对账（R52）：段读了但这里没产出的键，过去是**静默变空**的那种
@@ -983,6 +1000,19 @@ def render(c: dict, contrast: str = "") -> str:
         from src import safe as _sf
         _sf.skip(__file__, e)       # 计数（R21）：段消失要能在日报里看见
         print("  [buzz] 切分统计渲染失败：%r" % (e,))
+    # 跨事件账号线索（2026-12-14）：这批低粉号还在哪些别的词条下出现（线索不是判定）
+    try:
+        _xe = c.get("xevent")
+        if _xe:
+            from src.evidence import xevent as _XE
+            _xs = _XE.section(_xe)
+            if _xs:
+                A("")
+                A(_xs)
+    except Exception as e:                                   # noqa: BLE001
+        from src import safe as _sfxe
+        _sfxe.skip(__file__, e)
+        print("  [buzz] 跨事件账号线索渲染失败：%r" % (e,))
     # 水军总闸（六信号 + 一个总闸，与 det_spam 同一套判据）——
     # buzz 自己的判定是「这个词条是不是被组织化推送」，这里补一句「过没过水军闸」，
     # 免得读者要自己去 spam 卡里找（2026-11-30 用户问「buzz 也遵循六信号吗」）。

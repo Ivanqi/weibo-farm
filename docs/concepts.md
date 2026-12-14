@@ -6,6 +6,7 @@
 
 | 概念 | 唯一实现 | 说明 / 允许的调用方式 |
 |---|---|---|
+| 跨事件账号线索 | `src/evidence/xevent.py::clue` | 本族低粉号（<1000 粉）并集 vs 别的词条低粉号，度校正 `E=|A||B|S2/E_total²`，门槛 `shared≥3`、`|B|≥5`，`lift≥2`；**线索不是判定**，thresholds.md 有全库分布；`buzz.build` 产出 `xevent`，`render` 印段 |
 | 事件时间 / 处理时间 | `src/times.py`（`pub_ts` / `seen_ts` / `ts_of`） | 库字段可能是 float、`"1796896541.5"`、BSON datetime、微博 `when` 串。**不要自己 `strptime`**；`cohort.ts_of`、`livetimeline.parse_time` 自 2026-12-12 起委托这里 |
 | 微博时间串解析（→ datetime） | `src/mongo_store.py::parse_when` | 返回 **CST aware**（2026-12-12 修）；只给需要 datetime 对象的地方用，要 epoch 用 `times.ts_of` |
 | 令牌桶 / 限速 | `src/ratelimit.py` | 车道名见 `LANES`；跨进程状态在 `data/.ratelimit.json`；交互式补料用 `burst()`（R45） |
