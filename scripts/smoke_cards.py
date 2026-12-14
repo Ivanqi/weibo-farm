@@ -107,7 +107,10 @@ def main() -> int:
                "chars": len(body), "missing": miss}
         out.append(rec)
         # 「今天没有够格的说法」是合法结果（claim 要求 ≥3 号同稿），不是故障：
-        if rc == 0 and not card and any(k in txt for k in ("没有", "候选 0", "0 张", "跳过")):
+        # scripts/evidence.py 在窗口里没有判定行时 return 1 并印「最近 N 个检测日里没有「X」的判定行」，
+        # 新的一天刚开头还没跑出数据时会出现（2026-12-15 00:33 踩到），这不是卡坏了。
+        _nodata = "个检测日里没有" in txt
+        if (rc == 0 or _nodata) and not card and any(k in txt for k in ("没有", "候选 0", "0 张", "跳过")):
             rec["skip"] = "无候选（合法）"     # rec 已在上方 append 过，别重复
             continue
         # rc≠0（多为超时）但卡写出来了、段落齐 → 记为 warn，不算失败：
