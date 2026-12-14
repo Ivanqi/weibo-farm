@@ -232,6 +232,51 @@ def _bigram_set(s: str) -> set[str]:
     return {s[i:i + 2] for i in range(len(s) - 1)}
 
 
+def _generic_frags() -> set[str]:
+    """泛词（事件类型/动作/角色）里的双字片段 —— 不能当「同一件事」的词形证据。
+
+    2026-12-15 实测：词条「发布会」（本身就是泛词）与「vivo发布会」「甘肃发布会为
+    地震遇难者默哀」共享「发布」「布会」两个双字，_link_ok 第一路（shared≥1 且
+    共现≥2）直接放行，把 vivo S70 族和会宁 5.8 级地震族焊成一个 60 条巨族。
+    共享词形这条路的原意是「同一件事的标题换主角，**名字**还在」——泛词不是名字。
+    词表复用本模块已有的 STOP/GENERIC/ROLE_NOUNS/ACTION_NOUNS、lexicon.GENERIC
+    与 buckets 的民生类别词（地震/台风/洪水/火灾/交通事故/救援/遇难——灾难和公共
+    事件的**类型**不是名字：两个不同城市的地震不能因为都叫「地震」就并族）
+    （R4：同一份判定只有一处），这里只把它们摊成双字集合。
+    """
+    out: set[str] = set()
+    for s in (STOP | GENERIC | ROLE_NOUNS | ACTION_NOUNS):
+        out |= _bigram_set(s)
+    try:
+        from src.lexicon import GENERIC as _LXG
+        for s in _LXG:
+            out |= _bigram_set(s)
+    except Exception:                           # noqa: BLE001  词表缺失不阻断建图
+        pass
+    try:
+        from src.buckets import BUCKETS as _BK
+        for s in _BK.get("民生", ()):
+            out |= _bigram_set(s)
+    except Exception:                           # noqa: BLE001  词表缺失不阻断建图
+        pass
+    return out
+
+
+_GENERIC_FRAGS = _generic_frags()
+
+
+def _bigram_set_content(s: str) -> set[str]:
+    """只留有效的双字片段（去掉泛词片段与纯数字片段）。空集 = 没有可用的词形证据。
+
+    纯数字片段（`70` 来自 `vivo S70` 与 `花370万…`）也不是名字：数字是数量，
+    不是参与者。2026-12-15 实测 vivo S70 ↔ 花370万买机器人裁掉工人系假新闻
+    就只靠共享「70」+ 共现 4 次连上（`_tag_edges` 的边 [4, [...], 1, 0]）。
+    只丢**纯数字**：`S7`/`3D` 这类带字母的型号片段仍是名字的一部分（实测整
+    掉「含数字即丢」会把 `莎头混双夺冠` 的召回从 15/16 打到 11/16）。
+    """
+    return {g for g in (_bigram_set(s) - _GENERIC_FRAGS) if not g.isdigit()}
+
+
 def _tag_index(db, words: set[str], days: float = DAYS) -> tuple[dict, dict, dict]:
     """→ (per_word{word: Counter(tag)}, df{tag: set(word)}, n{word: 帖数})。
 
@@ -278,7 +323,7 @@ def _tag_edges(per: dict, df: dict, words: set[str]) -> dict[str, dict]:
     平台活动标签（df > PLATFORM_TAG_DF）一律不用 —— 它们出现在任何事件里。
     """
     edges: dict[str, dict] = defaultdict(dict)
-    big = {w: _bigram_set(w) for w in words}
+    big = {w: _bigram_set_content(w) for w in words}
 
     def _add(a, b, w, tag):
         if a == b or w < MIN_CO_TAG:
@@ -345,7 +390,7 @@ def _anchor_of(word: str, edges: dict, n: dict) -> tuple[str, list, int]:
     cands = []
     for b, (w, tags) in (edges.get(word) or {}).items():
         back = (edges.get(b) or {}).get(word, [0, []])[0]
-        shared = len(_bigram_set(word) & _bigram_set(b))
+        shared = len(_bigram_set_content(word) & _bigram_set_content(b))
         cands.append((w + back, shared, n.get(b, 0), b, tags, w))
     if not cands:
         return "", [], 0

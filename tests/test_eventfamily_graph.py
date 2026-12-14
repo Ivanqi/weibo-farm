@@ -98,3 +98,51 @@ def test_link_rule_thresholds():
     assert EF._link_ok([4, ["a", "b"], 0, 2])     # 无词形共享，但 2 个相关标签
     assert not EF._link_ok([1, ["x"], 2, 0])      # 共现只有 1 次
     assert not EF._link_ok([9, ["a"], 0, 1])      # 无词形、相关标签只有 1 个
+
+
+def test_generic_word_bridge_does_not_link():
+    """2026-12-15 事故：泛词词条「发布会」靠共享片段「发布/布会」把
+    vivo S70 族与甘肃会宁 5.8 级地震族焊成一个 60 条巨族（索引里
+    「事件族【vivo S70】」下挂着「会宁5.8级地震61遇难121伤」）。
+    泛词不是名字 → 这条边不许成立；两端的同事件边（vivo↔vivo发布会）仍成立。"""
+    tagmap = {
+        "发布会": {"vivo发布会": 5},
+        "vivo发布会": {"发布会": 5, "vivo S70": 5},
+        "vivo S70": {"vivo发布会": 5},
+        "甘肃发布会为地震遇难者默哀": {"会宁5.8级地震发布会": 5},
+        "会宁5.8级地震61遇难121伤": {"会宁5.8级地震发布会": 5},
+    }
+    per, df, n = _index(tagmap)
+    edges = EF._tag_edges(per, df, set(tagmap))
+    for b in ("vivo发布会", "甘肃发布会为地震遇难者默哀"):
+        v = (edges.get("发布会") or {}).get(b)
+        assert not (v and EF._link_ok(v)), (b, v)
+    v = (edges.get("vivo S70") or {}).get("vivo发布会")
+    assert v and EF._link_ok(v), v
+
+
+def test_digit_bigram_does_not_link():
+    """纯数字片段不是名字：vivo S70 ↔ 花370万… 只共享「70」，共现 5 次 → 不放行。"""
+    tagmap = {
+        "vivo S70": {"大熊猫展示竹子的专业吃法": 5},
+        "花370万买机器人裁掉工人系假新闻": {"大熊猫展示竹子的专业吃法": 5},
+    }
+    per, df, n = _index(tagmap)
+    edges = EF._tag_edges(per, df, set(tagmap))
+    v = (edges.get("vivo S70") or {}).get("花370万买机器人裁掉工人系假新闻")
+    assert not (v and EF._link_ok(v)), v
+
+
+def test_event_type_word_does_not_link():
+    """事件类型词「地震」不是参与者：山东地震与会宁 5.8 级地震只共享「地震」→ 不放行。"""
+    tagmap = {
+        "山东地震": {"地震应急响应": 5},
+        "会宁5.8级地震61遇难121伤": {"地震应急响应": 5},
+    }
+    per, df, n = _index(tagmap)
+    edges = EF._tag_edges(per, df, set(tagmap))
+    v = (edges.get("山东地震") or {}).get("会宁5.8级地震61遇难121伤")
+    assert v and not EF._link_ok(v), v
+    assert EF._bigram_set_content("发布会") == set()
+    assert "地震" not in EF._bigram_set_content("山东地震")
+    assert "70" not in EF._bigram_set_content("vivo S70")

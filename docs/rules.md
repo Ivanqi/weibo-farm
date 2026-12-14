@@ -717,3 +717,20 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    `--audit` 对账；`scripts/causal_fill.py`）。`WF_FILL_FULL_REBUILD=1 … card_fill --rebuild`
    走 `scripts.evidence_buzz --word`，会按当前时间写卡（写到今天而不是原日目录），
    刷新旧日卡别用它；`--render-only` 只换影响段、更不碰因果段。
+
+## R58 共享词形不是「同一件事」的证据：只算名字，不算泛词/类型词/纯数字（2026-12-15）
+
+**事故**：20261215 的事件分组里「事件族【vivo S70】」下挂着
+「会宁5.8级地震61遇难121伤」。`_link_ok` 的共享词形路吃的是全部双字片段：
+泛词词条「发布会」靠「发布」「布会」连上 `vivo发布会` 与 `甘肃发布会为地震遇难者默哀`，
+把 vivo 簇和地震簇焊成一个 60 条巨族；「地震」也把不同城市的地震并族，
+纯数字「70」把 `vivo S70` 与 `花370万…` 连上。
+
+判据：
+1. 共享词形只认「名字」：`_bigram_set_content` = 双字片段去掉 `_GENERIC_FRAGS`
+   （STOP/GENERIC/ROLE_NOUNS/ACTION_NOUNS + `lexicon.GENERIC` + `buckets.BUCKETS["民生"]`）
+   与**纯数字**片段（`g.isdigit()`）。只丢纯数字：含数字的型号片段（`S7`）是名字的一部分。
+2. 改词表/判据后必须跑 `scripts.eval_event_family --days 3 --min-posts 4` 看精确率/召回，
+   数字写进 `docs/thresholds.md`（R5）；抓 `tests/test_eventfamily_graph.py` 的桥/数字/类型词用例。
+3. 族行是出卡时预算的：改完跑 `scripts/family_fill --day YYYYMMDD` 刷旧卡，再
+   `card.rebuild_index(YYYYMMDD)` 重出索引（与 R56 同一个「段不会自己变」的坑）。
