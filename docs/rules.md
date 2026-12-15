@@ -776,7 +776,36 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    文案写「个人号跨号同稿长文」，不写「水军已确认」。
 4. 复用 `cohort._dup_text_groups(..., full=True)`，不另写查重；`full=True` 归集全部 uids
    （原来的 `uids` 只留前 10，大组会被截断）。
-5. 判据改完跑 judge 口径的全库零分布（`fresh` + `split_noise` 后再 `_soft_groups`），数字写
-   `docs/thresholds.md`；跑 `tests._runner soft_spam spam cohort` 与 `preflight --full`；
-   旧 spam 行没有 `detail.soft` 的，用 `scripts.rejudge --day --topic --module spam --write` 重判
-   后 `scripts/evidence` 出卡才带「软水军」行（与 R56 同一个「段不会自己变」的坑）。
+5. 判据改完跑 judge 口径的全库零分布（无跨月旧帖时 `fresh` + `split_noise` 后再 `_soft_groups`；
+   跨月场景见 R61，须在 `fresh` 前算），数字写 `docs/thresholds.md`；跑 `tests._runner soft_spam spam cohort`
+   与 `preflight --full`；旧 spam 行没有 `detail.soft` 的，用 `scripts.rejudge --day --topic --module spam --write`
+   重判后 `scripts/evidence` 出卡才带「软水军」行（与 R56 同一个「段不会自己变」的坑）。
+
+## R61 跨月同文要留旧帖：软水军在 fresh 前算，非热搜故事按需入口（2026-12-15）
+
+**事故**：`_judge_impl` 先 `fresh(rows)` 丢 >168h 旧帖，只留近窗；跨月同稿组被拆开，
+`judge` 报「证据过期：最近的帖在 44 小时前（上限 168 小时），近窗内只 1 帖」。
+另：12-14「1000 日元」故事的两条 381 字长文原文都没进 `monitor.posts` / `hot_posts`,
+`hot_posts` 该话题只有 9 条短评 → `det_spam.judgeable` 直接判「样本太薄」，
+软水军判据再好也看不到。
+
+判据：
+1. `_soft_groups(_all_rows)` 在 `fresh()` **之前**算；`sf.hit` 时 `rows` 保留全量原始样本，
+   并跳过「样本不足 / 证据过期」两条早退（近窗只剩 1 帖也要判）。无跨月旧帖时结果与旧口径一致。
+2. 跨月属性由 `cohort._dup_text_groups(full=True)` 每组给出 `oldest_ts / newest_ts / span_h /
+   n_months / cross_month`（`times.pub_ts`、自然月按 CST、`cross_month = n_months >= 2`）；
+   `det_spam._soft_groups` 汇总 `n_cross_month`；verdict 在 `n_cross_month > 0` 时写
+   「软水军（个人号跨月同稿长文）」，判据表加「跨月 N 组」。字段进
+   `scripts/mongo_schema.py` FIELD_DOC（`detail.soft.n_cross_month` / `groups[].*`）。
+3. 非热搜故事入口 `scripts/story_scan.py`（只按需触发，不进常驻循环）：URL/mid →
+   `status_show` 取全文（含 `retweeted_status` 链）→ 用正文派生 topic/关键词 →
+   `client.search`（综合 + 实时）逐条补 `isLongText` 长文 → `db.add_posts` →
+   `detect_all(["spam"])` 写 `spam.<day>` → 命中才调 `scripts.evidence` 出既有 subject 卡。
+   不新增卡型（延续 R60）。
+4. 文本用 `plain_text` 不用 HTML；`verified_type` / `followers` 缺失不写 0（`nums.to_int` +
+   `_opt_int` 的语义，沿用 R7/R59）；`搜索` 返回的 `text` 是截断版，长文必须逐条 `status_show` 补全。
+   卡面 dup 锚点证据表只留正文包含锚点片段（4-gram 覆盖率 ≥0.40）的帖，不再用
+   `uid in uids or sim` 兜进该号所有旧帖（旧口径把 11 月旧帖印进同稿证据、跨度 646.3h）。
+5. 单测 `tests/test_story_scan.py` 5 项 + `tests._runner story_scan soft_spam spam cohort`；
+   判据改完跑 `preflight --full`；旧 spam 行要 `scripts.rejudge --day --topic --module spam --write`
+   才带 `detail.soft.n_cross_month`。

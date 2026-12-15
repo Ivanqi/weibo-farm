@@ -518,4 +518,42 @@ section 文案含「线索，不是判定」 / 相关词条命中内容相近且
 `"$PY" -m scripts.rejudge --day YYYYMMDD --topic 彩礼 --module spam --write` 重判该话题后，
 `scripts/evidence` 出卡即带「软水军」行；`days`/`week` 级全量扫描口径同 §软水军零分布。
 
+### 跨月同文指纹（2026-12-15 追加，`cohort._dup_text_groups` + `det_spam._soft_groups`）
+
+**场景**：热搜窗口只看近 168 小时（按 `fetched_at` 进 `posts_of`），非热搜的长故事帖
+进不了样本；「3 月的故事 12 月再发一遍」在 spam 判据里永远判不出来（12-14「1000 日元」
+两份 381 字长文的两条原文都不在 `monitor.posts` / `hot_posts`）。
+
+**口径**
+- `cohort._dup_text_groups(..., full=True)` 的每组补 `oldest_ts / newest_ts / span_h /
+  n_months / cross_month`：时间取组内帖的 `times.pub_ts`（发布时刻，不是抓取时刻），
+  自然月按 **CST** 切，`cross_month = (n_months >= 2)`。
+- `det_spam._soft_groups` 在 `fresh()` **之前**按原始样本（含 >168h 旧帖）算同稿组；
+  `sf.hit` 时 `_judge_impl` 保留全量样本判其余信号，并跳过「样本不足 / 证据过期」两条早退
+  （近窗只剩 1 帖时也要判）。组字段 `cross_month / span_h / oldest_ts / newest_ts / n_months`
+  原样进 `detail.soft.groups`，顶层加 `detail.soft.n_cross_month`（跨月组数）。
+- verdict 分档：`n_cross_month > 0` → 「软水军（个人号跨月同稿长文）」，否则原
+  「软水军（个人号跨号同稿长文）」；卡面判据行多一段「· 跨月 N 组」。
+- 非热搜入口 `scripts/story_scan.py`：给一条微博 URL（或 mid）→ `status_show` 取全文
+  （含 `retweeted_status` 链，`plain_text` 层）→ 从正文派生 topic/关键词 →
+  `client.search`（综合 + 实时）逐条补长文 → `db.add_posts` → `detect_all(["spam"])`
+  写 `spam.<day>` → 命中才调 `scripts.evidence` 出既有 subject 卡（不新增卡型）。
+- 锚点证据表（`subject.build` dup 锚点）：只留「正文包含锚点片段（4-gram 覆盖率 ≥0.40）」
+  的帖，不再用 `uid in uids or sim` 把两号的全部旧帖印进来（实测旧表把 11 月旧帖印入、
+  跨度 646.3h；修正后 2 条、3.4h）。锚点片段 50 字对 381 字正文的全篇 Jaccard 仅 ≈0.11，
+  不能用 Jaccard。
+
+**零分布 / 实测**：库内无 3 月原帖（3 月 `posts` 仅 274 条），跨月字段靠单测合成
+（3-15 与 12-14 两行同稿）验证。2026-12-15 19:56 真实 URL 实跑
+`story_scan --url "https://weibo.com/2125646901/5376288842057928"`：抓到 6 帖、新入库 6、
+该议题有效样本 2 帖；判定「软水军（个人号跨号同稿长文）」0.5 / `sync.soft`；
+卡 `article/evidence/20261215/spam/subject-日本小女孩偷偷塞给中国游客1000日元-spam.md`
+（12-14 两份长文，`cross_month=False`，3 月原帖搜不到）。
+**测试**：`tests/test_story_scan.py` 5 项（mid 解析 / topic 派生与字段语义 /
+同稿链去重+补全文 / 跨月同稿 verdict / 判据表「跨月 1 组」）；`tests._runner story_scan
+soft_spam spam cohort` 25 通过。
+**固定动作**：判据改完跑 `tests._runner story_scan soft_spam spam cohort` 与 `preflight --full`；
+旧 spam 行没有 `detail.soft.n_cross_month`，重判（`scripts.rejudge --day --topic --module spam --write`）
+后才在卡上出现「跨月」。`scripts/story_scan` 默认会被限速 lane 约束，按需跑，不进常驻循环。
+
 

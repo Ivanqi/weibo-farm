@@ -532,13 +532,16 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
     # 这类案子**没有原始帖**，所以「锚点」是一段文本 + 那批号；证据帖取「发过这段的那批号」。
     if not seed_mid and a_kind == "dup" and anc_raw.get("text"):
         _txt = str(anc_raw.get("text") or "").strip()
-        _uids = {str(u) for u in (anc_raw.get("uids") or [])}
         _sh = CL.shingles(CL.norm(_txt))
-        def _sim(p):                       # 同一段话的判据：4-gram Jaccard ≥0.45
+        # 2026-12-15：锚点 text 只是同稿组正文的前 50 字，4-gram 的全篇 Jaccard
+        # 会被长文稀释（50 字片段对 381 字正文 ≈0.11），旧条件 `uid in _uids or _sim(p)`
+        # 实际把「这两个号在本窗口发的所有帖」都算成同稿证据（实测把 11 月旧帖也印进表，
+        # 跨度显示 646 小时）。改判**锚点片段被正文包含**（4-gram 覆盖率 ≥0.40），
+        # 且只留真正同稿的帖。
+        def _sim(p):                       # 锚点片段是否落在帖文里（不是全篇 Jaccard）
             a = CL.shingles(CL.norm(str(p.get("text") or "")))
-            return bool(a and _sh) and len(a & _sh) / max(1, len(a | _sh)) >= 0.45
-        _hit = [p for p in batch_posts
-                if str(p.get("uid") or "") in _uids or _sim(p)]
+            return bool(a and _sh) and len(a & _sh) / max(1, len(_sh)) >= 0.40
+        _hit = [p for p in batch_posts if _sim(p)]
         anchor = {
             "kind": "dup", "seed": "", "text": _txt,
             "uids": [str(u) for u in (anc_raw.get("uids") or [])],
@@ -1263,10 +1266,12 @@ def _judge_table(c: dict) -> str:
                      bool(b.get("hit"))))
     sf = det.get("soft")
     if isinstance(sf, dict):
+        _xv = "同稿组 %d 组 · 个人号 %d 个" % (
+            _n(sf.get("n_groups")), _n(sf.get("n_soft")))
+        if _n(sf.get("n_cross_month")):
+            _xv += " · 跨月 %d 组" % _n(sf.get("n_cross_month"))
         rows.append(("软水军", "个人大号跨号同稿长文（≥60 字，账号外观像真人）",
-                     "同稿组 %d 组 · 个人号 %d 个" % (
-                         _n(sf.get("n_groups")), _n(sf.get("n_soft"))),
-                     bool(sf.get("hit"))))
+                     _xv, bool(sf.get("hit"))))
     bot = det.get("bots")
     if isinstance(bot, dict):
         rows.append(("bots", "名单内核验过的搬运号",

@@ -429,6 +429,22 @@ def _dup_text_groups(rows: list[dict], min_shared: int = 3,
             # 2026-12-15：软水军判据要按**全组账号**统计「像个人的大号」占比，
             # `uids[:10]` 会把大团截断（卫生巾/彩礼都有 >10 号的组）。
             rec["all_uids"] = sorted(uids)
+            # 跨月同文指纹（2026-12-15）：同一段话隔月再发，比同一天复制更像
+            # 「旧稿春节档重发」。时间读不到就不写这两个键（R7：缺 ≠ 零）。
+            try:
+                from datetime import datetime
+                from src.times import pub_ts as _pub_ts
+                from src.mongo_store import CST as _CST
+                ts = sorted(t for t in (_pub_ts(p) for p in grp) if t > 0)
+                if len(ts) >= 2:
+                    rec["oldest_ts"] = round(ts[0], 1)
+                    rec["newest_ts"] = round(ts[-1], 1)
+                    rec["span_h"] = round((ts[-1] - ts[0]) / 3600.0, 1)
+                    months = {datetime.fromtimestamp(t, _CST).strftime("%Y-%m") for t in ts}
+                    rec["n_months"] = len(months)
+                    rec["cross_month"] = len(months) >= 2
+            except Exception:                       # noqa: BLE001
+                pass
         out.append(rec)
     out.sort(key=lambda g: (-g["low_n"], -g["n_uids"]))
     return out

@@ -728,6 +728,7 @@ class Verdict:
                 "min_fans": (self.soft or {}).get("min_fans", SOFT_MIN_FANS),
                 "n_groups": (self.soft or {}).get("n_groups", 0),
                 "n_soft": (self.soft or {}).get("n_soft", 0),
+                "n_cross_month": (self.soft or {}).get("n_cross_month", 0),
                 "groups": (self.soft or {}).get("groups") or [],
             },
             "coordination": {
@@ -858,7 +859,7 @@ def _soft_groups(rows: list[dict]) -> dict:
     满院亲戚全是上古大妖 1 组；全库零分布见文档。
     """
     out = {"hit": False, "min_chars": SOFT_MIN_CHARS, "min_fans": SOFT_MIN_FANS,
-           "n_groups": 0, "n_soft": 0, "groups": []}
+           "n_groups": 0, "n_soft": 0, "n_cross_month": 0, "groups": []}
     if not rows:
         return out
     try:
@@ -897,11 +898,17 @@ def _soft_groups(rows: list[dict]) -> dict:
             "names": [str(p.get("name") or "")[:12] for p in accs[:5]],
             "soft_names": [str(p.get("name") or "")[:12] for p in soft[:5]],
             "text": str(g.get("text") or "")[:80],
+            "cross_month": bool(g.get("cross_month")),
+            "span_h": g.get("span_h"),
+            "oldest_ts": g.get("oldest_ts"),
+            "newest_ts": g.get("newest_ts"),
+            "n_months": g.get("n_months"),
         })
     kept.sort(key=lambda g: (-g["n_soft"], -g["n_uids"], -g["n_posts"]))
     out["groups"] = kept[:3]
     out["n_groups"] = len(kept)
     out["n_soft"] = sum(int(g.get("n_soft") or 0) for g in kept)
+    out["n_cross_month"] = sum(1 for g in kept if g.get("cross_month"))
     out["hit"] = bool(kept)
     return out
 
@@ -995,14 +1002,27 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
     # 两个信号的样本要求不同，不能用一个门槛同时卡。
     # 刷屏号是**单账号**形态 —— 拿「至少 3 个账号」去挡它，正好把最朴素的
     # 水军形态挡在门外（第一版就是这么错的：8 条同号复制判成「样本不足」）。
+    _all_rows = rows
     _rowsAll, _stale, _newest = fresh(rows)
-    if _stale:
+    # 软水军先按**原始样本（含旧帖）**算：跨月同文指纹要的就是「旧稿 + 新发」
+    # 同时在样本里。若先被 fresh 丢掉旧帖，跨月永远判不出来（2026-12-15）。
+    sf: dict = {}
+    try:
+        sf = _soft_groups(_all_rows)
+    except Exception as e:                     # noqa: BLE001
+        from src import safe
+        safe.skip(__file__, e)
+    if sf.get("hit"):
+        rows = _all_rows
+    elif _stale:
         rows = _rowsAll
+    if _stale or sf.get("hit"):
         uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
-    if len(rows) < MIN_POSTS_PER_UID:
+    if len(rows) < MIN_POSTS_PER_UID and not sf.get("hit"):
         _why = ("证据过期：最近的帖在 %.0f 小时前（上限 %.0f 小时），近窗内只 %d 帖"
                 % (_newest, MAX_AGE_H, len(rows))) if _stale else "样本不足"
         return Verdict(score=-1.0, verdict=_why, n_posts=len(rows), n_uids=len(uids),
+                       soft=sf,
                        timing={"stale_dropped": _stale, "newest_age_h": round(_newest, 1)})
 
     # 商业服务广告 / 平台活动分享文案不参与协同判定（2026-12-06）：
@@ -1018,9 +1038,9 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
         _noise["n_raw"] = len(rows_raw)
         _noise["share"] = round(len(rows) / max(1, len(rows_raw)), 3)
         uids = {str(p.get("uid") or "") for p in rows if p.get("uid")}
-        if len(rows) < MIN_POSTS_PER_UID:
+        if len(rows) < MIN_POSTS_PER_UID and not sf.get("hit"):
             return Verdict(score=-1.0, verdict="剔除商业服务广告/平台分享后样本不足",
-                           n_posts=len(rows), n_uids=len(uids),
+                           n_posts=len(rows), n_uids=len(uids), soft=sf,
                            timing={"noise": _noise, "n_raw": len(rows_raw)})
     except Exception as e:                     # noqa: BLE001
         from src import safe
@@ -1028,12 +1048,6 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
 
     rps = repeaters(rows)
     fms = _formations(rows) if len(uids) >= 3 else []
-    sf: dict = {}
-    try:
-        sf = _soft_groups(rows)
-    except Exception as e:                     # noqa: BLE001
-        from src import safe
-        safe.skip(__file__, e)
     for f in fms:
         _label_accounts(f, rows)
     fms.sort(key=lambda f: (-f.score, -f.n_accounts))
@@ -1133,8 +1147,12 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
 
     # 软水军（2026-12-15）：个人大号跨号同稿长文。没有低粉/连号这种硬痕，
     # 不能被阵型/batch 盖住，也不能被「跨帖号=跟热点」盖掉。
+    # 跨月同文（2026-12-15 追加）：同一段话在**不同月份**被大号重新发出
+    # （3 月的故事 12 月再发一遍）—— 判词单列「跨月」，detail.soft.groups 里
+    # 有每组 span_h/cross_month，供卡面核对。
     if sf.get("hit") and (v in ("无阵型", "痕迹很弱") or v.startswith("同号复读")):
-        v = "软水军（个人号跨号同稿长文）"
+        v = ("软水军（个人号跨月同稿长文）" if sf.get("n_cross_month")
+             else "软水军（个人号跨号同稿长文）")
         best = max(best, 0.50)
 
     if cl and hard and v in ("无阵型", "痕迹很弱"):
