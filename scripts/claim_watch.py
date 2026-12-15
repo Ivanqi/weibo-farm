@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src import claim_soft as CS                                             # noqa: E402
+from src import claims as CL                                                 # noqa: E402
 from src import times as T                                                   # noqa: E402
 from src.evidence import pipeline as PL                                      # noqa: E402
 from src.evidence import verdicts as VD                                      # noqa: E402
@@ -46,6 +47,10 @@ RUMOR_OK = ("表述扩散", "需核查", "未核实", "疑似谣言")
 SOFT_VERDICT = "claim_soft"
 RUMOR_VERDICT = "claim_rumor"
 EARLY_VERDICT = "claim_early"
+_ATTR_WORDS = ("转自", "来源", "转载", "出处", "原文", "via", "据")
+_HINT_WORDS = ("辟谣", "不实", "假的", "造谣", "谣言", "摆拍", "质疑", "怀疑",
+               "旧帖", "旧稿", "再来", "反复", "几年前", "外务省", "KPI", "居心",
+               "打脸", "反转", "网帖", "传闻", "网传")
 
 
 # ---------------------------------------------------------------- 小工具
@@ -164,6 +169,114 @@ def _check_cmds(topic: str, mids: list[str], day: str, extra_lines: list[str] | 
     return lines
 
 
+# ---------------------------------------------------------------- 对抗性对照
+
+
+def _tagged_for_cluster(rows: list[dict]) -> list[dict]:
+    out = []
+    for p in rows or []:
+        q = dict(p)
+        q["ts"] = float(T.pub_ts(p) or 0.0)
+        out.append(q)
+    return out
+
+
+def _other_claims(rows: list[dict], target_mids) -> list[dict]:
+    """同题其他说法簇（不属于目标同稿/同说法簇）——claim 卡的对抗面。"""
+    try:
+        cls = CL.cluster(_tagged_for_cluster(rows), key_time="ts")
+    except Exception:                                     # noqa: BLE001
+        return []
+    tm = {str(m) for m in (target_mids or []) if m}
+    others = []
+    for c in cls:
+        mids = {str(p.get("mid")) for p in (c.get("posts") or []) if p.get("mid")}
+        if tm and (mids & tm):
+            continue
+        others.append(c)
+    others.sort(key=lambda c: (-_num(c.get("n_posts"), 0), -_num(c.get("n_uids"), 0)))
+    return others
+
+
+def _hint_rows(rows: list[dict], target_mids) -> list[dict]:
+    """同题其他帖里的质疑/旧事重提字面线索（关键词召回，不是立场判定）。"""
+    tm = {str(m) for m in (target_mids or []) if m}
+    out = []
+    for p in rows or []:
+        if tm and str(p.get("mid") or "") in tm:
+            continue
+        text = str(p.get("text") or "") + " " + str(p.get("ocr_text") or "")
+        if any(w in text for w in _HINT_WORDS):
+            out.append(p)
+    return out
+
+
+def _adversarial_lines(kind: str, rows: list[dict], target_mids, gposts: list[dict],
+                       n_uids: int = 0, n_posts: int = 0) -> list[str]:
+    others = _other_claims(rows, target_mids)
+    hints = _hint_rows(rows, target_mids)
+    other_posts = sum(_num(c.get("n_posts"), 0) for c in others)
+    L: list[str] = ["## 0.5 对抗性对照：同题其他说法", ""]
+    if not others:
+        L.append("同一议题窗口内没有聚出其他说法簇。这只是**当前样本没采到可聚类的异见**，"
+                 "不等于没有人反驳（缺失≠0）。")
+    else:
+        L.append("同一议题下被采到、但不属于%s的其他说法簇；它们可能是反驳、质疑、旧版本或另一种叙述。"
+                 % ("同稿组" if kind == "soft" else "这个说法簇"))
+        L.append("")
+        L.append("| 其他说法（代表句） | 帖 | 号 | 首发 | 代表账号 |")
+        L.append("|---|---|---|---|---|")
+        for c in others[:3]:
+            nm = []
+            for p in (c.get("posts") or [])[:3]:
+                n = str(p.get("name") or "")
+                if n and n not in nm:
+                    nm.append(n)
+            first = T.fmt(c.get("first"), "%m-%d %H:%M") if c.get("first") else "未取到"
+            L.append("| %s | %d | %d | %s | %s |" % (
+                _cell(c.get("rep"), 70), _num(c.get("n_posts"), 0),
+                _num(c.get("n_uids"), 0), first,
+                _cell("、".join(nm), 40) if nm else "未取到"))
+    L.append("")
+    if hints:
+        L.append("- 同题其他帖中，**%d 条**含「辟谣/质疑/旧帖/反复/摆拍/外务省」等字面线索"
+                 "（关键词召回，不是立场判定；只作为复核入口）。" % len(hints))
+        ex = hints[0]
+        ts = T.pub_ts(ex)
+        L.append("- 例：[%s] %s「%s」" % (
+            _cell(ex.get("name"), 20), T.fmt(ts, "%m-%d %H:%M") if ts else "时间未取到",
+            _cell(ex.get("text"), 90)))
+    else:
+        L.append("- 同题其他帖中未召回「辟谣/质疑/旧帖」等字面线索；这只表示关键词没命中，不代表没有异见。")
+    L.append("")
+    L.append("## 0.6 能不能排除（还差什么）")
+    L.append("")
+    L.append("| 问题 | 现有材料 | 还差什么 / 怎么排除 |")
+    L.append("|---|---|---|")
+    if kind == "soft":
+        attr_n = sum(1 for p in (gposts or [])
+                     if any(w in str(p.get("text") or "") for w in _ATTR_WORDS))
+        L.append("| 同稿能不能用「正常转载 / 搬运」解释？ | 组内 %d/%d 条带「转自/来源/转载」等署名；"
+                 "同稿组 %d 个号 / %d 条帖 | 核对最早原帖与授权/转发链；同一来源的正常搬运不能当协同证据 |"
+                 % (attr_n, len(gposts or []), n_uids, n_posts))
+        L.append("| 有没有「旧帖重炒 / 假故事」的异见？ | 同题其他说法 %d 簇 / %d 帖；"
+                 "含质疑/旧帖字面线索 %d 条 | 核对最早原帖日期、原始出处和事实核查；关键词召回不是事实结论 |"
+                 % (len(others), other_posts, len(hints)))
+        L.append("| 能不能判「软水军 / 受组织指挥」？ | 当前只有同稿与同题异见；"
+                 "没有付款、组织、账号网络或删帖证据 | 需要账号历史、互转网络、同步删帖或资金/指令材料；"
+                 "当前只到「同稿长文线索」 |")
+    else:
+        L.append("| 同一说法被多个账号发出，能否用正常讨论/转载解释？ | 簇内 %d 个账号 / %d 条帖 | "
+                 "看转发链、首发与来源；扩散形态不等于谣言 |" % (n_uids, n_posts))
+        L.append("| 同题有没有其他说法（含反驳/质疑）？ | 同题其他说法 %d 簇 / %d 帖；"
+                 "含质疑/旧帖字面线索 %d 条 | 核对具体说法与事实核查；关键词召回不是立场判定 |"
+                 % (len(others), other_posts, len(hints)))
+        L.append("| 能不能判谣言/协同？ | 没有事实核查结论，也没有组织/资金证据 | "
+                 "需要原始材料、事实核验、账号网络；当前只到「表述扩散」 |")
+    L.append("")
+    return L
+
+
 # ---------------------------------------------------------------- 软水军线索
 
 
@@ -176,9 +289,11 @@ def _group_posts(rows: list[dict], group: dict) -> list[dict]:
     return _ordered(out)
 
 
-def soft_body(topic: str, rows: list[dict], group: dict, day: str = "") -> tuple[str, str]:
+def soft_body(topic: str, rows: list[dict], group: dict, day: str = "",
+              context_rows: list[dict] | None = None) -> tuple[str, str]:
     """软水军线索的 claim 正文；返回 (body, scale)。"""
     day = str(day or _day_now())
+    ctx = context_rows if context_rows else rows
     gposts = _group_posts(rows, group)
     # 每个账号只取最早一条做首发时序（同一账号多帖不重复霸屏）
     first: dict[str, dict] = {}
@@ -216,6 +331,9 @@ def soft_body(topic: str, rows: list[dict], group: dict, day: str = "") -> tuple
     L.append("> 这是**同稿长文线索**，不是「收钱水军」的认定：能证明的只有「文字高度重合 + 账号外观像个人」，"
              "朋友互转、正常转载、品牌合作稿也会同形。")
     L.append("")
+    tmids = ([str(m) for m in (group.get("mids") or []) if m]
+             or [str(p.get("mid")) for p in gposts if p.get("mid")])
+    L += _adversarial_lines("soft", ctx, tmids, gposts, n_uids=n_uids, n_posts=n_posts)
     L.append("## 1. 同稿正文（引用最长的一份，前 600 字）")
     L.append("")
     L.append(_quote(quote_src, 600))
@@ -264,7 +382,8 @@ def soft_body(topic: str, rows: list[dict], group: dict, day: str = "") -> tuple
 
 
 def build_soft(db, topic: str, rows: list[dict] | None = None, group: dict | None = None,
-               write: bool = False, day: str = "", at: datetime.datetime | None = None) -> dict:
+               write: bool = False, day: str = "", at: datetime.datetime | None = None,
+               context_rows: list[dict] | None = None) -> dict:
     """对单议题出（或只生成）软水军线索 claim 卡。"""
     day = str(day or _day_now())
     if rows is None:
@@ -276,7 +395,15 @@ def build_soft(db, topic: str, rows: list[dict] | None = None, group: dict | Non
     if not res.get("hit"):
         return {"ok": False, "why": "没有个人外观账号跨号同稿长文", "topic": topic, "res": res}
     g = group or res["groups"][0]
-    body, scale = soft_body(topic, rows or [], g, day=day)
+    ctx = context_rows
+    if ctx is None and db is not None:
+        try:
+            ctx = db.posts_of(topic, limit=100000, include_offtopic=True)
+        except Exception:                                     # noqa: BLE001
+            ctx = None
+    if not ctx:
+        ctx = rows or []
+    body, scale = soft_body(topic, rows or [], g, day=day, context_rows=ctx)
     subject = "同稿长文 · %s" % topic
     mids = [str(m) for m in (g.get("mids") or []) if m]
     card = PL.raw("claim", subject, body, verdict=SOFT_VERDICT, scale=scale,
@@ -362,13 +489,15 @@ def rumor_candidates(db, day: str, min_spread: int = RUMOR_MIN_SPREAD) -> list[t
     return out
 
 
-def rumor_body(topic: str, row: dict, cluster: dict, posts: list[dict], day: str = "") -> tuple[str, str]:
+def rumor_body(topic: str, row: dict, cluster: dict, posts: list[dict], day: str = "",
+               context_rows: list[dict] | None = None) -> tuple[str, str]:
     day = str(day or _day_now())
     claim = str(cluster.get("claim") or "")
     spread = _num(cluster.get("spread"), 0)
     n_posts = _num(cluster.get("posts"), 0)
     verdict = str(row.get("verdict") or "")
     ordered = _ordered(posts)
+    ctx = context_rows if context_rows else posts
     L: list[str] = []
     L.append("## 0. 结论")
     L.append("")
@@ -377,6 +506,9 @@ def rumor_body(topic: str, row: dict, cluster: dict, posts: list[dict], day: str
     L.append("")
     L.append("> 这句话本身：%s" % _clip(claim, 300).replace("\n", " "))
     L.append("")
+    tmids = ([str(m) for m in (cluster.get("mids") or []) if m]
+             or [str(p.get("mid")) for p in ordered if p.get("mid")])
+    L += _adversarial_lines("rumor", ctx, tmids, ordered, n_uids=spread, n_posts=n_posts)
     L.append("## 1. 说法簇读数")
     L.append("")
     L.append("| 指标 | 值 |")
@@ -424,7 +556,14 @@ def build_rumor(db, topic: str, row: dict, cluster: dict, write: bool = False,
     day = str(day or _day_now())
     mids = [str(m) for m in (cluster.get("mids") or []) if m]
     posts = _find_posts(db, mids)
-    body, scale = rumor_body(topic, row, cluster, posts, day=day)
+    ctx = None
+    try:
+        ctx = db.posts_of(topic, limit=100000, include_offtopic=True)
+    except Exception:                                         # noqa: BLE001
+        ctx = None
+    if not ctx:
+        ctx = posts
+    body, scale = rumor_body(topic, row, cluster, posts, day=day, context_rows=ctx)
     subject = "说法扩散 · %s" % topic
     card = PL.raw("claim", subject, body, verdict=RUMOR_VERDICT, scale=scale,
                   mids=mids, at=at or datetime.datetime.now(CST),

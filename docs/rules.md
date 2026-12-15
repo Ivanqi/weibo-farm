@@ -844,9 +844,15 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    `CLAIM_EVENT_CARDS` / `CLAIM_CLUSTER_CARDS` 开关保留、默认关。
 5. 非热搜入口 `scripts/story_scan.py` 改为只出 claim 卡：收集并入 `monitor.posts` 后调
    `claim_watch.build_soft`；`--no-write` 不写库不出卡；不再调用 spam 检测/evidence。
-6. 验证：`tests/test_soft_spam.py`（11 项）与 `tests/test_story_scan.py`（5 项）通过；
+6. 验证：`tests/test_soft_spam.py`（12 项）与 `tests/test_story_scan.py`（5 项）通过；
    真跑 `python -u scripts/claim_watch.py --day 20261215 --write --limit 1` 出 3 张 claim 卡，
    `python -m scripts.card_verify <三张卡>` 0 问题；改完跑 `automated tests._runner` 全量、
    `bash scripts/preflight.sh --full`，并 `bash scripts/daemons.sh ensure --reload`。
 7. 文档：阈值/迁移落点见 `docs/thresholds.md`「软水军线索」与「跨月同文指纹」；概念登记见
    `docs/concepts.md`；旧 `detail.soft` 的 `scripts/mongo_schema.py` FIELD_DOC 保留用于兼容旧行。
+8. 对抗性（2026-12-15 补）：soft/rumor claim 卡的正文在 `## 0. 结论` 后必须带
+   `## 0.5 对抗性对照：同题其他说法` 与 `## 0.6 能不能排除（还差什么）` 两段；
+   `claim_watch.soft_body/rumor_body` 的 `context_rows` 由 `build_soft/build_rumor` 以
+   `db.posts_of(topic, limit=100000, include_offtopic=True)` 取全量上下文（含 `topic_rel=False` 的质疑帖）；
+   同题其他说法用 `claims.cluster` 对照，质疑/旧帖线索是关键词召回（不是立场判定）。
+   单测 `tests/test_soft_spam.py::test_claim_soft_body_restores_adversarial_contrast`。

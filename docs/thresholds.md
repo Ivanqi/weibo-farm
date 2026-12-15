@@ -533,13 +533,18 @@ section 文案含「线索，不是判定」 / 相关词条命中内容相近且
   （`CLAIM_WATCH_CARDS=0` 才关；旧 `CLAIM_EVENT_CARDS` / `CLAIM_CLUSTER_CARDS` 仍默认关）。
 - 三来源（soft / rumor / early）的 claim 卡都走 `PL.raw("claim", ...)`，正文含 `## 0. 结论`、`## 2. 首发时序`、
   `## 8. 怎么复核`（`scripts/card_verify.py::REQUIRED["claim"]`）与 `## 局限`。
+- 对抗性（2026-12-15 补）：soft/rumor 卡在 `## 0. 结论` 后新增 `## 0.5 对抗性对照：同题其他说法`
+  （同题 `claims.cluster` 的其他簇表 + 关键词召回质疑/旧帖/外务省线索）和
+  `## 0.6 能不能排除（还差什么）`（正常转载/旧帖重炒/能否判软水军或谣言）。
+  `build_soft`/`build_rumor` 用 `db.posts_of(topic, limit=100000, include_offtopic=True)` 取全量上下文
+  （含 `topic_rel=False` 的质疑帖），避免只看到同稿组、看不到同题异见。
   说法扩散来自 `rumor.<day>` 的 `module="rumor"` 行 `detail.clusters`；早期线索来自 `module="early"` 行
   （按 mid 去重取最高 score，默认 `score>=0.2`，卡上写明「优先级不是概率」）。
 - 2026-12-15 20:55 真卡实跑：`"$PY" -u scripts.claim_watch.py --day 20261215 --write --limit 1`
   → 3 张 claim 卡（`claim-同稿长文-搜-vivo-S70.md`、`claim-说法扩散-留学生.md`、
   `claim-早期线索-打拳-5375795197642074.md`），`scripts.card_verify` 3 张全通过。
-- 测试：`tests/test_soft_spam.py` 11 项（soft_groups 命中/跨月/低粉/机构/短/同 uid、spam 不再判软水军、
-  soft_body 必需段与诚实措辞、build_soft dry、verdict 词表、early 去重、rumor 过滤）+
+- 测试：`tests/test_soft_spam.py` 12 项（soft_groups 命中/跨月/低粉/机构/短/同 uid、spam 不再判软水军、
+  soft_body 必需段与诚实措辞、claim 卡对抗性对照段、build_soft dry、verdict 词表、early 去重、rumor 过滤）+
   `tests/test_story_scan.py` 5 项；`"$PY" -m tests._runner soft_spam story_scan` 16 通过。
 
 ### 跨月同文指纹（2026-12-15 追加，`cohort._dup_text_groups` + `claim_soft.soft_groups`）
@@ -569,8 +574,8 @@ section 文案含「线索，不是判定」 / 相关词条命中内容相近且
 （组 `cross_month=True`、`n_months=2`、`span_h>30 天`；`claim_soft.soft_groups` 命中且 `n_cross_month=1`）
 与 `test_claim_soft_body_shows_cross_month`（卡体/scale 含「跨月」）。
 2026-12-15 20:55 `claim_watch --day 20261215 --write --limit 1` 出 3 张 claim 卡且 `card_verify` 全通过。
-**测试**：`tests/test_story_scan.py` 5 项、`tests/test_soft_spam.py` 11 项；
-`tests._runner soft_spam story_scan` 16 通过。
+**测试**：`tests/test_story_scan.py` 5 项、`tests/test_soft_spam.py` 12 项；
+`tests._runner soft_spam story_scan` 17 通过。
 **固定动作**：判据改完跑 `tests._runner` 与 `preflight --full`；claim 卡可用
 `scripts.claim_watch --day <YYYYMMDD> --write` 按天重生成；`scripts/story_scan` 按需跑，不进常驻循环。
 

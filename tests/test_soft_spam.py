@@ -107,6 +107,29 @@ def test_build_soft_no_write_returns_claim_payload():
     assert "## 0. 结论" in r["body"], r["body"][:300]
 
 
+def test_claim_soft_body_restores_adversarial_contrast():
+    """claim 卡不能只剩「同稿」事实，还要把同题异见/还差什么摆出来。"""
+    from src import claim_soft as CS
+    from scripts import claim_watch as CW
+
+    rows = _rows()
+    other = [
+        {"uid": "o1", "name": "止谣君", "mid": "o1", "when_ts": 1790000000,
+         "text": "3月份一个网民的网帖，12月国家公祭日期间再来发？外务省反复用旧稿。"},
+        {"uid": "o2", "name": "一领淡鹅黄", "mid": "o2", "when_ts": 1790003600,
+         "text": "3月份一个网民的网帖，12月国家公祭日期间再来发？外务省反复用旧稿。"},
+        {"uid": "o3", "name": "徐记观察", "mid": "o3", "when_ts": 1790007200,
+         "text": "外务省你这样偷懒对得起税金吗？几年前的版本拿回来反复用。"},
+    ]
+    res = CS.soft_groups(rows)
+    body, _scale = CW.soft_body("日本小女孩", rows, res["groups"][0], day="20261215",
+                                context_rows=rows + other)
+    assert "## 0.5 对抗性对照：同题其他说法" in body, body[:800]
+    assert "## 0.6 能不能排除（还差什么）" in body, body[:800]
+    assert "外务省" in body, body[:1200]
+    assert "正常转载" in body, body[:1200]
+
+
 def test_claim_verdict_vocab_registered():
     from src.evidence import verdicts as VD
     from scripts import claim_watch as CW
