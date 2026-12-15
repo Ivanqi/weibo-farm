@@ -169,6 +169,9 @@ def publish(db, cli, rec: dict, dry: bool = False) -> dict:
                "fans_before": fans0,
                "pic_id": pid, "post_mid": mid, "at": time.time(),
                "day": _today(), "raw": json.dumps(res, ensure_ascii=False)[:400]}
+    for k in ("fp", "anchor_mid"):
+        if rec.get(k):
+            rec_out[k] = rec.get(k)
     db[LOG].insert_one(dict(rec_out))
     db[COLL].update_one({"mid": rec.get("mid")},
                         {"$set": {"status": "posted", "posted_at": time.time(),

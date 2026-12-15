@@ -856,3 +856,33 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    `db.posts_of(topic, limit=100000, include_offtopic=True)` 取全量上下文（含 `topic_rel=False` 的质疑帖）；
    同题其他说法用 `claims.cluster` 对照，质疑/旧帖线索是关键词召回（不是立场判定）。
    单测 `tests/test_soft_spam.py::test_claim_soft_body_restores_adversarial_contrast`。
+
+## R63 spam 卡自动发布到微博：锚点文本指纹去重、图片去辅助信息、publish_log 记 style=spam（2026-12-15）
+
+**目标**：已报警的 spam 卡自动发微博（`scripts/spam_publish.py`），由常驻 `scripts/cards_watch.py`
+触发（`SPAM_PUBLISH_CARDS=0` 关闭，默认开；每轮 `--limit 1 --live`）。发布前先补画像
+（`scripts.card_fill --path <卡> --cap 30`），然后清洗卡面并渲染图片。
+
+规则：
+1. **话题与判据**：正文格式固定为
+   `#水军检测# #<议题># <结论>` + `判据(按spam的判断依据来):` 三行
+   `① 连号段（同批注册）或跨号同稿`、`② ≥12 个低粉号共转同一批原帖（养号池）`、
+   `③ 同一个号反复发同一段（推广号/内容农场）`，值逐条从 spam 卡 §2 判据表抓取；
+   抓不到判据就不发。
+2. **去重指纹**：用 `detail.anchor` 指向的原帖正文（`anchor.text`；缺失时按 `anchor.seed`
+   查 `posts`/`hot_posts`，再退 `sample_mids` 前 3 条）去空白后做 SHA-1；同一
+   `topic + fp` 只发一次，与日期无关。`publish_log` 查 `{style:"spam", topic, fp}`；
+   兼容未带 `fp` 的旧记录。禁止只按 `day+topic` 或标题去重（同一议题会有多篇不同博文）。
+3. **发布记录**：沿用 `scripts/post_slot.py::publish` 的额度/间隔/健康分闸门与 `upload_pic`+`create_post`；
+   `rec` 必须带 `style="spam"`、`fp`、`anchor_mid`、`topic`、`text_final`、`card`（png 路径）。
+   `publish_log` 字段说明登记在 `scripts/mongo_schema.py`：`mid/text/at/style/fp/anchor_mid`。
+4. **图片去辅助信息**：发给微博的图片由清洗后的 md 渲染（`scripts.md_image` 或 `article.sh mdimg`），
+   删除：本版与上一版、卡片编号/补画像命令、样本口径/判定行数、消融/「有迹象」、这一段回答什么/
+   别把…/口径提示、§5 怎么复核、§6 能证明什么不能证明什么、口径与局限、口径（定义 A…）、
+   读完能做什么、快照哈希与 HTML 注释。保留结论、判据、批次证据、反证、反应样本、情绪结构、
+   评论区实测与事实表。
+5. **图片命名**：`article/_img/subject-<议题>-<fp[:8]>-spam.png`（`image_path(topic, fp)`），
+   中间 md 放 `data/spam_publish/<day>/subject-<议题>-<fp[:8]>.md`。
+6. **测试**：`tests/test_spam_publish.py` 覆盖清洗、三段判据抓取、正文格式、最新报警过滤、
+   指纹归一化、图片命名、锚点回退与旧记录兼容；改完跑 `tests._runner spam_publish` 与
+   `bash scripts/preflight.sh --full`，再 `bash scripts/daemons.sh ensure --reload`。

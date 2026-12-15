@@ -432,6 +432,15 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
         _run(["scripts.mature_hot", "--min-age-h", "12", "--limit", "40"],
              timeout=1200.0)
 
+    if os.environ.get("SPAM_PUBLISH_CARDS", "1") != "0":
+        # 已报警的 spam 卡自动发一条微博（每天最多 3 条、间隔 40 分钟，由
+        # scripts.post_slot 的 publish_log 闸门控制；幂等键是 topic+锚点博文正文指纹，
+        # 同一议题下同一篇原帖只发一次）。先 card_fill 补画像，再把去辅助信息后的
+        # 卡面渲染成长图并上传。
+        day = datetime.now(CST).strftime("%Y%m%d")
+        _run(["scripts.spam_publish", "--day", day, "--limit", "1", "--live"],
+             timeout=1200.0)
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()
