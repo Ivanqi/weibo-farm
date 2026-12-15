@@ -757,6 +757,9 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 
 ## R60 软水军是「个人外观的大号跨号同稿」，不是「收钱 / 被组织」的证据（2026-12-15）
 
+> 2026-12-15 起本判据已迁至 claim 卡（`src/claim_soft.py` + `scripts/claim_watch.py`），
+> spam 卡不再判「软水军」；见 R62。以下为迁移前实现记录。
+
 **事故**：12-14 的「1000 日元」故事有两个大号各发了一篇 381 字长文（4-gram Jaccard 0.94），
 现有 spam 判据只认低粉号同稿（dup_low）和账号结构（连号段 / 批次 / 共转 / 同号复读），
 这类「没有物理痕迹、账号外观像真人」的同稿被直接漏掉；更早 `judgeable` 还因 9 帖 9 号
@@ -782,6 +785,9 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    重判后 `scripts/evidence` 出卡才带「软水军」行（与 R56 同一个「段不会自己变」的坑）。
 
 ## R61 跨月同文要留旧帖：软水军在 fresh 前算，非热搜故事按需入口（2026-12-15）
+
+> 2026-12-15 迁移后：软水军线索由 `src/claim_soft.py`（全量样本、不先 `fresh`）算，
+> `scripts/story_scan.py` 只出 claim 卡；见 R62。以下为迁移前实现记录。
 
 **事故**：`_judge_impl` 先 `fresh(rows)` 丢 >168h 旧帖，只留近窗；跨月同稿组被拆开，
 `judge` 报「证据过期：最近的帖在 44 小时前（上限 168 小时），近窗内只 1 帖」。
@@ -809,3 +815,38 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 5. 单测 `tests/test_story_scan.py` 5 项 + `tests._runner story_scan soft_spam spam cohort`；
    判据改完跑 `preflight --full`；旧 spam 行要 `scripts.rejudge --day --topic --module spam --write`
    才带 `detail.soft.n_cross_month`。
+
+## R62 软水军 / 谣言 / 早期谣言归 claim 卡：spam 只做硬信号，claim 三来源常驻（2026-12-15）
+
+**事故**：把「软水军」当 spam 卡判决词，等于用「账号外观像个人 + 同稿」推断收钱/受组织；卡面
+`subject` 的 §6 还硬编码「小批次」与依据表打架。用户决定：把软水军、谣言监测、早期谣言统一放到
+**claim 卡**，并启动 claim 卡。
+
+判据：
+1. 判据唯一实现：软水军线索在 `src/claim_soft.py`（`soft_account` / `soft_groups`，复用
+   `cohort._dup_text_groups(min_chars=60, full=True)`）；`src/det_spam.py` 不再有 `soft` 字段/信号/
+   `sync.soft`/`judgeable` 放行；`src/evidence/subject.py` 不再有「软水军」行/同稿证据特判/反证行。
+   **spam 卡只认同号复读、阵型、批次、共转等硬信号。**
+2. claim 卡三来源统一出口 `scripts/claim_watch.py`：
+   - soft：`build_soft(db, topic, rows=None, ...)`，verdict=`claim_soft`（词表「跨号同稿长文线索（非结论）」）；
+     只陈述「同一篇 ≥60 字长文被 N 个个人外观账号发出（跨月）」，卡面写明朋友互转/品牌合作稿/正常转载
+     也会同形，不是收钱或受组织指挥的证据。
+   - rumor：从 `rumor.<day>` 的 `module=="rumor"` 行 `detail.clusters` 取 `表述扩散/需核查` 簇，
+     verdict=`claim_rumor`（「说法扩散（未判真伪）」）；只描述扩散形态，不是事实核查结论。
+   - early：从同集合的 `module=="early"` 行按 mid 去重取最高 `score`（默认 `score>=0.2`），
+     verdict=`claim_early`（「早期线索（待核）」）；写明优先级不是概率、`无法对撞` 不等于假。
+3. 卡面契约：三来源都用 `PL.raw("claim", subject, body, verdict=..., scale=..., mids=..., at=..., card_args=...)`
+   并 `card.write(db=as_db(db), mids=...)`（禁止走 `PL.build`：会用 claim 自带渲染器覆盖正文）。
+   正文必须包含 `## 0. 结论`、`## 2. 首发时序`、`## 8. 怎么复核` 与 `## 局限`
+   （`scripts/card_verify.py::REQUIRED["claim"]`）；verdict 必须登记进 `src/evidence/verdicts.py`。
+4. 启动：`scripts/cards_watch.py` 的 `claims` 分支默认 `CLAIM_WATCH_CARDS=1` 调
+   `scripts.claim_watch --day <今天> --write --limit 4`（`=0` 才关）；每来源最多 `limit` 张。旧
+   `CLAIM_EVENT_CARDS` / `CLAIM_CLUSTER_CARDS` 开关保留、默认关。
+5. 非热搜入口 `scripts/story_scan.py` 改为只出 claim 卡：收集并入 `monitor.posts` 后调
+   `claim_watch.build_soft`；`--no-write` 不写库不出卡；不再调用 spam 检测/evidence。
+6. 验证：`tests/test_soft_spam.py`（11 项）与 `tests/test_story_scan.py`（5 项）通过；
+   真跑 `python -u scripts/claim_watch.py --day 20261215 --write --limit 1` 出 3 张 claim 卡，
+   `python -m scripts.card_verify <三张卡>` 0 问题；改完跑 `automated tests._runner` 全量、
+   `bash scripts/preflight.sh --full`，并 `bash scripts/daemons.sh ensure --reload`。
+7. 文档：阈值/迁移落点见 `docs/thresholds.md`「软水军线索」与「跨月同文指纹」；概念登记见
+   `docs/concepts.md`；旧 `detail.soft` 的 `scripts/mongo_schema.py` FIELD_DOC 保留用于兼容旧行。

@@ -429,6 +429,7 @@ def _dup_text_groups(rows: list[dict], min_shared: int = 3,
             # 2026-12-15：软水军判据要按**全组账号**统计「像个人的大号」占比，
             # `uids[:10]` 会把大团截断（卫生巾/彩礼都有 >10 号的组）。
             rec["all_uids"] = sorted(uids)
+            rec["mids"] = [str(p.get("mid")) for p in grp if p.get("mid")]
             # 跨月同文指纹（2026-12-15）：同一段话隔月再发，比同一天复制更像
             # 「旧稿春节档重发」。时间读不到就不写这两个键（R7：缺 ≠ 零）。
             try:

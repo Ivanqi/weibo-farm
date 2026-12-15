@@ -1,14 +1,14 @@
-"""非热搜故事抓取入口：给一条微博链接，把「同一个故事」的帖捞回来做 spam 判定。
+"""非热搜故事抓取入口：给一条微博链接，把「同一个故事」的帖捞回来做 claim 卡。
 
 为什么需要这个入口（2026-12-15）：
     monitor 平时只按热搜/固定议题采样。一个「3 月的老故事 12 月再发一遍」的
-    大号同稿，可能一条都不在采样窗口里 —— 检测器再准也没有样本。
+    大号同稿，可能一条都不在采样窗口里 —— 判据再准也没有样本。
     这个脚本把「按需来源链」做出来：种子帖 → status_show 取长文 → 从首句取
-    议题名 → 微博搜索（综合/实时）→ 长文逐条补全文 → 入库 → 现有 spam 检测
-    （同号/阵型/批次/软水军）→ 出证据卡。**不新增卡型**，出的还是 subject 卡。
+    议题名 → 微博搜索（综合/实时）→ 长文逐条补全文 → 入库 → **claim 卡**
+    （`scripts.claim_watch` 的跨号同稿长文线索）。**不新增卡型**，出的还是 claim 卡。
 
-跨月同文指纹在 `src/cohort.py::_dup_text_groups(full=True)` 里（soft / span_h），
-判定词会变成「软水军（个人号跨月同稿长文）」。
+跨月同文在 `src/cohort.py::_dup_text_groups(full=True)` / `src/claim_soft.py` 里；
+卡上只写「同稿长文线索（非结论）」，不写「软水军实锤」。
 
 用法：
     "$PY" -u scripts/story_scan.py --url "https://weibo.com/2125646901/5376288842057928"
@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 import time
 from datetime import datetime
@@ -189,9 +188,8 @@ def _sorted_sorts(s: str) -> tuple[str, ...]:
 def scan(client, db: MongoStore, seed_mid: str, topic: str = "", kw: list[str] | None = None,
          sorts: str = "hot,realtime", pages: int = 1, sleep: float = 2.0,
          no_write: bool = False, log=None) -> dict:
-    """走完 采集 → 入库 → spam 检测 → 判定行。返回摘要结果。"""
-    from src import detectors as D
-    from scripts.monitor import detect_all
+    """走完 采集 → 入库 → claim 卡（跨号同稿长文线索）。返回摘要结果。"""
+    from scripts import claim_watch as CW
 
     _log = log or (lambda *a: None)
     root = client.status_show(seed_mid) or {}
@@ -218,50 +216,24 @@ def scan(client, db: MongoStore, seed_mid: str, topic: str = "", kw: list[str] |
         return {"ok": False, "why": "入库后 topic 下没有帖子（可能全被判跑题）",
                 "topic": topic, "rows": len(rows), "added": added}
 
-    dets = D.build(["spam"])
-    got = detect_all(db, dets, topic, [p.get("text") or "" for p in posts], posts)
-    det_rows = []
-    for d in got:
-        if d.module != "spam":
-            continue
-        row = {"mid": d.mid, "topic": topic, "module": "spam",
-               "score": d.score, "verdict": d.verdict,
-               "code": getattr(d, "code", "") or "",
-               "hit": bool(d.hit), "at": time.time()}
-        if d.detail:
-            row["detail"] = d.detail
-        det_rows.append(row)
-    n_det = n_hit = 0
-    if not no_write and det_rows:
-        n_det, n_hit = db.add_detections(
-            "spam", det_rows, topic=topic,
-            posts={str(p.get("mid")): p for p in posts if p.get("mid")})
-
     day = datetime.now(CST).strftime("%Y%m%d")
-    card = ""
-    if not no_write and n_hit:
-        try:
-            p = subprocess.run(
-                [sys.executable, "-m", "scripts.evidence", "--day", day,
-                 "--topic", topic, "--module", "spam"],
-                cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8",
-                timeout=300)
-            lines = [ln for ln in (p.stdout or "").strip().splitlines() if ln.strip()]
-            card = lines[-1] if lines else ""
-        except Exception as e:                      # noqa: BLE001
-            _log("出卡失败 %s: %s" % (type(e).__name__, e))
+    got = CW.build_soft(db, topic, rows=posts, write=not no_write, day=day)
+    soft_ok = bool(got.get("ok"))
     return {"ok": True, "topic": topic, "seed": seed_mid,
             "story_mid": str(story.get("mid") or story.get("id") or ""),
             "rows": len(rows), "added": added, "posts": len(posts),
-            "det": n_det, "hit": n_hit, "day": day, "card": card,
-            "verdict": det_rows[0]["verdict"] if det_rows else "",
-            "score": det_rows[0]["score"] if det_rows else None,
-            "code": det_rows[0]["code"] if det_rows else "",
-            "detail": det_rows[0].get("detail") if det_rows else {}}
+            "day": day, "soft": soft_ok,
+            "n_soft": got.get("n_soft"), "n_uids": got.get("n_uids"),
+            "n_groups": got.get("n_groups"),
+            "cross_month": bool(got.get("cross_month")),
+            "card": str(got.get("card") or ""),
+            "verdict": got.get("verdict") if soft_ok else "",
+            "scale": got.get("scale") if soft_ok else "",
+            "why": "" if soft_ok else str(got.get("why") or "")}
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="非热搜故事抓取入口：链接 → 来源链 → spam 判定/出卡")
+    ap = argparse.ArgumentParser(description="非热搜故事抓取入口：链接 → 来源链 → claim 卡（同稿长文线索）")
     ap.add_argument("--url", default="", help="微博链接（weibo.com/… 或 m.weibo.cn/detail/…）")
     ap.add_argument("--mid", default="", help="直接给 mid；与 --url 二选一")
     ap.add_argument("--topic", default="", help="议题名；不给就从故事首句取")
@@ -269,7 +241,7 @@ def main(argv=None) -> int:
     ap.add_argument("--pages", type=int, default=1, help="每个搜索词每类排序翻几页")
     ap.add_argument("--sort", default="hot,realtime", help="hot / realtime，逗号分隔")
     ap.add_argument("--sleep", type=float, default=2.0, help="两次请求之间的间隔（秒）")
-    ap.add_argument("--no-write", action="store_true", help="只判定不入库、不出卡")
+    ap.add_argument("--no-write", action="store_true", help="只提取与生成（不写库、不出卡）")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
     args = ap.parse_args(argv)
 
@@ -290,7 +262,6 @@ def main(argv=None) -> int:
             pass
     if args.json:
         out = dict(r)
-        out.pop("detail", None)
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
         print("议题：%s" % r.get("topic", ""))
@@ -298,9 +269,13 @@ def main(argv=None) -> int:
         if not r.get("ok"):
             print("失败：%s" % r.get("why"))
         else:
-            print("抓到 %d 帖（新入库 %d）· 库里该议题 %d 帖 · 判定行 %d · 命中 %d"
-                  % (r["rows"], r["added"], r["posts"], r["det"], r["hit"]))
-            print("判定：%s（%s）· code=%s" % (r.get("verdict"), r.get("score"), r.get("code")))
+            print("抓到 %d 帖（新入库 %d）· 库里该议题 %d 帖" % (r["rows"], r["added"], r["posts"]))
+            if r.get("soft"):
+                print("线索：跨号同稿长文 · %s 个个人外观号（%s 条帖，%s 组）· 跨月=%s"
+                      % (r.get("n_soft"), r.get("n_uids"), r.get("n_groups"), r.get("cross_month")))
+                print("判词：%s · 规模：%s" % (r.get("verdict"), r.get("scale")))
+            else:
+                print("线索：没有个人外观账号跨号同稿长文（%s）" % (r.get("why") or ""))
             if r.get("card"):
                 print("卡：%s" % r["card"])
     return 0 if r.get("ok") else 1

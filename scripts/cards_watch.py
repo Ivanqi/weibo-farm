@@ -380,6 +380,14 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
               "--max-age-h", "3", "--min-reposts", "5", "--max-reposts", "400"],
              timeout=900.0)
 
+    if claims and os.environ.get("CLAIM_WATCH_CARDS", "1") != "0":
+        # claim 卡（`scripts.claim_watch`）：2026-12-15 起 claim 的用法定在这里——
+        # 专门做三种材料：软水军线索（跨号同稿长文）、说法扩散、早期谣言线索。
+        # 只读库、不发请求，写卡走 card 车道。停：CLAIM_WATCH_CARDS=0（不用删命令）。
+        day = datetime.now(CST).strftime("%Y%m%d")
+        _run(["scripts.claim_watch", "--day", day, "--write", "--limit", "4"],
+             timeout=900.0)
+
     if claims and os.environ.get("CLAIM_EVENT_CARDS") == "1":
         # 事件说法卡（`scripts.event_claim_card`）：单位是**事件**，不是「一条帖被转了多少次」。
         # 2026-12-08 起接管说法线：≥5 帖的说法簇里 99.2% 是单源（整簇 = 一条原帖的转发），

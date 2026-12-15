@@ -44,7 +44,6 @@ CRIT_LABEL = {
     "odd": ("异常号", "低粉号跨多条原帖出现"),
     "cross": ("跨帖号", "低粉号出现在 ≥3 条不同原帖下"),
     "batch": ("批次", "连号段（同批注册）或跨号同稿"),
-    "soft": ("软水军", "个人大号跨号同稿长文（≥60 字，账号外观像真人）"),
 }
 from src.mongo_store import parse_when
 
@@ -432,7 +431,6 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
 
     signals = d.get("signals") or []
     batch = d.get("batch") or {}
-    soft = d.get("soft") or {}
     coord = d.get("coordination") or {}
     bots = d.get("bots") or {}
 
@@ -443,12 +441,6 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
                     "uids": g.get("uids") or [],
                     "share": g.get("share"),
                     "n": g.get("n")})
-    # 软水军同稿组（个人大号跨号同稿长文）也走同一套「锚点=那段文本+那批号」
-    for g in (soft.get("groups") or [])[:3]:
-        dup.append({"names": g.get("soft_names") or g.get("names") or [],
-                    "uids": g.get("uids") or [],
-                    "share": None,
-                    "n": g.get("n_uids")})
     # `segments` 在 cohort 里可能是 uid 列表的列表（旧版本）或 dict（新版本），
     # 两种都见过 —— 卡片不该因为内部结构换了就整个崩掉。
     segs = []
@@ -497,8 +489,6 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
     b = ((row.get("detail") or {}).get("batch") or {})
     b_uids = list(b.get("batch_uids") or [])
     for g in (b.get("dup_groups") or []):
-        b_uids += list(g.get("uids") or [])
-    for g in (soft.get("groups") or []):
         b_uids += list(g.get("uids") or [])
     batch_posts = _batch_posts(db, b_uids)
     camp = {}          # 锚点算出来之后再算战役（战役只认锚点那条说法）
@@ -1264,14 +1254,6 @@ def _judge_table(c: dict) -> str:
                          ("%.0f%%" % (100 * float(_cov)) if _cov is not None else "—"),
                          _n(b.get("dup_accounts"))),
                      bool(b.get("hit"))))
-    sf = det.get("soft")
-    if isinstance(sf, dict):
-        _xv = "同稿组 %d 组 · 个人号 %d 个" % (
-            _n(sf.get("n_groups")), _n(sf.get("n_soft")))
-        if _n(sf.get("n_cross_month")):
-            _xv += " · 跨月 %d 组" % _n(sf.get("n_cross_month"))
-        rows.append(("软水军", "个人大号跨号同稿长文（≥60 字，账号外观像真人）",
-                     _xv, bool(sf.get("hit"))))
     bot = det.get("bots")
     if isinstance(bot, dict):
         rows.append(("bots", "名单内核验过的搬运号",
@@ -1416,10 +1398,8 @@ def render_case(c: dict) -> str:
         w("")
         w("主页：https://weibo.com/u/%s" % (anc.get("uid") or ""))
     else:
-        _sg0 = c.get("signals") or (c.get("detail") or {}).get("signals") or []
-        _what = "发了同一篇长文" if "soft" in _sg0 else "转同一条"
-        w("**%d 个号，在%s%s**：%s" % (
-            people, _span_text(rows), _what, anc.get("name") or "（作者没取到）"))
+        w("**%d 个号，在%s转同一条**：%s" % (
+            people, _span_text(rows), anc.get("name") or "（作者没取到）"))
         w("")
         if anc.get("text"):
             w("> %s" % _cut2(anc.get("text"), 120))
@@ -1436,8 +1416,6 @@ def render_case(c: dict) -> str:
             for _g in (_b.get("dup_groups") or []):
                 _u |= {str(x) for x in (_g.get("uids") or [])}
             _u |= {str(x) for x in (_b.get("batch_uids") or [])}
-            for _g in ((c.get("detail") or {}).get("soft") or {}).get("groups") or []:
-                _u |= {str(x) for x in (_g.get("uids") or [])}
             if _u:
                 _cand = [q for q in (c.get("posts") or []) if str(q.get("uid")) in _u]
                 if _cand:
@@ -1459,8 +1437,7 @@ def render_case(c: dict) -> str:
             from src import safe
             safe.skip(__file__, e)
     if rows:
-        _sg1 = c.get("signals") or (c.get("detail") or {}).get("signals") or []
-        w("### %s（这批号实际发出去的帖，逐条可点）" % ("同稿证据" if "soft" in _sg1 else "批次证据"))
+        w("### 批次证据（这批号实际发出去的帖，逐条可点）")
         w("")
         w("| 时间 | 账号 | uid | 粉丝 | 赞 | 自己写了什么 | 链接 |")
         w("|---|---|---|---|---|---|---|")
@@ -1480,7 +1457,7 @@ def render_case(c: dict) -> str:
         # 那批号的动作若压在窗口边界（如 11-30 的动作对 12-07 的判定），判定根本没看到它们，
         # 于是卡上摆着 11 行证据、结论却写「单账号」。不写清这层，读者只会认为判据坏了。
         _sg = c.get("signals") or (c.get("detail") or {}).get("signals") or []
-        if "batch" not in _sg and "soft" not in _sg:
+        if "batch" not in _sg:
             w("> **注意**：这 %d 条是现在从库里取的，而**判定当时没有用上它们**"
               "（判定的样本取的是 7 天窗口内、且先剔掉空转发，这批动作可能压在窗口之外）。"
               "所以 §1 的结论没有采纳这批号 —— 要按今天的库重算，跑 `bash mongo.sh rejudge`。"
@@ -1759,10 +1736,6 @@ def render_case(c: dict) -> str:
         _said = True
     if kind == "text":
         w("- 只有**一个号**在复读：这是推广号/内容农场的行为，不是「一批号被唤起」。")
-        _said = True
-    if "soft" in (c.get("signals") or []):
-        w("- 软水军只看「个人外观 + 跨号同一篇长文」：朋友互转、品牌合作稿、正常转载也会同形 —— "
-          "它没有证明收钱或受组织指挥。")
         _said = True
     if people and people < 6:
         w("- 只有 **%d 个号**：这个规模在随机数据里不罕见，说服力有限。" % people)

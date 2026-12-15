@@ -82,8 +82,9 @@ def _big_rows():
     ]
 
 
-def test_cross_month_fingerprint_and_verdict():
+def test_cross_month_fingerprint_and_claim_soft():
     from src import cohort as C
+    from src import claim_soft as CS
     from src import det_spam as DS
 
     rows = _big_rows()
@@ -94,18 +95,21 @@ def test_cross_month_fingerprint_and_verdict():
     assert g.get("span_h", 0) > 24 * 30, g
     assert g.get("n_months") == 2, g
 
-    v = DS.judge(rows)
-    assert "跨月" in v.verdict, v.verdict
-    assert v.code == "sync.soft", v.code
-    sf = v.detail()["soft"]
+    # 判据现在只在 claim_soft（claim 卡）；spam 不再判软水军
+    sf = CS.soft_groups(rows)
+    assert sf["hit"], sf
     assert sf["n_cross_month"] == 1, sf
     assert sf["groups"][0]["cross_month"] is True, sf["groups"]
+    v = DS.judge(rows)
+    assert "soft" not in v.signals, v.signals
+    assert "软水军" not in v.verdict, v.verdict
 
 
-def test_judge_table_shows_cross_month_count():
-    from src import det_spam as DS
-    from src.evidence import subject as S
+def test_claim_soft_body_shows_cross_month():
+    from src import claim_soft as CS
+    from scripts import claim_watch as CW
 
-    v = DS.judge(_big_rows())
-    tab = S._judge_table({"detail": v.detail(), "signals": v.signals})
-    assert "跨月 1 组" in tab, tab
+    res = CS.soft_groups(_big_rows())
+    body, scale = CW.soft_body("日本小女孩", _big_rows(), res["groups"][0], day="20261215")
+    assert "跨月" in body, body[:400]
+    assert "跨月" in scale, scale

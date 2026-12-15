@@ -476,7 +476,9 @@ section 文案含「线索，不是判定」 / 相关词条命中内容相近且
 2026-12-15 实跑：12-14 的 83 张 buzz 卡改 49 张（其中会宁卡把「用力地活着」换成
 「热度新闻（媒体）…主要是三个因素」+「玩车豆豆：主要是当地多有老人」两条）。
 
-## 软水军（个人大号跨号同稿长文，`src/det_spam.py::_soft_groups`，2026-12-15）
+## 软水军线索（个人大号跨号同稿长文，`src/claim_soft.py` / `scripts/claim_watch.py`，2026-12-15）
+
+> **2026-12-15 迁移（用户 m92606）**：软水军判据已从 `src/det_spam.py` 移到 `src/claim_soft.py`，出卡改由 `scripts/claim_watch.py::build_soft` 出 **claim 卡**（verdict=`claim_soft`）；spam 卡不再判「软水军」。下面保留迁移前的判据、零分布和事故记录；**现行落点见本节末尾「迁移后现行口径」与跨月节**。
 
 **问题**：硬信号（同号复读 / 连号段 / 低粉同稿 / 同批号共转）抓的是「物理上像一批号」。
 「看起来像正常个人」的大号跨号发同一篇长文抓不到 —— 12-14 的「1000 日元」故事：
@@ -514,46 +516,62 @@ section 文案含「线索，不是判定」 / 相关词条命中内容相近且
 
 **测试**：`tests/test_soft_spam.py` 6 项（命中 / 低粉不算 / 机构与 vt=2 不算 / 同 uid 不算 /
 短文不算 / `judgeable` 放行 + `code_of=sync.soft`）。`tests._runner soft_spam spam cohort` 通过 19。
-**判据改完的固定动作**：旧日 spam 行没有 `detail.soft` 就不会在卡上出现；
+**判据改完的固定动作（迁移前）**：旧日 spam 行没有 `detail.soft` 就不会在卡上出现；
 `"$PY" -m scripts.rejudge --day YYYYMMDD --topic 彩礼 --module spam --write` 重判该话题后，
 `scripts/evidence` 出卡即带「软水军」行；`days`/`week` 级全量扫描口径同 §软水军零分布。
 
-### 跨月同文指纹（2026-12-15 追加，`cohort._dup_text_groups` + `det_spam._soft_groups`）
+### 迁移后现行口径（2026-12-15，claim 卡）
+
+- 判据唯一实现在 `src/claim_soft.py`（`soft_account` / `soft_groups`），阈值和账号外观口径不变（见上）。
+  `src/det_spam.py` 与 `src/evidence/subject.py` 的 soft 钩子已全部删除：spam 卡只做同号复读/阵型/批次/搬运。
+- 出卡在 `scripts/claim_watch.py::build_soft`：`verdict="claim_soft"`，词表标题「跨号同稿长文线索（非结论）」，
+  卡面只写「同一篇 ≥60 字长文被 N 个个人外观账号发出」以及反证（朋友互转、品牌合作稿、正常转载也会同形；
+  没有证明收钱或受组织指挥），不写「水军实锤」。
+- `scripts/story_scan.py` 改为只产出 claim 卡：`status_show` 链 + search 收集并入 `monitor.posts` 后调
+  `claim_watch.build_soft`；不再 `detect_all(["spam"])`、不再写 `spam.<day>`、不再调 `scripts.evidence`。
+- `scripts/cards_watch.py` 的 `claims` 分支默认启动 `scripts/claim_watch --day <今天> --write --limit 4`
+  （`CLAIM_WATCH_CARDS=0` 才关；旧 `CLAIM_EVENT_CARDS` / `CLAIM_CLUSTER_CARDS` 仍默认关）。
+- 三来源（soft / rumor / early）的 claim 卡都走 `PL.raw("claim", ...)`，正文含 `## 0. 结论`、`## 2. 首发时序`、
+  `## 8. 怎么复核`（`scripts/card_verify.py::REQUIRED["claim"]`）与 `## 局限`。
+  说法扩散来自 `rumor.<day>` 的 `module="rumor"` 行 `detail.clusters`；早期线索来自 `module="early"` 行
+  （按 mid 去重取最高 score，默认 `score>=0.2`，卡上写明「优先级不是概率」）。
+- 2026-12-15 20:55 真卡实跑：`"$PY" -u scripts.claim_watch.py --day 20261215 --write --limit 1`
+  → 3 张 claim 卡（`claim-同稿长文-搜-vivo-S70.md`、`claim-说法扩散-留学生.md`、
+  `claim-早期线索-打拳-5375795197642074.md`），`scripts.card_verify` 3 张全通过。
+- 测试：`tests/test_soft_spam.py` 11 项（soft_groups 命中/跨月/低粉/机构/短/同 uid、spam 不再判软水军、
+  soft_body 必需段与诚实措辞、build_soft dry、verdict 词表、early 去重、rumor 过滤）+
+  `tests/test_story_scan.py` 5 项；`"$PY" -m tests._runner soft_spam story_scan` 16 通过。
+
+### 跨月同文指纹（2026-12-15 追加，`cohort._dup_text_groups` + `claim_soft.soft_groups`）
 
 **场景**：热搜窗口只看近 168 小时（按 `fetched_at` 进 `posts_of`），非热搜的长故事帖
-进不了样本；「3 月的故事 12 月再发一遍」在 spam 判据里永远判不出来（12-14「1000 日元」
+进不了样本；「3 月的故事 12 月再发一遍」在原 spam 判据里永远判不出来（12-14「1000 日元」
 两份 381 字长文的两条原文都不在 `monitor.posts` / `hot_posts`）。
 
-**口径**
+**口径（迁移后，claim 卡）**
 - `cohort._dup_text_groups(..., full=True)` 的每组补 `oldest_ts / newest_ts / span_h /
   n_months / cross_month`：时间取组内帖的 `times.pub_ts`（发布时刻，不是抓取时刻），
   自然月按 **CST** 切，`cross_month = (n_months >= 2)`。
-- `det_spam._soft_groups` 在 `fresh()` **之前**按原始样本（含 >168h 旧帖）算同稿组；
-  `sf.hit` 时 `_judge_impl` 保留全量样本判其余信号，并跳过「样本不足 / 证据过期」两条早退
-  （近窗只剩 1 帖时也要判）。组字段 `cross_month / span_h / oldest_ts / newest_ts / n_months`
-  原样进 `detail.soft.groups`，顶层加 `detail.soft.n_cross_month`（跨月组数）。
-- verdict 分档：`n_cross_month > 0` → 「软水军（个人号跨月同稿长文）」，否则原
-  「软水军（个人号跨号同稿长文）」；卡面判据行多一段「· 跨月 N 组」。
+- `claim_soft.soft_groups` 对传入样本（含 >168h 旧帖；调用方不做 `fresh` 裁剪，story_scan 直接传
+  collect 的 posts）按全量算同稿组；结果 `n_cross_month` 与每组
+  `cross_month / span_h / oldest_ts / newest_ts / n_months` 进入 claim 卡。
+- `claim_watch.soft_body` 跨月时卡片时间跨度与「跨月：是」写明；verdict 仍 `claim_soft`，
+  不写「水军」结论。
 - 非热搜入口 `scripts/story_scan.py`：给一条微博 URL（或 mid）→ `status_show` 取全文
   （含 `retweeted_status` 链，`plain_text` 层）→ 从正文派生 topic/关键词 →
-  `client.search`（综合 + 实时）逐条补长文 → `db.add_posts` → `detect_all(["spam"])`
-  写 `spam.<day>` → 命中才调 `scripts.evidence` 出既有 subject 卡（不新增卡型）。
-- 锚点证据表（`subject.build` dup 锚点）：只留「正文包含锚点片段（4-gram 覆盖率 ≥0.40）」
-  的帖，不再用 `uid in uids or sim` 把两号的全部旧帖印进来（实测旧表把 11 月旧帖印入、
-  跨度 646.3h；修正后 2 条、3.4h）。锚点片段 50 字对 381 字正文的全篇 Jaccard 仅 ≈0.11，
-  不能用 Jaccard。
+  `client.search`（综合 + 实时）逐条补长文 → `db.add_posts` → 调
+  `claim_watch.build_soft` 出 claim 卡（不再 `detect_all(["spam"])`、不再写 `spam.<day>`、不再调
+  `scripts.evidence`）；`--no-write` 不落库不出卡。不新增卡型（沿用 claim 卡）。
+- 锚点证据表（`subject.build` dup 锚点）的通用修复保留（4-gram 覆盖率 ≥0.40、seed-only 过滤）。
 
 **零分布 / 实测**：库内无 3 月原帖（3 月 `posts` 仅 274 条），跨月字段靠单测合成
-（3-15 与 12-14 两行同稿）验证。2026-12-15 19:56 真实 URL 实跑
-`story_scan --url "https://weibo.com/2125646901/5376288842057928"`：抓到 6 帖、新入库 6、
-该议题有效样本 2 帖；判定「软水军（个人号跨号同稿长文）」0.5 / `sync.soft`；
-卡 `article/evidence/20261215/spam/subject-日本小女孩偷偷塞给中国游客1000日元-spam.md`
-（12-14 两份长文，`cross_month=False`，3 月原帖搜不到）。
-**测试**：`tests/test_story_scan.py` 5 项（mid 解析 / topic 派生与字段语义 /
-同稿链去重+补全文 / 跨月同稿 verdict / 判据表「跨月 1 组」）；`tests._runner story_scan
-soft_spam spam cohort` 25 通过。
-**固定动作**：判据改完跑 `tests._runner story_scan soft_spam spam cohort` 与 `preflight --full`；
-旧 spam 行没有 `detail.soft.n_cross_month`，重判（`scripts.rejudge --day --topic --module spam --write`）
-后才在卡上出现「跨月」。`scripts/story_scan` 默认会被限速 lane 约束，按需跑，不进常驻循环。
+（3-15 与 12-14 两行同稿）验证：`tests/test_story_scan.py::test_cross_month_fingerprint_and_claim_soft`
+（组 `cross_month=True`、`n_months=2`、`span_h>30 天`；`claim_soft.soft_groups` 命中且 `n_cross_month=1`）
+与 `test_claim_soft_body_shows_cross_month`（卡体/scale 含「跨月」）。
+2026-12-15 20:55 `claim_watch --day 20261215 --write --limit 1` 出 3 张 claim 卡且 `card_verify` 全通过。
+**测试**：`tests/test_story_scan.py` 5 项、`tests/test_soft_spam.py` 11 项；
+`tests._runner soft_spam story_scan` 16 通过。
+**固定动作**：判据改完跑 `tests._runner` 与 `preflight --full`；claim 卡可用
+`scripts.claim_watch --day <YYYYMMDD> --write` 按天重生成；`scripts/story_scan` 按需跑，不进常驻循环。
 
 
