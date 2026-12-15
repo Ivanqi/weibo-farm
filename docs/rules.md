@@ -734,3 +734,23 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    数字写进 `docs/thresholds.md`（R5）；抓 `tests/test_eventfamily_graph.py` 的桥/数字/类型词用例。
 3. 族行是出卡时预算的：改完跑 `scripts/family_fill --day YYYYMMDD` 刷旧卡，再
    `card.rebuild_index(YYYYMMDD)` 重出索引（与 R56 同一个「段不会自己变」的坑）。
+
+## R59 没问过的号不算失败：截断掉的「未尝试」≠ 接口「没问到」（2026-12-15）
+
+**事故**：跑 `mongo.sh fill --path "article/evidence/20261215/buzz/buzz-家长群里一句精神疾病致孩子被迫休学.md" --cap 40`，
+输出突然多一行「补画像失败队列：31 个号待重试… · 已注销 1 个」。这 31 个不是这张卡的号，
+是前一天 `孙颖莎夺冠` 那一趟（`--cap 0`，todo=91）留下的：`DP.verify` 处理了 91 个（`p:` 写 91 条），
+`DG.harvest` 不传 cap 时默认 `cap=60` 静默截断，只问了前 60 个；`fill()` 又用
+`[u for u in todo if u in still]` 当失败 → 31 个**从没交给接口**的号被写成 reason fallback
+「资料卡没返回」，排到 1/3/7/30 天后。打印的又是全局队列，于是第二天的无关卡也被读成本次失败。
+
+判据：
+1. 失败只由「接口问过 + 仍缺」定义（`scripts/card_fill.py::_split_tried`）：
+   `done / fail / untried` 三列；未尝试的不进失败队列、不增加 tries、不推后重试时间。
+2. 调 `DG.harvest` / `DG.harvest_details` 必须显式传 `cap=len(todo)`（`fill()` 自己的
+   `--cap` 已经在更早处截过 todo）—— 别让函数默认 `CAP=60` 再截一次。
+3. 自证行把「这一趟：补上 / 问过没问到 / 未尝试」与「全程累计 —— 补画像失败队列：…」
+   分开印；本次没有新增失败时写明「上面是历史累计队列（与这一趟无关）」（R2/R31）。
+4. 历史脏数据：用 `PF.resolve` 清掉「从未尝试」的伪失败行；真实终态（账号已注销）保留。
+5. 单测：`tests/test_card_fill_queue.py` 3 项（`_split_tried` 三分、`DG.harvest` 默认截断 vs
+   显式 cap、`fill` 传 `cap=len(todo)` 且不 record 未尝试）。

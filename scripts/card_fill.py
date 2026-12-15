@@ -286,6 +286,24 @@ def _db_uids(subject: str, days: int = 3) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _split_tried(todo: list[str], still, profs: list[dict]) -> tuple[list[str], list[str], list[str]]:
+    """把这一趟 todo 分成「补上了 / 尝试过但没问到 / 从没交给接口」。
+
+    2026-12-15：`DG.harvest` 默认 `cap=60` 会静默截断 todo（那一趟 todo=91，
+    只问了前 60 个），`fill()` 却用 `[u for u in todo if u in still]` 当失败 →
+    31 个**从没问过**的号被写进失败队列，reason 还是 fallback「资料卡没返回」，
+    于是它们被排到 1/3/7/30 天后再试，越排越晚。失败只能由「接口问过且仍缺」
+    定义；没交给接口的号不算失败。
+    """
+    st = {str(u) for u in (still or ()) if u}
+    tried = {str(p.get("uid") or "") for p in (profs or []) if p.get("uid")}
+    todo_s = [str(u) for u in (todo or []) if u]
+    done = [u for u in todo_s if u not in st]
+    fail = [u for u in todo_s if u in st and u in tried]
+    untried = [u for u in todo_s if u in st and u not in tried]
+    return done, fail, untried
+
+
 def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = False,
          force: bool = False,
          dry: bool = False, why: str = "all", record: bool = True,
@@ -370,10 +388,13 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     # 资料卡的结果要留着：失败原因（接口原话 / 账号已注销）就在里面，不能只取条数。
     profs: list[dict] = []
     try:
-        profs = DG.harvest(gj, todo, cache=cache, throttle=_thr) or []
+        # cap 必须显式传 len(todo)：`DG.harvest` 的默认 `cap=CAP`（60）会静默截断，
+        # 而 fill() 自己已在上面对 todo 做过 `--cap` 截断；这里再截就会让后半段
+        # 「没问过」的号被当成失败（2026-12-15 事故，见 _split_tried 注释）。
+        profs = DG.harvest(gj, todo, cap=len(todo), cache=cache, throttle=_thr) or []
     except Exception as e:                             # noqa: BLE001
         print("     资料卡失败：%s: %s" % (type(e).__name__, e))
-    det = DG.harvest_details(gj, todo, cache=cache, throttle=_thr)
+    det = DG.harvest_details(gj, todo, cap=len(todo), cache=cache, throttle=_thr)
     # harvest_details 返的是「问到的那几条」列表（不是 dict），别按 dict 读
     n_det = len(det) if isinstance(det, (list, tuple)) else int((det or {}).get("n") or 0)
     print("     属性 %d 条" % n_det)
@@ -406,8 +427,7 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
     # 账号已注销（`ok:0 这里还没有内容`）记为终态，不再进 1/3/7/30 天重试。
     try:
         _still = set(_ma)
-        _done = [u for u in todo if u not in _still]
-        _fail = [u for u in todo if u in _still]
+        _done, _fail, _untried = _split_tried(todo, _still, profs)
         _why = {}
         for _p in profs:
             _u = str(_p.get("uid") or "")
@@ -426,12 +446,21 @@ def fill(uid: str, subject: str, uids: list[str], cap: int = 0, rebuild: bool = 
             PF.record(_us, reason=_r)
         if _gone:
             PF.record(_gone, reason="账号已注销（接口 ok:0 这里还没有内容）", terminal=True)
-        print("  " + PF.line())
+        # R31 自证：把「这一趟谁问过/谁没问到/谁没轮到」与「全程累计队列」分开印，
+        # 否则一次无关的旧队列会被读成本次失败（用户 2026-12-15 就是这么被误导的）。
+        print("  这一趟：补上 %d · 问过没问到 %d · 未尝试 %d（未尝试不记失败）"
+              % (len(_done), len(_fail), len(_untried)))
+        if _untried:
+            print("     未尝试（配额/上限截断，下次照常重试）："
+                  + ", ".join(_untried[:10]) + (" …" if len(_untried) > 10 else ""))
         if _fail:
-            print("     这批没问到（已记入 data/vet/profile_fail.jsonl，到期再试）："
+            print("     本次没问到（已记入 data/vet/profile_fail.jsonl，到期再试）："
                   + ", ".join(_fail[:10]) + (" …" if len(_fail) > 10 else ""))
         if _gone:
             print("     其中账号已注销（永远补不上，不再重问）：" + ", ".join(_gone[:10]))
+        print("  全程累计 —— " + PF.line())
+        if not _fail and not _gone:
+            print("     本次没有新增失败号；上面是历史累计队列（与这一趟无关）")
     except Exception as _e:                             # noqa: BLE001
         safe.skip("card_fill.profile_fail", _e)
 
