@@ -260,7 +260,7 @@ def build_weibo_text(topic: str, card_md: str) -> tuple[str, dict]:
         raise ValueError("卡面没有取到结论")
     tag = re.sub(r"\s+", "", str(topic or ""))
     lines = ["#水军检测# #%s# %s" % (tag, parsed["conclusion"]),
-             "判据(按spam的判断依据来):"]
+             "判据:"]
     for label, num, meaning in CRITERIA:
         val = parsed["criteria"].get(label)
         if not val:

@@ -121,7 +121,7 @@ def test_build_weibo_text_matches_requested_format():
     text, _ = SP.build_weibo_text("留学生", _SAMPLE)
     assert text.splitlines() == [
         "#水军检测# #留学生# 4 个号，在2 分钟内转同一条",
-        "判据(按spam的判断依据来):",
+        "判据:",
         "① 连号段（同批注册）或跨号同稿: 连号段覆盖 31% · 同稿组 0",
         "② ≥12 个低粉号共转同一批原帖（养号池）: 共转簇 3 个",
         "③ 同一个号反复发同一段（推广号/内容农场）: 复读号 5 个，最高相似度 0.81",
