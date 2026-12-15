@@ -388,13 +388,21 @@ def publish_target(db, cli, day: str, target: dict, cap: int = 30,
             "result": res}
 
 
+def pick_account(accounts):
+    """采集号优先：只从 act=True 且 crawl=True 的账号里选。"""
+    acts = [a for a in (accounts or ())
+            if getattr(a, "act", False) and getattr(a, "crawl", False)]
+    if not acts:
+        return None
+    return max(acts, key=lambda a: getattr(a, "health", 0) or 0)
+
+
 def _build_cli():
     cfg = load()
     store = AccountStore(cfg.path(cfg.get("storage.accounts_file")))
-    acts = [a for a in store.active() if getattr(a, "act", False)]
-    if not acts:
-        return None, None, "没有可用的发言账号（act=True）"
-    st = max(acts, key=lambda a: getattr(a, "health", 0) or 0)
+    st = pick_account(store.active())
+    if st is None:
+        return None, None, "没有可用的采集号（act=True 且 crawl=True）"
     if (getattr(st, "health", 0) or 0) < PS.MIN_HEALTH:
         return None, None, "账号健康分 %s < %s" % (st.health, PS.MIN_HEALTH)
     sess = Session(cfg, {"uid": st.uid, "cookies": st.cookies,

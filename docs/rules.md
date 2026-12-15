@@ -874,6 +874,7 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    `topic + fp` 只发一次，与日期无关。`publish_log` 查 `{style:"spam", topic, fp}`；
    兼容未带 `fp` 的旧记录。禁止只按 `day+topic` 或标题去重（同一议题会有多篇不同博文）。
 3. **发布记录**：沿用 `scripts/post_slot.py::publish` 的额度/间隔/健康分闸门与 `upload_pic`+`create_post`；
+   **必须用采集号发**（`antiban.AccountStore` 里 `act=True` 且 `crawl=True` 的账号，`pick_account` 只在这类号里按健康分选）；
    `rec` 必须带 `style="spam"`、`fp`、`anchor_mid`、`topic`、`text_final`、`card`（png 路径）。
    `publish_log` 字段说明登记在 `scripts/mongo_schema.py`：`mid/text/at/style/fp/anchor_mid`。
 4. **图片去辅助信息**：发给微博的图片由清洗后的 md 渲染（`scripts.md_image` 或 `article.sh mdimg`），

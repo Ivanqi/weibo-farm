@@ -201,6 +201,21 @@ def test_anchor_text_prefers_anchor_then_posts_and_fails_loudly():
         raise AssertionError("should raise when no anchor text")
 
 
+def test_pick_account_prefers_crawl_collector_even_with_lower_health():
+    class A:
+        def __init__(self, uid, health, act=True, crawl=False):
+            self.uid = uid
+            self.health = health
+            self.act = act
+            self.crawl = crawl
+
+    collector = A("1894260514", 72, crawl=True)
+    keeper = A("5619922226", 100, crawl=False)
+    off = A("x", 99, act=False, crawl=True)
+    assert SP.pick_account([keeper, collector, off]) is collector
+    assert SP.pick_account([keeper]) is None
+
+
 def test_already_posted_uses_topic_and_fingerprint_and_legacy_key():
     class FakeColl:
         def __init__(self, docs):
