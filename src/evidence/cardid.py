@@ -22,6 +22,13 @@ from pathlib import Path
 
 DIR = Path("data/evidence/.cards")
 
+COLL = "cardid_cards"
+
+
+def _coll():
+    """延迟 import：这个模块被卡渲染链路大量引用，别让 mongo 初始化进 import 期。"""
+    from src.mongo_store import MongoStore, as_db, default_db, default_uri
+    return as_db(MongoStore(default_uri(), default_db()))[COLL]
 
 def uid_of(kind: str, subject: str) -> str:
     """卡片身份证：同一种卡 + 同一个对象 → 永远同一个 uid。"""
@@ -34,16 +41,41 @@ def _path(uid: str) -> Path:
 
 
 def save(uid: str, payload: dict) -> Path:
-    DIR.mkdir(parents=True, exist_ok=True)
-    p = _path(uid)
     data = dict(payload or {})
     data["uid"] = uid
     data["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+     # 1. 优先写入 MongoDB（按 uid 做 upsert）
+    try:
+        coll = _coll()
+        mongo_data = dict(data)
+        mongo_data.pop("_id", None)  # replace_one 时不能让 _id 与现有文档冲突
+        coll.replace_one({"uid": uid}, mongo_data, upsert=True)
+        return None  # 成功写入 MongoDB，不写文件
+    except Exception:
+        # 2. MongoDB 失败时回退到文件
+        pass
+    
+    # 3. 回退：写本地文件
+    DIR.mkdir(parents=True, exist_ok=True)
+    p = _path(uid)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     return p
 
 
 def load(uid: str) -> dict:
+     # 1. 优先从 MongoDB 读取
+    try:
+        coll = _coll()
+        doc = coll.find_one({"uid": uid})
+        if doc:
+            doc = dict(doc)
+            doc.pop("_id", None)   # ObjectId 不能 JSON 序列化，和文件读取保持一致
+            return doc
+    except Exception:              # 连接失败/超时/集合不存在等，统一回退
+        pass
+    
+    # 2. MongoDB 没有或出错 → 回退到本地文件
     p = _path(uid)
     if not p.exists():
         return {}
@@ -54,18 +86,40 @@ def load(uid: str) -> dict:
 
 
 def all_cards() -> list[dict]:
-    if not DIR.exists():
-        return []
-    out = []
-    for p in sorted(DIR.glob("*.json")):
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            continue
-        d.setdefault("uid", p.stem)
-        out.append(d)
-    return out
+    """获取所有卡片：MongoDB 优先，本地 JSON 文件作为补充（同名 uid 以 MongoDB 为准）。"""
+    out: list[dict] = []
+    seen: set[str] = set()
 
+    # 1. 先从 MongoDB 取全部
+    try:
+        coll = _coll()
+        for doc in coll.find({}):
+            d = dict(doc)
+            d.pop("_id", None)          # ObjectId 不能 JSON 序列化
+            uid = d.get("uid")
+            if not uid:
+                continue
+            seen.add(uid)
+            out.append(d)
+    except Exception:
+        # MongoDB 不可用时直接跳过，后面全靠本地文件
+        pass
+
+    # 2. 本地文件补充 MongoDB 中不存在的 uid
+    if DIR.exists():
+        for p in sorted(DIR.glob("*.json")):
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            d.setdefault("uid", p.stem)
+            uid = d["uid"]
+            if uid in seen:
+                continue
+            seen.add(uid)
+            out.append(d)
+
+    return out
 
 def rows_of(cache: dict, u: str) -> tuple[dict, dict, dict]:
     """一个号的三份画像：`(资料卡 u:, 领域 p:/裸 uid, 明细 d:)`。
