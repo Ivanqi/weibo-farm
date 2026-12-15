@@ -453,6 +453,10 @@ def alarm_from_detail(d: dict) -> bool:
     # 与"多个号被同时唤起"是不同形态，但都属于操纵，卡片文案会写明是哪种。
     if "repeater" in sg:
         return True
+    # 软水军（个人大号跨号同稿长文）单信号也报警：它没有低粉/连号可以佐证，
+    # 判据本身就是「多号同一篇长文 + 账号外观像真人」，再看别的信号会永远凑不齐。
+    if "soft" in sg and (d.get("soft") or {}).get("hit"):
+        return True
     co = d.get("coordination") or {}
     if "cross" in sg and cross_signal(co)[1] >= 0.15:
         return True
@@ -500,6 +504,21 @@ def _anchor_of(v) -> dict:
                 "n_uids": int(g.get("n_uids") or 0),
                 "n_posts": int(g.get("n_posts") or 0)}
 
+    # 软水军：个人大号跨号同稿长文，没有 seed，也没有低粉批次可当锚点；
+    # 锚点就是「那段长文 + 那批号」（与 batch dup_groups 同一个 kind="dup"）。
+    _sg = [g for g in ((v.soft or {}).get("groups") or [])
+           if int(g.get("n_uids") or 0) >= SOFT_MIN_UIDS]
+    if (v.soft or {}).get("hit") and _sg:
+        g = max(_sg, key=lambda x: (int(x.get("n_soft") or 0),
+                                    int(x.get("n_uids") or 0),
+                                    int(x.get("n_posts") or 0)))
+        return {"kind": "dup",
+                "text": (g.get("text") or "").strip(),
+                "uids": [str(u) for u in (g.get("uids") or [])],
+                "names": list(g.get("names") or []),
+                "n_uids": int(g.get("n_uids") or 0),
+                "n_posts": int(g.get("n_posts") or 0)}
+
     # 重复发同一段的号（按帖子数排序，取第一个够格的）
     for r in (v.repeaters or []):
         if r.overlap >= 0.70 and r.n_posts >= 6:
@@ -526,6 +545,7 @@ class Verdict:
     n_uids: int = 0
     coord: dict = field(default_factory=dict)
     batch: dict = field(default_factory=dict)   # 批次投放（连号段 + 同稿）
+    soft: dict = field(default_factory=dict)    # 软水军（个人大号跨号同稿长文）
     bots: dict = field(default_factory=dict)    # 已知搬运号在本窗口的占比
     # 时效信息（判定窗口/被时效闸门挡掉多少/最新证据多旧）。
     # 不能叫 detail —— 那个名字已经是方法名。
@@ -566,13 +586,14 @@ class Verdict:
         # 漏了它就会出现「结论写同步行为·批次（同批号在短窗口齐发）、hit 却是 False」——
         # 这正是上一轮 rescore 修过的同一类矛盾（正常议题 / hit=True）。
         bt = bool(self.batch.get("hit"))
+        sf = bool((self.soft or {}).get("hit"))
         # 已知搬运号占比够高：这些号被核验过「几十秒一帖、几万帖」，
         # 它们出现在同一议题窗口里本身就说明这波内容被自动化账号搬运过。
         bn = bool(self.bots.get("hit"))
         # 跨帖号必须与「内容同质」或「异常号/共转簇」同时成立才算命中：
         # 议题一热，同好必然跨多条热门帖（2026-11-23 实测见 cross_signal 上方注释）。
         cross = bool(cross and (bt or odd or cl))
-        return bool(fm or rp or cl or odd or cross or bt or bn)
+        return bool(fm or rp or cl or odd or cross or bt or bn or sf)
 
     @property
     def signals(self) -> list[str]:
@@ -603,6 +624,8 @@ class Verdict:
             out.append("batch")
         if self.bots.get("hit"):
             out.append("bots")
+        if (self.soft or {}).get("hit"):
+            out.append("soft")
         return out
 
     @property
@@ -619,6 +642,7 @@ class Verdict:
             "formations": [{"score": f.score} for f in self.formations],
             "coordination": self.coord,
             "batch": self.batch,
+            "soft": self.soft,
             "anchor_offtopic": bool(getattr(self, "offtopic", False)),
         })
 
@@ -697,6 +721,14 @@ class Verdict:
                     "strength": c.get("strength", 0.0),
                 } for c in (self.batch.get("near_cases") or [])[:2]],
                 "kinds": self.batch.get("kinds") or {},
+            },
+            "soft": {
+                "hit": bool((self.soft or {}).get("hit")),
+                "min_chars": (self.soft or {}).get("min_chars", SOFT_MIN_CHARS),
+                "min_fans": (self.soft or {}).get("min_fans", SOFT_MIN_FANS),
+                "n_groups": (self.soft or {}).get("n_groups", 0),
+                "n_soft": (self.soft or {}).get("n_soft", 0),
+                "groups": (self.soft or {}).get("groups") or [],
             },
             "coordination": {
                 "n_seeds": self.coord.get("n_seeds", 0),
@@ -781,6 +813,99 @@ def fresh(posts: list[dict], max_age_h: float = 0.0) -> tuple[list[dict], int, f
     return keep, len(posts) - len(keep), newest
 
 
+# ---------------------------------------------------------------- 软水军
+# 2026-12-15（用户：「不需要新卡，而是要做到 spam 卡中这是一种软水军」）。
+# 硬信号抓的是「一批号在短窗齐发 / 连号段 / 低粉同稿」；这类抓不到
+# 「看起来像正常个人」的大号跨号发同一篇长文（12-14 的 1000 日元故事：
+# 37.8 万粉与 122.1 万粉两个号，几乎同一篇 381 字长文，4-gram Jaccard 0.94）。
+# 软水军 = 名字像个人、不是机构/媒体/政务认证、粉丝 ≥1 万（或没采到粉丝）
+# 的号，在同一议题窗口里跨号发了同一篇 ≥60 字的长文。
+# 只做「内容同稿 + 账号外观」——没有低粉/连号这种物理痕迹，所以叫「软」。
+SOFT_MIN_CHARS = 60
+SOFT_MIN_UIDS = 2
+SOFT_MIN_FANS = 10000
+SOFT_ORG_SHARE = 0.50
+SOFT_VT_PERSON = (-1, 0, 220)   # 未知/个人认证/达人（1~7 多为政务企业媒体，不是个人外观）
+
+
+def _soft_account(p: dict) -> bool:
+    """这条帖的号看起来像「正常的个人大号」吗（软水军的账号外观）。"""
+    try:
+        from src.account_kind import kind_of
+    except Exception:                                   # noqa: BLE001
+        return False
+    if kind_of(str(p.get("name") or "")) != "person":
+        return False
+    try:
+        vt = int(p.get("verified_type"))
+    except (TypeError, ValueError):
+        vt = -1
+    if vt not in SOFT_VT_PERSON:
+        return False
+    try:
+        fans = int(p.get("followers"))
+    except (TypeError, ValueError):
+        fans = -1
+    return fans < 0 or fans >= SOFT_MIN_FANS
+
+
+def _soft_groups(rows: list[dict]) -> dict:
+    """找「软水军」同稿组（复用 cohort 的 5-gram 长文查重，判定规则在这里）。
+
+    阈值依据见 docs/thresholds.md「软水军（个人大号跨号同稿长文）」：
+    3 天 303 个 spam 议题里按 judge 口径（fresh + split_noise）命中 7 个（2.3%）：
+    卫生巾 13 组 / 彩礼 3 组 / 留学生 3 组 / 全职妈妈 1 组 / 全女 1 组 / CEO 1 组 /
+    满院亲戚全是上古大妖 1 组；全库零分布见文档。
+    """
+    out = {"hit": False, "min_chars": SOFT_MIN_CHARS, "min_fans": SOFT_MIN_FANS,
+           "n_groups": 0, "n_soft": 0, "groups": []}
+    if not rows:
+        return out
+    try:
+        from . import cohort as C
+        from src.account_kind import kind_of
+    except Exception:                                   # noqa: BLE001
+        return out
+    gs = C._dup_text_groups(rows, min_chars=SOFT_MIN_CHARS, full=True)
+    if not gs:
+        return out
+    by_uid: dict[str, dict] = {}
+    for p in rows:
+        u = str(p.get("uid") or "")
+        if u and u not in by_uid:
+            by_uid[u] = p
+    kept = []
+    for g in gs:
+        uids = [str(u) for u in (g.get("all_uids") or g.get("uids") or [])]
+        accs = [by_uid[u] for u in uids if u in by_uid]
+        if len(accs) < SOFT_MIN_UIDS:
+            continue
+        org_n = sum(1 for p in accs
+                    if kind_of(str(p.get("name") or "")) in ("gov", "media", "org"))
+        share = org_n / max(1, len(accs))
+        if share >= SOFT_ORG_SHARE:
+            continue
+        soft = [p for p in accs if _soft_account(p)]
+        if len(soft) < SOFT_MIN_UIDS:
+            continue
+        kept.append({
+            "n_posts": int(g.get("n_posts") or 0),
+            "n_uids": len(accs),
+            "n_soft": len(soft),
+            "org_share": round(share, 2),
+            "uids": uids[:10],
+            "names": [str(p.get("name") or "")[:12] for p in accs[:5]],
+            "soft_names": [str(p.get("name") or "")[:12] for p in soft[:5]],
+            "text": str(g.get("text") or "")[:80],
+        })
+    kept.sort(key=lambda g: (-g["n_soft"], -g["n_uids"], -g["n_posts"]))
+    out["groups"] = kept[:3]
+    out["n_groups"] = len(kept)
+    out["n_soft"] = sum(int(g.get("n_soft") or 0) for g in kept)
+    out["hit"] = bool(kept)
+    return out
+
+
 def code_of(verdict: str) -> str:
     """判决词 → 结构化 code（2026-12-06）。
 
@@ -790,6 +915,7 @@ def code_of(verdict: str) -> str:
     """
     v = str(verdict or "")
     for pre, code in (
+        ("软水军", "sync.soft"),
         ("同步行为·阵型", "sync.formation"),
         ("同步行为·批次", "sync.batch"),
         ("同步行为·搬运", "sync.move"),
@@ -830,6 +956,11 @@ def judgeable(rows: list[dict], min_posts: int = 8) -> tuple[bool, str]:
     rows = rows or []
     n = len(rows)
     uids = {str(r.get("uid") or "") for r in rows if r.get("uid")}
+    try:
+        if _soft_groups(rows).get("hit"):
+            return True, "有个人号跨号同稿长文（软水军）"
+    except Exception:                                   # noqa: BLE001
+        pass
     if n < min_posts:
         return False, "帖数 %d < %d，判不了协同" % (n, min_posts)
     if n <= len(uids) + 1:
@@ -897,11 +1028,17 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
 
     rps = repeaters(rows)
     fms = _formations(rows) if len(uids) >= 3 else []
+    sf: dict = {}
+    try:
+        sf = _soft_groups(rows)
+    except Exception as e:                     # noqa: BLE001
+        from src import safe
+        safe.skip(__file__, e)
     for f in fms:
         _label_accounts(f, rows)
     fms.sort(key=lambda f: (-f.score, -f.n_accounts))
 
-    if not rps and not fms:
+    if not rps and not fms and not sf.get("hit"):
         # 「没有号重复 / 没有阵型」有两种情况，必须分开说：
         # ①样本太薄（帖数≈号数，结构上不可能出现重复）→ 是「判不了」，不是「干净」；
         # ②样本够厚但没有结构 → 才是「没有可比对象」。
@@ -994,6 +1131,12 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
             v = "同步行为·批次（同批号在短窗口齐发）"
             best = max(best, 0.50)
 
+    # 软水军（2026-12-15）：个人大号跨号同稿长文。没有低粉/连号这种硬痕，
+    # 不能被阵型/batch 盖住，也不能被「跨帖号=跟热点」盖掉。
+    if sf.get("hit") and (v in ("无阵型", "痕迹很弱") or v.startswith("同号复读")):
+        v = "软水军（个人号跨号同稿长文）"
+        best = max(best, 0.50)
+
     if cl and hard and v in ("无阵型", "痕迹很弱"):
         v = "疑似协同转发"
         best = max(best, 0.55)
@@ -1025,7 +1168,8 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
     # 但那是**背景噪音**（内容池全平台分发，和议题无关），不是针对本议题的组织行为。
     # 用户当面否过「彩礼 = 同步行为·搬运（同一底稿跨号分发）」：他看到的样本是不同日子的大V 帖。
     # 所以这里单独一档，不加分到「矩阵」那一级。
-    if bs.get("hit") and v not in ("同步行为·搬运（同一底稿跨号分发）", "同步行为·批次（同批号在短窗口齐发）"):
+    if (bs.get("hit") and not v.startswith("软水军")
+            and v not in ("同步行为·搬运（同一底稿跨号分发）", "同步行为·批次（同批号在短窗口齐发）")):
         v = "自动化账号搬运（背景）"
         best = max(best, 0.45)
     # 「一个号反复发同一段」不是阵型。
@@ -1047,7 +1191,7 @@ def _judge_impl(posts: list[dict], unit: str = "word") -> Verdict:
         _detail["noise"] = _noise
     return Verdict(score=round(best, 3), verdict=v, formations=fms,
                    repeaters=rps, n_posts=len(rows), n_uids=len(uids),
-                   coord=coord, batch=bt, bots=bs, timing=_detail)
+                   coord=coord, batch=bt, soft=sf, bots=bs, timing=_detail)
 
 
 def note(posts: list[dict], min_score: float = 0.40) -> str:

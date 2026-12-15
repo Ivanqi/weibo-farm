@@ -754,3 +754,29 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 4. 历史脏数据：用 `PF.resolve` 清掉「从未尝试」的伪失败行；真实终态（账号已注销）保留。
 5. 单测：`tests/test_card_fill_queue.py` 3 项（`_split_tried` 三分、`DG.harvest` 默认截断 vs
    显式 cap、`fill` 传 `cap=len(todo)` 且不 record 未尝试）。
+
+## R60 软水军是「个人外观的大号跨号同稿」，不是「收钱 / 被组织」的证据（2026-12-15）
+
+**事故**：12-14 的「1000 日元」故事有两个大号各发了一篇 381 字长文（4-gram Jaccard 0.94），
+现有 spam 判据只认低粉号同稿（dup_low）和账号结构（连号段 / 批次 / 共转 / 同号复读），
+这类「没有物理痕迹、账号外观像真人」的同稿被直接漏掉；更早 `judgeable` 还因 9 帖 9 号
+说「样本太薄，判不了」。
+
+判据：
+1. 软水军判据放 `src/det_spam.py::_soft_groups`（`SOFT_MIN_CHARS=60 / SOFT_MIN_UIDS=2 /
+   SOFT_MIN_FANS=10000 / SOFT_ORG_SHARE=0.50 / SOFT_VT_PERSON=(-1, 0, 220)`），
+   账号外观 = `account_kind.kind_of(name)=="person"` + vt 白名单 + 粉丝（未知按个人大号）。
+   粉丝门槛 / 认证白名单拿全库零分布定：只认粉丝 ≥10000 的 r5 命中 0（粉丝没采到的全漏）；
+   + 未知也算的 r6 命中 7/301，才采用。
+2. 判决词 / 信号 / code 必须同一处出：verdict 含「软水军（个人号跨号同稿长文）」、
+   `signals=["soft"]`、`code_of → sync.soft`、`alarm_from_detail` 单信号报警；
+   `subject.py` 的 `CRIT_LABEL` / `_judge_table` / 锚点 / 「同稿证据」标题同步，
+   `mongo_schema.FIELD_DOC` 登记 `detail.soft.*`（否则卡上不显示，R32）。
+3. 卡上必须印反证：「朋友互转、品牌合作稿、正常转载也会同形 —— 它没有证明收钱或受组织指挥。」
+   文案写「个人号跨号同稿长文」，不写「水军已确认」。
+4. 复用 `cohort._dup_text_groups(..., full=True)`，不另写查重；`full=True` 归集全部 uids
+   （原来的 `uids` 只留前 10，大组会被截断）。
+5. 判据改完跑 judge 口径的全库零分布（`fresh` + `split_noise` 后再 `_soft_groups`），数字写
+   `docs/thresholds.md`；跑 `tests._runner soft_spam spam cohort` 与 `preflight --full`；
+   旧 spam 行没有 `detail.soft` 的，用 `scripts.rejudge --day --topic --module spam --write` 重判
+   后 `scripts/evidence` 出卡才带「软水军」行（与 R56 同一个「段不会自己变」的坑）。

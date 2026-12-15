@@ -355,7 +355,8 @@ def _own_text(text: str) -> str:
 
 
 def _dup_text_groups(rows: list[dict], min_shared: int = 3,
-                     min_uids: int = 2, min_chars: int = 8) -> list[dict]:
+                     min_uids: int = 2, min_chars: int = 8,
+                     full: bool = False) -> list[dict]:
     """把「跨账号、正文同源」的帖连成团（并查集）。
 
     只统计 **uid 互不相同** 的团 —— 同一个人发两条一样的帖是复读，
@@ -413,7 +414,7 @@ def _dup_text_groups(rows: list[dict], min_shared: int = 3,
         if len(uids) < min_uids:
             continue
         low_n = sum(1 for p in grp if _kind(p) in ("low", "none"))
-        out.append({
+        rec = {
             "n_posts": len(grp),
             "n_uids": len(uids),
             "low_n": low_n,
@@ -423,7 +424,12 @@ def _dup_text_groups(rows: list[dict], min_shared: int = 3,
             "uids": sorted(uids)[:10],
             "names": [str(p.get("name") or "")[:12] for p in grp[:5]],
             "text": _clean_text(grp[0].get("text") or "")[:50],
-        })
+        }
+        if full:
+            # 2026-12-15：软水军判据要按**全组账号**统计「像个人的大号」占比，
+            # `uids[:10]` 会把大团截断（卫生巾/彩礼都有 >10 号的组）。
+            rec["all_uids"] = sorted(uids)
+        out.append(rec)
     out.sort(key=lambda g: (-g["low_n"], -g["n_uids"]))
     return out
 

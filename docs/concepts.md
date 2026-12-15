@@ -7,6 +7,7 @@
 | 概念 | 唯一实现 | 说明 / 允许的调用方式 |
 |---|---|---|
 | 相关线索（内容相近 + 账号重合） | `src/evidence/xevent.py`（`related` / `clue`） | 一张卡两小节：**相关词条（内容相近）** = 本族帖子 vs 别的词条帖子的中文双字片段 TF-IDF 余弦（门槛 `REL_MIN_COS=0.12`，零分布 max 0.045；相关≠同一件事）；**跨事件账号重合** = 本族低粉号（<1000 粉）并集 vs 别的词条低粉号，度校正 `E=|A||B|S2/E_total²`，门槛 `shared≥3`、`|B|≥5`、`lift≥2`，与主题无关。**两者都是线索不是判定**，thresholds.md「相关线索」一节有分布；`buzz.build` 产出 `xevent`，`render` 印段，`scripts/xevent_fill.py` 回填 |
+| 软水军（个人大号跨号同稿长文） | `src/det_spam.py`（`_soft_account` / `_soft_groups`） | 长文同稿复用 `cohort._dup_text_groups(min_chars=60, full=True)`，账号外观 = `account_kind.kind_of(name)=="person"` + `verified_type∈(-1,0,220)` + `followers≥10000`（或未知）+ 组内 gov/media/org 占比 <0.50；结果是 spam 卡的「软水军」判据行（`signals=["soft"]` / `code_of="sync.soft"` / 锚点 kind=dup / 同稿证据），**不是**收钱或受组织指挥的证据；阈值与零分布见 `docs/thresholds.md` |
 | 事件时间 / 处理时间 | `src/times.py`（`pub_ts` / `seen_ts` / `ts_of`） | 库字段可能是 float、`"1796896541.5"`、BSON datetime、微博 `when` 串。**不要自己 `strptime`**；`cohort.ts_of`、`livetimeline.parse_time` 自 2026-12-12 起委托这里 |
 | 微博时间串解析（→ datetime） | `src/mongo_store.py::parse_when` | 返回 **CST aware**（2026-12-12 修）；只给需要 datetime 对象的地方用，要 epoch 用 `times.ts_of` |
 | 令牌桶 / 限速 | `src/ratelimit.py` | 车道名见 `LANES`；跨进程状态在 `data/.ratelimit.json`；交互式补料用 `burst()`（R45） |
