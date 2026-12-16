@@ -891,3 +891,8 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 6. **测试**：`tests/test_spam_publish.py` 覆盖清洗、三段判据抓取、正文格式、最新报警过滤、
    指纹归一化、图片命名、锚点回退与旧记录兼容；改完跑 `tests._runner spam_publish` 与
    `bash scripts/preflight.sh --full`，再 `bash scripts/daemons.sh ensure --reload`。
+7. **并发去重**：`_publish_locked()` 在真正 `PS.publish` 前用 `data/spam_publish.lock`
+   跨进程锁重新查 `_already_posted`，拿不到锁就跳过，绝不在 fill 前查一次就照发；
+   2026-12-16 故宫双发事故是手动命令与常驻 daemon 并发通过检查后各发一条。
+   检查与 `upload_pic`+`create_post`+写 `publish_log` 必须留在同一个锁内；锁外的
+   fill/渲染可以做，真正发博这一段必须原子（锁等待 60 秒拿不到就跳过，不放弃去重）。

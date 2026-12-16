@@ -6,8 +6,9 @@
 2. 发之前先跑 scripts.card_fill 补账号画像（--cap 30），再读补过画像的卡。
 3. 从卡面抠出结论和三条判据拼微博正文；把卡面按固定清单删掉辅助段落/行，
    写临时 md，用 scripts.md_image 转长图。
-4. 用 scripts.post_slot 的发博路径（登录/额度/间隔/健康分，上传图 + create_post，
-   写 publish_log）发布；按 topic+锚点博文正文 SHA-1 指纹幂等，同一议题的同一篇博文只发一次。
+4. 用 scripts.post_slot 的发博路径（登录/健康分，上传图 + create_post，写 publish_log）
+   发布；按 topic+锚点博文正文 SHA-1 指纹幂等，同一议题的同一篇博文只发一次。
+   查重与发布在 data/spam_publish.lock 跨进程锁内一起完成，避免两个进程同时通过检查。
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from src.antiban import AccountStore  # noqa: E402
 from src.client import WeiboClient  # noqa: E402
 from src.config import load  # noqa: E402
 from src.evidence.card import _slug  # noqa: E402
+from src.filelock import FileLock  # noqa: E402
 from src.mongo_store import MongoStore, as_db, default_db, default_uri  # noqa: E402
 from src.session import Session  # noqa: E402
 
@@ -38,6 +40,7 @@ CST = timezone(timedelta(hours=8))
 EVID = ROOT / "article" / "evidence"
 OUT_ROOT = ROOT / "data" / "spam_publish"
 IMG_DIR = ROOT / "article" / "_img"
+SPAM_LOCK = ROOT / "data" / "spam_publish.lock"
 EXCLUDE_VERDICTS = ("软水军", "与本议题无关")
 CRITERIA = (
     ("批次", "①", "连号段（同批注册）或跨号同稿"),
@@ -327,6 +330,19 @@ def _already_posted(db, topic: str, fp: str, day: str = "") -> bool:
     return False
 
 
+def _publish_locked(db, cli, rec: dict, topic: str, fp: str,
+                    anchor_mid: str, day: str) -> dict:
+    """锁内重查幂等键再发博：检查与写入之间不允许别的进程插队。"""
+    with FileLock(SPAM_LOCK, stale_s=60.0) as lk:
+        if not lk.acquired:
+            return {"ok": False, "topic": topic,
+                    "err": "另一个 spam_publish 正在发布，稍后重试"}
+        if _already_posted(db, topic, fp, day):
+            return {"ok": True, "skipped": "同议题同博文已发过",
+                    "topic": topic, "fp": fp, "anchor_mid": anchor_mid}
+        return PS.publish(db, cli, rec, dry=False)
+
+
 def publish_target(db, cli, day: str, target: dict, cap: int = 30,
                    live: bool = False, no_fill: bool = False,
                    log=print) -> dict:
@@ -377,8 +393,15 @@ def publish_target(db, cli, day: str, target: dict, cap: int = 30,
         "fp": fp,
         "anchor_mid": anchor_mid,
     }
-    res = PS.publish(pg_db, cli, rec, dry=False)
-    return {"ok": bool(res.get("ok")), "topic": topic, "key": key,
+    res = _publish_locked(pg_db, cli, rec, topic, fp, anchor_mid, day)
+    if res.get("skipped"):
+        return {"ok": True, "skipped": res["skipped"], "topic": topic,
+                "fp": fp, "anchor_mid": anchor_mid}
+    if not res.get("ok"):
+        return {"ok": False, "topic": topic, "key": key,
+                "err": res.get("err") or str(res), "fp": fp,
+                "anchor_mid": anchor_mid}
+    return {"ok": True, "topic": topic, "key": key,
             "fp": fp, "anchor_mid": anchor_mid,
             "text": text, "pic": str(png_out), "card": str(card),
             "result": res}

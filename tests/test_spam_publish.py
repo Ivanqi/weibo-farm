@@ -250,3 +250,73 @@ def test_already_posted_uses_topic_and_fingerprint_and_legacy_key():
               "mid": "spam:20261215:留学生"}
     assert SP._already_posted(FakeDB([legacy]), "留学生", fp, "20261215")
     assert not SP._already_posted(FakeDB([legacy]), "留学生", fp, "20261216")
+
+
+def test_publish_locked_rechecks_and_skips_when_already_posted(tmp_path):
+    class FakeColl:
+        def __init__(self):
+            self.docs = []
+        def find_one(self, q):
+            for d in self.docs:
+                ok = True
+                for k, v in q.items():
+                    if k == "fp" and isinstance(v, dict) and "$exists" in v:
+                        if (k in d) != v["$exists"]:
+                            ok = False
+                            break
+                    elif d.get(k) != v:
+                        ok = False
+                        break
+                if ok:
+                    return d
+            return None
+
+    class FakeDB:
+        def __init__(self):
+            self.publish_log = FakeColl()
+        def __getitem__(self, name):
+            return getattr(self, name)
+
+    orig_publish = SP.PS.publish
+    orig_lock_path = SP.SPAM_LOCK
+    calls = []
+    try:
+        SP.SPAM_LOCK = tmp_path / "spam_publish.lock"
+        def fake_publish(db, cli, rec, dry=False):
+            calls.append(rec)
+            db.publish_log.docs.append({"style": "spam",
+                                        "topic": rec["topic"],
+                                        "fp": rec["fp"],
+                                        "mid": rec["mid"]})
+            return {"ok": True, "post_mid": "m1"}
+        SP.PS.publish = fake_publish
+        db = FakeDB()
+        fp = "a" * 40
+        rec = {"mid": "spam:故宫:aaa", "topic": "故宫",
+               "fp": fp, "style": "spam"}
+        r1 = SP._publish_locked(db, object(), rec, "故宫", fp, "m", "20261216")
+        r2 = SP._publish_locked(db, object(), rec, "故宫", fp, "m", "20261216")
+        assert r1.get("ok") and not r1.get("skipped")
+        assert r2.get("skipped") == "同议题同博文已发过"
+        assert len(calls) == 1
+
+        class BusyLock:
+            def __init__(self, *a, **kw):
+                self.acquired = False
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return None
+
+        orig_lock_cls = SP.FileLock
+        try:
+            SP.FileLock = BusyLock
+            r3 = SP._publish_locked(db, object(), rec, "故宫", fp, "m", "20261216")
+            assert not r3.get("ok")
+            assert "另一个 spam_publish 正在发布" in r3.get("err", "")
+            assert len(calls) == 1
+        finally:
+            SP.FileLock = orig_lock_cls
+    finally:
+        SP.PS.publish = orig_publish
+        SP.SPAM_LOCK = orig_lock_path
