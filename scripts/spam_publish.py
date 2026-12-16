@@ -366,10 +366,6 @@ def publish_target(db, cli, day: str, target: dict, cap: int = 30,
                 "text": text, "card": str(card), "md": str(md_out),
                 "png": str(png_out), "criteria": parsed["criteria"]}
 
-    why = PS.guard(pg_db, cli)
-    if why:
-        return {"ok": False, "topic": topic, "err": why, "text": text,
-                "png": str(png_out)}
     rec = {
         "mid": key,
         "topic": topic,
@@ -416,7 +412,7 @@ def main(argv=None) -> int:
     ap.add_argument("--day", default="", help="日期 YYYYMMDD，默认今天（CST）")
     ap.add_argument("--topic", default="", help="只处理这个议题")
     ap.add_argument("--cap", type=int, default=30, help="画像补全最多核几个号")
-    ap.add_argument("--limit", type=int, default=1, help="本次最多发布几条")
+    ap.add_argument("--limit", type=int, default=0, help="本次最多发布几条；0=全部")
     ap.add_argument("--live", action="store_true", help="真的发；缺省只预演")
     ap.add_argument("--no-fill", action="store_true", help="跳过画像补全")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
@@ -434,13 +430,11 @@ def main(argv=None) -> int:
         if why:
             print("不能发：%s" % why)
             return 1
-        why = PS.guard(as_db(store), cli)
-        if why:
-            print("现在不能发：%s" % why)
-            return 0
+        # 出卡事件驱动的 spam 发布不走 post_slot 的每日 3 条/40 分钟闸门：
+        # 每张新报警卡只按 topic+锚点正文指纹发一次，去重已经保证不重复。
     seen = 0
     for t in targets:
-        if seen >= max(0, args.limit):
+        if args.limit > 0 and seen >= args.limit:
             break
         res = publish_target(store, cli, day, t, cap=args.cap,
                              live=args.live, no_fill=args.no_fill)

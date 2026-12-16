@@ -860,7 +860,8 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 ## R63 spam 卡自动发布到微博：锚点文本指纹去重、图片去辅助信息、publish_log 记 style=spam（2026-12-15）
 
 **目标**：已报警的 spam 卡自动发微博（`scripts/spam_publish.py`），由常驻 `scripts/cards_watch.py`
-触发（`SPAM_PUBLISH_CARDS=0` 关闭，默认开；每轮 `--limit 1 --live`）。发布前先补画像
+在**报警卡刚写出时**立即触发（`SPAM_PUBLISH_CARDS=0` 关闭，默认开；紧接着补队列与
+`scripts.evidence` 出卡两步；无每日 3 条/40 分钟闸门）。发布前先补画像
 （`scripts.card_fill --path <卡> --cap 30`），然后清洗卡面并渲染图片。
 
 规则：
@@ -873,10 +874,13 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    查 `posts`/`hot_posts`，再退 `sample_mids` 前 3 条）去空白后做 SHA-1；同一
    `topic + fp` 只发一次，与日期无关。`publish_log` 查 `{style:"spam", topic, fp}`；
    兼容未带 `fp` 的旧记录。禁止只按 `day+topic` 或标题去重（同一议题会有多篇不同博文）。
-3. **发布记录**：沿用 `scripts/post_slot.py::publish` 的额度/间隔/健康分闸门与 `upload_pic`+`create_post`；
-   **必须用采集号发**（`antiban.AccountStore` 里 `act=True` 且 `crawl=True` 的账号，`pick_account` 只在这类号里按健康分选）；
+3. **发布记录**：沿用 `scripts/post_slot.py::publish` 的 `upload_pic`+`create_post`；
+   spam 侧按事件驱动触发（出卡即尝试，无 `post_slot.guard` 的 3 条/40 分钟限制；
+   保留采集号健康分 ≥60 与登录态检查）。**必须用采集号发**（`antiban.AccountStore` 里
+   `act=True` 且 `crawl=True` 的账号，`pick_account` 只在这类号里按健康分选）；
    `rec` 必须带 `style="spam"`、`fp`、`anchor_mid`、`topic`、`text_final`、`card`（png 路径）。
    `publish_log` 字段说明登记在 `scripts/mongo_schema.py`：`mid/text/at/style/fp/anchor_mid`。
+   同一 topic 同一锚点指纹只发一次；新锚点/新卡片可再次发布。
 4. **图片去辅助信息**：发给微博的图片由清洗后的 md 渲染（`scripts.md_image` 或 `article.sh mdimg`），
    删除：本版与上一版、卡片编号/补画像命令、样本口径/判定行数、消融/「有迹象」、这一段回答什么/
    别把…/口径提示、§5 怎么复核、§6 能证明什么不能证明什么、口径与局限、口径（定义 A…）、

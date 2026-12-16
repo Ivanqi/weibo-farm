@@ -992,6 +992,19 @@ FIELD_DOC.update({
         "at": "回填时间戳",
         "ok": "回填是否成功",
     },
+    ("monitor", "cardid_cards"): {
+        "_id": "Mongo 自动生成的 ObjectId（不参与业务语义）",
+        "uid": "卡片身份证：sha1(kind|subject)[:12]，同一卡型同一对象永远不变",
+        "kind": "卡片类型（subject/buzz/claim 等）",
+        "subject": "卡片对象名（议题/词条/说法等）",
+        "uids": "这张卡证据涉及的账号 uid 列表",
+        "reposters": "补画像时从转发链补充的账号 uid 列表（可选）",
+        "path": "卡片 Markdown 文件路径",
+        "rebuild": "补画像后重建这张卡要跑的命令（可选）",
+        "filled_at": "是否已经跑过画像补全（补全流程写回）",
+        "missing_after": "补全后仍缺画像的账号 uid 列表",
+        "saved_at": "记录保存时间（本地时间字符串，排错用）",
+    },
 })
 
 # detail 的子字段：三条线（whistle/rumor/spam）和 monitor.rounds 共用一套语义，

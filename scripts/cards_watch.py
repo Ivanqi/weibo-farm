@@ -81,6 +81,7 @@ def drain_queue(max_n: int = 12) -> None:
         from src.evidence import schedule as ES
         from src.mongo_store import MongoStore, as_db, default_db, default_uri
         from src import evidence as EV
+        from src.evidence import pipeline as PL
     except Exception as e:  # noqa: BLE001
         _log(f"补队列：import 失败 {type(e).__name__}: {e}")
         return
@@ -95,6 +96,7 @@ def drain_queue(max_n: int = 12) -> None:
         return
     made = 0
     for r in rows:
+        done = False
         try:
             card = EV.build(store, day=r.get("day"), topic=r.get("topic"),
                             module=r.get("module", "spam"))
@@ -103,9 +105,11 @@ def drain_queue(max_n: int = 12) -> None:
                        card["verdict"], card.get("scale", "")).write(db)
                 made += 1
                 CARDS_MADE["n"] = CARDS_MADE.get("n", 0) + 1
+            done = True
         except Exception as e:  # noqa: BLE001
             _log(f"  补卡失败 {r.get('topic')}/{r.get('module')}: {type(e).__name__}: {e}")
-        q.delete_one({"_id": r["_id"]})
+        if done:
+            q.delete_one({"_id": r["_id"]})
     _log(f"  队列补卡 {made}/{len(rows)} 张")
 
 
@@ -319,6 +323,10 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
         return
     # 0.1 先补 monitor 夜里登记的报警（纯读库 + 写文件）
     drain_queue()
+    # 0.2 补队列里刚写出的报警 spam 卡：出卡后立即发博文，不等轮末
+    if os.environ.get("SPAM_PUBLISH_CARDS", "1") != "0":
+        _run(["scripts.spam_publish", "--day", datetime.now(CST).strftime("%Y%m%d"),
+              "--live"], timeout=1200.0)
     # 0.5 词条级判定扫描：零网络请求，只写 spam 判定行（不出卡，卡由第 1 步统一出）
     if units:
         _run(["scripts.unit_scan", "--limit", os.environ.get("CARDS_UNITS", "30"),
@@ -328,6 +336,11 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
     # 卡数从「报警的 5 个议题」变成「有判定行的全部单元」。--latest 只是防雪崩。
     _run(["scripts.evidence", "--days", "1", "--latest", "%d" % ALL_CARDS_LIMIT,
                               "--prof", os.environ.get("CARDS_PROF_EACH", "4")])
+    # 1.1 第 1 步刚写的报警 spam 卡：出卡后立即发博文（同一轮内；与 0.2 的防重
+    #     由 topic+锚点指纹负责，重复调用只会跳过已发项）
+    if os.environ.get("SPAM_PUBLISH_CARDS", "1") != "0":
+        _run(["scripts.spam_publish", "--day", datetime.now(CST).strftime("%Y%m%d"),
+              "--live"], timeout=1200.0)
     # 2. 热度卡：舆情报警的 30 分钟桶，带归因（也是读库）
     if heat:
         _run(["scripts.evidence_heat", "--hours", "2", "--write", "--limit", "3"])
@@ -430,15 +443,6 @@ def round_once(vet: bool, words: bool = False, claims: bool = False,
         # （发布龄中位 0.7 小时），要等 12~24 小时再看真实互动。
         # 走 card 车道：other 车道 0.024 qps（40 秒/请求），60 条要 40 分钟，实测被饿死。
         _run(["scripts.mature_hot", "--min-age-h", "12", "--limit", "40"],
-             timeout=1200.0)
-
-    if os.environ.get("SPAM_PUBLISH_CARDS", "1") != "0":
-        # 已报警的 spam 卡自动发一条微博（每天最多 3 条、间隔 40 分钟，由
-        # scripts.post_slot 的 publish_log 闸门控制；幂等键是 topic+锚点博文正文指纹，
-        # 同一议题下同一篇原帖只发一次）。先 card_fill 补画像，再把去辅助信息后的
-        # 卡面渲染成长图并上传。
-        day = datetime.now(CST).strftime("%Y%m%d")
-        _run(["scripts.spam_publish", "--day", day, "--limit", "1", "--live"],
              timeout=1200.0)
 
 
