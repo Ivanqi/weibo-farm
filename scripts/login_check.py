@@ -15,8 +15,9 @@ Cookie 不会「报错」，它只会**静默失效**：
 `SSOLoginState` 这个 Cookie 里是**登录那一刻的 unix 时间戳**，比我们自己记的元数据可靠。
 实测：1894260514 于 2026-11-06 00:25 登录，2026-11-20 20:20 失效 —— **约 15 天**。
 
-    python -m scripts.login_check               # 体检
+    python -m scripts.login_check               # 体检（默认只查在用的采集号/评论号）
     python -m scripts.login_check --warn-days 12 # 剩不到 3 天就提醒
+    python -m scripts.login_check --all          # 连不再抓取/评论的养号号也查
 """
 from __future__ import annotations
 
@@ -46,6 +47,18 @@ def login_at(st) -> float:
     return ts if 1e9 < ts < 1e11 else 0.0
 
 
+def wanted(st, include_all: bool = False) -> bool:
+    """默认只查在用的号：会抓数据的（crawl）或会发评论的（not no_comment）。
+
+    2026-12-18 起评论从养号号 5619922226 挪到采集号 1894260514；养号号
+    crawl=False 且 no_comment=True，默认不再参与登录体检，避免它过期后每晚
+    误报重扫。需要人工查看它时加 --all。
+    """
+    if include_all:
+        return True
+    return bool(getattr(st, "crawl", True)) or not bool(getattr(st, "no_comment", False))
+
+
 def check_one(cfg, st) -> dict:
     at = login_at(st)
     age = (time.time() - at) / 86400 if at else None
@@ -69,13 +82,16 @@ def main() -> int:
     ap.add_argument("--warn-days", type=float, default=12.0,
                     help="登录超过这么多天就提醒（默认 12，即剩 3 天）")
     ap.add_argument("--no-store", action="store_true", help="不写 monitor.login_check")
+    ap.add_argument("--all", action="store_true",
+                    help="连不再抓取/评论的养号号也查（默认跳过）")
     a = ap.parse_args()
 
     cfg = load()
     store = AccountStore(cfg.path(cfg.get("storage.accounts_file")))
-    rows = [check_one(cfg, st) for st in store.active()]
+    accounts = [st for st in store.active() if wanted(st, a.all)]
+    rows = [check_one(cfg, st) for st in accounts]
     if not rows:
-        print("账号池为空")
+        print("没有需要检测的在用账号（抓取号/评论号）；要查全部加 --all")
         return 2
 
     print(f"{'uid':>12} {'昵称':<12} {'登录于':<12} {'已登录':>6} {'剩余':>6}  状态")
