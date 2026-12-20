@@ -18,6 +18,11 @@ Cookie 不会「报错」，它只会**静默失效**：
     python -m scripts.login_check               # 体检（默认只查在用的采集号/评论号）
     python -m scripts.login_check --warn-days 12 # 剩不到 3 天就提醒
     python -m scripts.login_check --all          # 连不再抓取/评论的养号号也查
+
+## 搜索探针（2026-12-20）
+
+平台可能在第 8 天就把账号提前踢下线，光看 `login` 字段和 15 天寿命推算不够；
+所以每次体检还会实际调一次 `search("微博", sort="hot")`，搜索不可用也计为失败。
 """
 from __future__ import annotations
 
@@ -59,18 +64,35 @@ def wanted(st, include_all: bool = False) -> bool:
     return bool(getattr(st, "crawl", True)) or not bool(getattr(st, "no_comment", False))
 
 
+def check_search(client, keyword: str = "微博") -> tuple[bool, int, str]:
+    """真实打一次搜索：能返回至少一条，才说明搜索通道可用。"""
+    try:
+        items = client.search(keyword, page=1, sort="hot") or []
+        n = len(items)
+        return (n > 0, n, "" if n else "搜索返回 0 条")
+    except Exception as e:                                # noqa: BLE001
+        return False, 0, f"{type(e).__name__}: {e}"[:80]
+
+
 def check_one(cfg, st) -> dict:
     at = login_at(st)
     age = (time.time() - at) / 86400 if at else None
     s = Session(cfg, {"uid": st.uid, "cookies": st.cookies,
                       "fingerprint": st.fingerprint})
+    client = None
     try:
         from src.client import WeiboClient
-        ok = WeiboClient(s).logged_in()      # True / False / None（问不出来）
+        client = WeiboClient(s)
+        ok = client.logged_in()      # True / False / None（问不出来）
         err = "" if ok is not None else "login 字段缺失且取不到自己的资料"
     except Exception as e:                                # noqa: BLE001
         ok, err = False, f"{type(e).__name__}: {e}"[:80]
+    if client is not None:
+        search_ok, search_n, search_err = check_search(client)
+    else:
+        search_ok, search_n, search_err = False, 0, "客户端未建立"
     return {"uid": st.uid, "nickname": st.nickname, "ok": ok, "err": err,
+            "search_ok": search_ok, "search_n": search_n, "search_err": search_err,
             "login_at": at, "age_days": age,
             "left_days": (DEFAULT_TTL_DAYS - age) if age is not None else None,
             "crawl": bool(getattr(st, "crawl", True)),
@@ -94,8 +116,8 @@ def main() -> int:
         print("没有需要检测的在用账号（抓取号/评论号）；要查全部加 --all")
         return 2
 
-    print(f"{'uid':>12} {'昵称':<12} {'登录于':<12} {'已登录':>6} {'剩余':>6}  状态")
-    print("-" * 76)
+    print(f"{'uid':>12} {'昵称':<12} {'登录于':<12} {'已登录':>6} {'剩余':>6} {'搜索':>8}  状态")
+    print("-" * 92)
     bad = []
     for r in rows:
         at = (time.strftime("%m-%d %H:%M", time.localtime(r["login_at"]))
@@ -103,8 +125,12 @@ def main() -> int:
         age = f"{r['age_days']:.1f}天" if r["age_days"] is not None else "?"
         left = r["left_days"]
         left_s = f"{left:.1f}天" if left is not None else "?"
+        search_s = f"{r['search_n']}条" if r["search_ok"] else "失败"
         if not r["ok"]:
             state = "❌ 已失效，需要重扫"
+            bad.append(r)
+        elif not r["search_ok"]:
+            state = "❌ 搜索失败，需要重扫/检查：%s" % (r.get("search_err") or "不可用")
             bad.append(r)
         elif left is not None and left <= 0:
             state = "⚠ 超期但还活着（可能续过），建议重扫"
@@ -116,14 +142,15 @@ def main() -> int:
             state = "ok"
         role = ("采集" if r["crawl"] else "") + ("/养号" if r["act"] else "")
         print(f"{r['uid']:>12} {(r['nickname'] or '')[:11]:<12} {at:<12} "
-              f"{'是' if r['ok'] else '否':>6} {left_s:>6}  {state}  {role}")
+              f"{'是' if r['ok'] else '否':>6} {left_s:>6} {search_s:>8}  {state}  {role}")
 
     if not a.no_store:
         db = MongoStore(default_uri(), default_db())
         ts = time.time()
         for r in rows:
             db.client["monitor"]["login_check"].insert_one(
-                {**{k: r[k] for k in ("uid", "ok", "login_at", "age_days",
+                {**{k: r[k] for k in ("uid", "ok", "search_ok", "search_n",
+                                      "search_err", "login_at", "age_days",
                                       "left_days", "crawl", "act")}, "ts": ts})
 
     if bad:
