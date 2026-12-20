@@ -31,6 +31,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import det_rumor as DR  # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
@@ -40,7 +41,7 @@ CACHE = OUT / "llm.jsonl"
 HUMAN = OUT / "labels.jsonl"
 POOL = OUT / "pool.jsonl"   # 见 _pool_path()
 
-API_URL = "https://api.deepseek.com/chat/completions"
+API_URL = (E.base.deepseek_api + '/chat/completions')
 MODEL = os.environ.get("LLM_MODEL", "deepseek-chat")
 
 LABELS = ("fact", "opinion", "fiction", "ad", "unsure")

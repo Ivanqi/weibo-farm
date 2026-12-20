@@ -896,3 +896,34 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
    2026-12-16 故宫双发事故是手动命令与常驻 daemon 并发通过检查后各发一条。
    检查与 `upload_pic`+`create_post`+写 `publish_log` 必须留在同一个锁内；锁外的
    fill/渲染可以做，真正发博这一段必须原子（锁等待 60 秒拿不到就跳过，不放弃去重）。
+
+## R64 接口地址配置化：运行时代码不写 http(s)://，统一从 config/endpoints.yaml 读取（2026-12-20）
+
+**目标**：站点、接口、登录入口、外部服务地址等不再散落在 `src/` 与 `scripts/`
+的字符串里。唯一来源是 `config/endpoints.yaml`，统一读取入口是 `src/endpoints.py`
+的 `E`（`E.base` / `E.api` / `E.paths` / `E.templates` / `E.login` / `E.external` /
+`E.probe` / `E.schemes` / `E.weibo`；支持 `E.get("templates.detail_m", mid=...)` /
+`E.fmt(...)`）。配置缺文件、缺 section、值不是非空字符串、路径不是 `/` 开头时
+加载阶段直接抛错，不静默退回空串。
+
+规则：
+1. **运行时代码禁止 URL 字面量**：`src/` 与 `scripts/` 里参与运行的字符串常量、
+   f-string 片段不得包含 `http://` 或 `https://`；需要 URL 时用
+   `E.base.<host>` 加路径，或直接使用 `E.api.<name>` / `E.templates.<name>`。
+   docstring、注释、测试与 `scripts/url_audit.py` 自身的正则模式不算运行时 URL。
+2. **新增/修改地址先改配置**：新接口或新站点先加进 `config/endpoints.yaml` 的
+   对应 section，再在代码里引用；不要在业务代码里临时拼 host。只迁移来源、不改
+   URL 的实际值；`fetch_experts.py` 保留 `config/endpoints.yaml` 的
+   `weibo.user_search`/`weibo.profile_info` 结构（测试断言依赖它）。
+3. **审计与回归**：`"$PY" -u -m scripts.url_audit --check` 必须输出
+   `URL 硬编码：0 个文件 / 0 行`。该步已接入 `scripts/preflight.sh` 的
+   `[14] URL 硬编码（R64）`；`tests/test_endpoints.py` 验证配置加载、缺键报错、
+   模板格式化与全仓库审计为 0。
+4. **不要破坏既有接口**：迁移只替换 URL 来源。`WeiboClient._write` 仍接收
+   `E.paths.*` 的相对路径；`Session` 的 `M_WEIBO`/`WEIBO_COM`/`PASSPORT` 保留为
+   兼容常量但值来自 `E`；修改后至少跑 `tests._runner endpoints config_files`、
+   `bash scripts/preflight.sh`，涉及常驻代码时 `bash scripts/daemons.sh ensure --reload`。
+
+验证记录（2026-12-20）：`src/` 与 `scripts/` 的可执行 URL 字面量迁移前为
+125 个文件 / 258 行，迁移后 `url_audit --check` 为 0 个文件 / 0 行；核心模块
+导入检查通过，`compileall` 通过。

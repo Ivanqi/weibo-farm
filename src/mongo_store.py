@@ -26,6 +26,7 @@
 查询直接能用，不用导入时再补一遍。
 """
 from __future__ import annotations
+from src.endpoints import E
 import re
 from html.parser import HTMLParser
 
@@ -463,8 +464,7 @@ class MongoStore:
             from pymongo.errors import PyMongoError          # noqa: F401
         except ImportError as e:                            # noqa: BLE001
             raise RuntimeError(
-                "缺 pymongo：python -m pip install -i "
-                "https://pypi.tuna.tsinghua.edu.cn/simple pymongo") from e
+                ('缺 pymongo：python -m pip install -i ' + E.base.pypi_mirror + '/simple pymongo')) from e
         self.uri = uri
         self.db_name = db_name
         self.client = MongoClient(uri, serverSelectionTimeoutMS=5000)

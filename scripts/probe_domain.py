@@ -11,6 +11,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import json
@@ -25,15 +26,15 @@ os.environ.setdefault("WF_LANE", "other")
 
 CANDS = [
     ("移动端 attitudesList",
-     "https://m.weibo.cn/api/attitudes/attitudesList?uid={uid}&page={page}"),
+     (E.base.m + '/api/attitudes/attitudesList?uid={uid}&page={page}')),
     ("资料页 赞过 tab（containerid 230413_WEIBO_SECOND_PROFILE_LIKE）",
-     "https://m.weibo.cn/api/container/getIndex?containerid=230413{uid}_-_WEIBO_SECOND_PROFILE_LIKE&page={page}"),
+     (E.base.m + '/api/container/getIndex?containerid=230413{uid}_-_WEIBO_SECOND_PROFILE_LIKE&page={page}')),
     ("资料页 全部微博 230413",
-     "https://m.weibo.cn/api/container/getIndex?containerid=230413{uid}&page={page}"),
+     (E.base.m + '/api/container/getIndex?containerid=230413{uid}&page={page}')),
     ("资料页 微博 107603 + since_id",
-     "https://m.weibo.cn/api/container/getIndex?containerid=107603{uid}&page={page}"),
+     (E.base.m + '/api/container/getIndex?containerid=107603{uid}&page={page}')),
     ("桌面 likeList",
-     "https://weibo.com/ajax/statuses/likeList?uid={uid}&page={page}"),
+     (E.base.w + '/ajax/statuses/likeList?uid={uid}&page={page}')),
 ]
 
 

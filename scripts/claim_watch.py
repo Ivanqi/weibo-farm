@@ -31,6 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import claim_soft as CS                                             # noqa: E402
 from src import claims as CL                                                 # noqa: E402
@@ -86,8 +87,8 @@ def _link(row: dict) -> str:
     if not mid:
         return ""
     if uid:
-        return "https://weibo.com/%s/%s" % (uid, mid)
-    return "https://m.weibo.cn/detail/%s" % mid
+        return (E.base.w + '/%s/%s') % (uid, mid)
+    return (E.base.m + '/detail/%s') % mid
 
 
 def _when(row: dict) -> str:

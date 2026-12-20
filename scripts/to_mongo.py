@@ -38,6 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 MON = ROOT / "data" / "monitor"
 DB = MON / "monitor.db"
@@ -247,8 +248,7 @@ def main() -> int:
     try:
         from pymongo import MongoClient
     except ImportError:
-        print("缺 pymongo：python -m pip install -i "
-              "https://pypi.tuna.tsinghua.edu.cn/simple pymongo")
+        print(('缺 pymongo：python -m pip install -i ' + E.base.pypi_mirror + '/simple pymongo'))
         return 2
 
     t_start = time.time()

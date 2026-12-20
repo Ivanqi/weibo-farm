@@ -36,6 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.antiban import AccountStore         # noqa: E402
 from src.client import WeiboClient           # noqa: E402
@@ -80,8 +81,8 @@ def pull(client: WeiboClient, mid: str, pages: int) -> dict:
                 if max_id:
                     params["max_id"] = max_id
                 j = client.s.get_json(
-                    "https://m.weibo.cn/comments/flow", params=params,
-                    referer=f"https://m.weibo.cn/detail/{mid}")
+                    (E.base.m + '/comments/flow'), params=params,
+                    referer=f'{E.base.m}/detail/{mid}')
         except Exception as e:  # noqa: BLE001
             return {"mid": mid, "error": f"{type(e).__name__}: {e}",
                     "pages": n_pages, "rows": rows}

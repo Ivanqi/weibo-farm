@@ -37,6 +37,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.endpoints import E
 
 from scripts.llm_target import call, load_jsonl
 from scripts.merge_target_data import key_of
@@ -181,7 +182,7 @@ def label_one(row: dict, key: str) -> dict:
     for _ in range(3):
         try:
             r = requests.post(
-                "https://api.deepseek.com/v1/chat/completions",
+                (E.base.deepseek_api + '/v1/chat/completions'),
                 headers={"Authorization": f"Bearer {key}",
                          "Content-Type": "application/json"},
                 json={"model": os.environ.get("LLM_MODEL", "deepseek-chat"),

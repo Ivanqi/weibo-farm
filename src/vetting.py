@@ -34,6 +34,7 @@
     normal     其余
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import re
@@ -131,13 +132,13 @@ def classify(fans, posts, gap_median_s, media: bool = False) -> str:
     return "normal"
 
 
-REG_DETAIL = "https://weibo.com/ajax/profile/detail?uid=%s"
+REG_DETAIL = (E.base.w + '/ajax/profile/detail?uid=%s')
 
 
 # weibo.com 的 ajax **拒收跨站 Referer**：带 `Referer: https://m.weibo.cn/` 或干脆不带，
 # 一律回 `403 {"error":"Forbidden"}`；带 `Referer: https://weibo.com/` 才回 200。
 # 2026-11-25 12:0x 用两个号分别试过，**与账号无关**——换采集号没用，改 header 才有用。
-REG_HEADERS = {"Referer": "https://weibo.com/", "X-Requested-With": "XMLHttpRequest",
+REG_HEADERS = {"Referer": (E.base.w + '/'), "X-Requested-With": "XMLHttpRequest",
                "Accept": "application/json, text/plain, */*"}
 
 

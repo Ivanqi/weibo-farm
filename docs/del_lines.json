@@ -21,6 +21,18 @@
     "scripts/monitor.py",
     "scripts/fetch_experts.py"
    ]
+  },
+  {
+   "at": "2026-12-20T14:06:05+08:00\n",
+   "reason": "URL 硬编码迁移：把运行时代码里的 http(s):// 统一改为 config/endpoints.yaml + src/endpoints.py 读取（R64），共改 124 个文件并删掉旧字面量",
+   "deleted": 359,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/login_pc.py",
+    "scripts/monitor.py",
+    "src/rumor.py",
+    "src/evidence/demog.py"
+   ]
   }
  ]
 }

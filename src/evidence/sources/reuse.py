@@ -41,6 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 import yaml                                                       # noqa: E402
 from src import imgmatch as _IM                                   # noqa: E402
@@ -240,10 +241,10 @@ def render_reuse(d: dict) -> str:
         for c, a, b in d["pairs"][:3]:
             w("**相似度 %.2f**" % c)
             w("")
-            w("- [%s](https://m.weibo.cn/detail/%s) · %s · %s · 赞 %s"
+            w(('- [%s](' + E.base.m + '/detail/%s) · %s · %s · 赞 %s')
               % (a.get("name") or "-", a["mid"], a["topic"], _t(a.get("when")), a.get("likes")))
             w("  > %s" % a["_t"][:120])
-            w("- [%s](https://m.weibo.cn/detail/%s) · %s · %s · 赞 %s"
+            w(('- [%s](' + E.base.m + '/detail/%s) · %s · %s · 赞 %s')
               % (b.get("name") or "-", b["mid"], b["topic"], _t(b.get("when")), b.get("likes")))
             w("  > %s" % b["_t"][:120])
             w("")

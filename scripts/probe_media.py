@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src.config import load                    # noqa: E402
 from src.media import extract_urls, phash_bytes, hamming, pics_of   # noqa: E402
@@ -101,7 +102,7 @@ def main() -> int:
     # 图床只认 UA 会 403 170B，必须带 Referer
     hdr = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
                          "AppleWebKit/605.1.15",
-           "Referer": "https://m.weibo.cn/"}
+           "Referer": (E.base.m + '/')}
     pics = load_pics()
     print(f"语料里抽到候选图 {len(pics)} 个\n")
 

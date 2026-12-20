@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.graphdb import GraphDB  # noqa: E402
 
@@ -41,7 +42,7 @@ def cmd_stats(a) -> int:
             "ORDER BY n DESC LIMIT 20")
         while r.has_next():
             v = r.get_next()
-            print(f"  {v[0]}  {v[1]:>6} 次  https://m.weibo.cn/detail/{v[0]}")
+            print(f'  {v[0]}  {v[1]:>6} 次  {E.base.m}/detail/{v[0]}')
     db.close()
     return 0
 

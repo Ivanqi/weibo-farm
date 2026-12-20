@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src import sources as S
 from src.antiban import AccountStore
@@ -196,7 +197,7 @@ def cmd_watch(cfg, args) -> int:
                 "uid": s.uid, "name": s.name, "source_score": s.score,
                 "score": round(c.score, 2), "mid": p.mid, "when": p.when,
                 "ts": p.ts, "text": p.text[:300],
-                "url": f"https://m.weibo.cn/detail/{p.mid}",
+                "url": f'{E.base.m}/detail/{p.mid}',
                 "found_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             })
         time.sleep(1.5)

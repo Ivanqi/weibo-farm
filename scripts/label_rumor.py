@@ -24,6 +24,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import hashlib
@@ -189,7 +190,7 @@ def show(r: dict) -> None:
     for line in _wrap(r["claim"]):
         print("   " + line)
     for m in r["mids"]:
-        print("   https://m.weibo.cn/detail/%s" % m)
+        print(('   ' + E.base.m + '/detail/%s') % m)
 
 
 def interact(limit: int = 0) -> None:

@@ -12,6 +12,7 @@ Chrome 137+ 移除了 --load-extension，扩展装不上、桥起不来，
   python -u scripts/zhihu_via_cookie.py <url> --out data/drafts/zhihu.txt
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import base64
@@ -124,7 +125,7 @@ def fetch(url: str, cookies: list[dict]) -> tuple[int, str]:
         "User-Agent": HTML_UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Referer": "https://www.zhihu.com/",
+        "Referer": (E.base.zhihu + '/'),
         "Upgrade-Insecure-Requests": "1",
     }, cookies=jar)
     return r.status_code, r.text

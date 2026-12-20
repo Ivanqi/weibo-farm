@@ -31,6 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 import requests                                     # noqa: E402
 
@@ -38,7 +39,7 @@ from src import abstract as A                       # noqa: E402
 from src import envfile                             # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
+API_URL = (E.base.deepseek_api + '/v1/chat/completions')
 MODEL = "deepseek-chat"
 MAX_CHARS = 500
 

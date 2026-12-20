@@ -15,6 +15,7 @@
 随机 50 条基准里误报的三条全是情感博文，就是这条没做好的后果。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import re
 from dataclasses import dataclass
@@ -213,7 +214,7 @@ def spot_one(post: Post) -> Claim:
         predicates=preds, category=cat, score=score, why=why,
         mid=post.mid, name=post.name, when=post.when, ts=post.ts,
         spread=post.spread, query=post.query,
-        url=f"https://m.weibo.cn/detail/{post.mid}",
+        url=f'{E.base.m}/detail/{post.mid}',
     )
 
 

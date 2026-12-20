@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 
@@ -66,7 +67,7 @@ def pending(db, min_age_h: float, limit: int) -> list[dict]:
 
 def fetch(get_json, mid: str) -> dict:
     """取一条帖的当前互动数（`statuses/show` 把字段放在顶层）。"""
-    d = get_json(f"https://m.weibo.cn/api/statuses/show?id={mid}") or {}
+    d = get_json(f'{E.base.m}/api/statuses/show?id={mid}') or {}
     u = d.get("data") if isinstance(d.get("data"), dict) else d
     if not isinstance(u, dict):
         return {}

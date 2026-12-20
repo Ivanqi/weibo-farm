@@ -35,6 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import eventclaims as EC                          # noqa: E402
 from src import intent as IT                               # noqa: E402
@@ -213,10 +214,9 @@ def build(db, family: str, days: float, top: int = 14) -> dict:
         rep = (c.get("rep") or "").replace("\n", " ")[:220]
         mid = (c.get("mids") or [None])[0]
         mat.append(f"[{i}] 说法：{rep}\n    帖 {c['n_posts']} · 号 {c.get('n_uids','?')} · "
-                   f"变体 {c.get('variants','?')}" + (f"\n    例帖 https://m.weibo.cn/detail/{mid}" if mid else ""))
+                   f"变体 {c.get('variants','?')}" + (f'\n    例帖 {E.base.m}/detail/{mid}' if mid else ""))
     for j, a in enumerate(cand, 1):
-        mat.append(f"[A{j}] {a['src']}（赞 {a['likes']}）：{a['text'][:220]}\n"
-                   f"    链接 https://m.weibo.cn/detail/{a['mid']}")
+        mat.append(f"[A{j}] {a['src']}（赞 {a['likes']}）：{a['text'][:220]}\n    链接 {E.base.m}/detail/{a['mid']}")
 
     # 尺：优先用「说法里的数字」（有帖数、可追到原文），锚里的金额只作兜底。
     # 为什么：话题标签 `#…募集300万元#` 和正文「超过370万美元」是两回事，
@@ -267,8 +267,7 @@ def render(family: str, data: dict, body: str) -> str:
             why.append("负面")
         if a.get("money"):
             why.append(f"金额 {a['money'][1]}")
-        head.append(f"{i}. [{a['src']}·赞 {a['likes']}·{'/'.join(why) or '中性'}] "
-                    f"{a['text'][:80]}… https://m.weibo.cn/detail/{a['mid']}")
+        head.append(f"{i}. [{a['src']}·赞 {a['likes']}·{'/'.join(why) or '中性'}] {a['text'][:80]}… {E.base.m}/detail/{a['mid']}")
     return "\n".join(head) + "\n"
 
 

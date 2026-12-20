@@ -20,6 +20,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src.early import strip_topics  # noqa: E402
 from src.graph import cadence_cv, text_uniformity  # noqa: E402
@@ -175,9 +176,7 @@ def main() -> int:
             w(f"  [{TIER.get(p.get('verified_type', -9), '?'):<4}] @{p['name']}")
         w("```")
     w("")
-    w("第一版算出的 100% 重叠还是假的：微博正文带 "
-      "`<a href=\"https://m.weibo.cn/search?containerid=231522type%3D1...\">` "
-      "这种搜索链接，十几个帖子的这段 HTML 逐字相同。剥掉标签和 URL 之后剩下的才是文本。")
+    w(('第一版算出的 100% 重叠还是假的：微博正文带 `<a href="' + E.base.m + '/search?containerid=231522type%3D1...">` 这种搜索链接，十几个帖子的这段 HTML 逐字相同。剥掉标签和 URL 之后剩下的才是文本。'))
     w("")
     w("**结论：这个量分不出水军。** 它测的是「有没有统一来源」，而统一来源在微博上是常态"
       "——通稿、官方通报、品牌宣发、粉丝团统一话术，全都会让重复度飙高。"

@@ -10,6 +10,7 @@
   python -m src.cli run --live                  真发
 """
 from __future__ import annotations
+from src.endpoints import E
 from src import safe as _safe
 
 import argparse
@@ -72,7 +73,7 @@ def cmd_doctor(cfg, args) -> int:
     # 网络连通性（不需要登录）
     try:
         s = Session(cfg, {"uid": "", "cookies": {}, "fingerprint": {}})
-        j = s.get_json("https://m.weibo.cn/api/config", referer="https://m.weibo.cn/")
+        j = s.get_json((E.base.m + '/api/config'), referer=(E.base.m + '/'))
         print(f"m.weibo.cn  : 可达（login={((j.get('data') or {}).get('login'))}）")
     except Exception as e:  # noqa: BLE001
         _safe.skip('cli.py:75', e)
@@ -198,8 +199,7 @@ def _refresh_profiles(store, cfg) -> None:
             sess = Session(cfg, {"uid": st.uid, "cookies": st.cookies,
                                        "fingerprint": st.fingerprint})
             sess.ensure_m_weibo()
-            d = sess.get_json("https://m.weibo.cn/api/container/getIndex"
-                              "?type=uid&value=%s" % st.uid) or {}
+            d = sess.get_json((E.base.m + '/api/container/getIndex?type=uid&value=%s') % st.uid) or {}
             ui = ((d.get("data") or {}).get("userInfo")) or {}
             if ui:
                 st.followers = int(ui.get("followers_count") or st.followers or 0)

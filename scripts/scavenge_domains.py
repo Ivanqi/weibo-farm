@@ -13,6 +13,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import os
@@ -26,7 +27,7 @@ from src.mongo_store import MongoStore, as_db, default_db, default_uri
 os.environ.setdefault("WF_LANE", "card")
 
 COLL = "hot_posts"
-SEARCH = ("https://m.weibo.cn/api/container/getIndex?containerid=100103type%3D1%26q%3D"
+SEARCH = ((E.base.m + '/api/container/getIndex?containerid=100103type%3D1%26q%3D')
           + "{q}&page_type=searchall&page={p}")
 RE_TOPIC = re.compile(r"#([^#\s]{2,24})#")
 # 带 # 搜回来的帖里混着一大批「互助/羊毛」帖：0 赞 0 评、正文就是「拼团互助」「回我」。
@@ -64,7 +65,7 @@ def _search(gj, q: str, pages: int = 2) -> list:
     for p in range(1, pages + 1):
         url = SEARCH.format(q=urllib.parse.quote(q), p=p)
         try:
-            r = gj(url, referer="https://m.weibo.cn/") or {}
+            r = gj(url, referer=(E.base.m + '/')) or {}
         except Exception:                                    # noqa: BLE001
             break
         if not r.get("ok"):

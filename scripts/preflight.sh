@@ -156,6 +156,15 @@ else
 fi
 
 
+echo "[14] URL 硬编码（R64）"
+# 运行时代码的 http(s):// 必须来自 config/endpoints.yaml（src/endpoints.py 的 E）。
+if _ua=$("$PY" -u -m scripts.url_audit --check 2>&1); then
+  printf '%s\n' "$_ua" | tail -2
+else
+  printf '%s\n' "$_ua" | tail -10
+  fail=1
+fi
+
 # ① 它原来排在 `exit "$fail"` **后面**，从来没执行过（与 R48 同型：检查存在但不生效）；
 # ② 第一次真正运行就红：4 处命中全是合法用法（`reactions.py` 的 `<img alt>` 正则、
 #    `media.py` 注释、`backfill_text.py` 的查询、`probe_comment_coop.py` 注释），

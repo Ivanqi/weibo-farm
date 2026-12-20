@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.antiban import AccountStore                        # noqa: E402
 from src.config import load                                 # noqa: E402
@@ -147,7 +148,7 @@ def main() -> int:
                          "fingerprint": st.fingerprint})
     sess.ensure_m_weibo()
 
-    d = sess.get_json("https://m.weibo.cn/api/container/getIndex?type=uid&value=%s"
+    d = sess.get_json((E.base.m + '/api/container/getIndex?type=uid&value=%s')
                       % st.uid) or {}
     ui = ((d.get("data") or {}).get("userInfo")) or {}
     fans = int(ui.get("followers_count") or 0)

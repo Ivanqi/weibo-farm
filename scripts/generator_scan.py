@@ -11,6 +11,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import time
@@ -101,7 +102,7 @@ def render(cl: list[dict], days: float) -> str:
             p.get("name") or "?", uid, fans if fans is not None else "?", reg[:10], t, p.get("likes")))
         w("  - %s" % (p.get("text") or "")[:120])
         if p.get("mid"):
-            w("  - https://m.weibo.cn/detail/%s" % p["mid"])
+            w(('  - ' + E.base.m + '/detail/%s') % p["mid"])
     w("")
     if c and c["punct"]:
         w("## 2. 生成器留下的其他痕迹")

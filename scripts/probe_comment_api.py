@@ -6,6 +6,7 @@
 import sys
 
 sys.path.insert(0, ".")
+from src.endpoints import E
 
 from src.config import load
 from src.antiban import AccountStore
@@ -30,16 +31,16 @@ MID = "5361917879388645"   # 之前失败的那条，正好用来试端点
 TEXT = "这种实话不多了～"
 
 candidates = [
-    ("POST", "https://m.weibo.cn/api/comments/create"),
-    ("POST", "https://m.weibo.cn/comments/create"),
-    ("POST", "https://weibo.com/ajax/comments/create"),
+    ("POST", (E.base.m + '/api/comments/create')),
+    ("POST", (E.base.m + '/comments/create')),
+    ("POST", (E.base.w + '/ajax/comments/create')),
 ]
 
 headers = {
     "X-XSRF-TOKEN": sess.xsrf_token(),
     "X-Requested-With": "XMLHttpRequest",
     "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-    "Origin": "https://m.weibo.cn",
+    "Origin": (E.base.m),
 }
 
 for method, url in candidates:
@@ -50,7 +51,7 @@ for method, url in candidates:
         "st": "",
         "csrf_token": sess.xsrf_token(),
     }
-    referer = f"https://m.weibo.cn/detail/{MID}"
+    referer = f'{E.base.m}/detail/{MID}'
     try:
         j = sess.post_form(url, payload, referer=referer, extra_headers=headers,
                            allow_retry=False)

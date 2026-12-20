@@ -25,6 +25,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import re
 import time
@@ -33,12 +34,9 @@ from src import buckets as BK
 from src.abstract import own_text
 from src.evidence import demog as DG
 
-FEED_URL = ("https://m.weibo.cn/api/container/getIndex?type=uid&value=%s"
-            "&containerid=107603%s")
-LIKE_URL = ("https://m.weibo.cn/api/container/getIndex?type=uid&value=%s"
-            "&containerid=230413%s_-_WEIBO_SECOND_PROFILE_LIKE&page=%d")
-FEED_PAGE_URL = ("https://m.weibo.cn/api/container/getIndex?type=uid&value=%s"
-                 "&containerid=107603%s&page=%d")
+FEED_URL = ((E.base.m + '/api/container/getIndex?type=uid&value=%s&containerid=107603%s'))
+LIKE_URL = ((E.base.m + '/api/container/getIndex?type=uid&value=%s&containerid=230413%s_-_WEIBO_SECOND_PROFILE_LIKE&page=%d'))
+FEED_PAGE_URL = ((E.base.m + '/api/container/getIndex?type=uid&value=%s&containerid=107603%s&page=%d'))
 MIN_CHARS = 6
 LIMIT = 20
 # 微博 mblog.text 里塞着 <a href="…">话题</a>、表情标签、换行 —— 不剥掉的话

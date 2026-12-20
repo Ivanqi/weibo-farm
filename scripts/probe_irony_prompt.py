@@ -39,6 +39,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.endpoints import E
 
 from src.envfile import load_dotenv, get
 
@@ -84,7 +85,7 @@ def call(system, text, key, retries=3):
     for _ in range(retries):
         try:
             r = requests.post(
-                "https://api.deepseek.com/v1/chat/completions",
+                (E.base.deepseek_api + '/v1/chat/completions'),
                 headers={"Authorization": f"Bearer {key}",
                          "Content-Type": "application/json"},
                 json={"model": os.environ.get("LLM_MODEL", "deepseek-chat"),

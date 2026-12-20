@@ -5,6 +5,7 @@
   coded    暗语义（含贬义的性别框架词）
   unsure   还判不了（保留原样，人工再看）
 """
+from src.endpoints import E
 import argparse
 import json
 import os
@@ -18,7 +19,7 @@ import requests
 from src import envfile
 from src.sense import SENSES, judge
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
+API_URL = (E.base.deepseek_api + '/v1/chat/completions')
 MODEL = "deepseek-chat"
 MAX_CHARS = 400
 SLEEP = 0.0

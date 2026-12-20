@@ -10,6 +10,7 @@
 - `reads`：m.weibo.cn 不直接给阅读数，只有 `hot_posts` 里的 `reads` 字段偶尔有，拿不到就记 None（R7 缺失≠0）。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import time
 
@@ -18,8 +19,8 @@ LOG = "publish_log"
 
 
 def _show(get_json, mid: str) -> dict:
-    d = get_json(f"https://m.weibo.cn/api/statuses/show?id={mid}",
-                 referer="https://m.weibo.cn/")
+    d = get_json(f'{E.base.m}/api/statuses/show?id={mid}',
+                 referer=(E.base.m + '/'))
     u = d.get("data") if isinstance(d.get("data"), dict) else d
     return u if isinstance(u, dict) else {}
 

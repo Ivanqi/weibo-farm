@@ -11,6 +11,7 @@
 不写「疑似水军」这种结论句：档位由 ledger 给，这张卡只负责把链条摆到能逐条复核。
 """
 from __future__ import annotations
+from src.endpoints import E
 from src import safe as _safe
 
 import time
@@ -33,9 +34,9 @@ def _link(p: dict) -> str:
     mid = p.get("mid") or p.get("id") or ""
     uid = p.get("uid") or ""
     if mid:
-        return "https://m.weibo.cn/detail/%s" % mid
+        return (E.base.m + '/detail/%s') % mid
     if uid:
-        return "https://weibo.com/u/%s" % uid
+        return (E.base.w + '/u/%s') % uid
     return ""
 
 

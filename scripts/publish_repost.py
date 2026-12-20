@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.antiban import AccountStore, AuditLog, ContentGuard     # noqa: E402
 from src.client import WeiboClient                               # noqa: E402
@@ -161,7 +162,7 @@ def main() -> int:
     mid = str(data.get("id") or data.get("mid") or data.get("idstr") or "")
     print("已转发：%s" % json.dumps(data, ensure_ascii=False)[:160])
     if mid:
-        print("链接：https://m.weibo.cn/detail/%s" % mid)
+        print(('链接：' + E.base.m + '/detail/%s') % mid)
     audit.write(kind="repost_ok", label="weird:" + a.mid, mid=mid, text=text)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a", encoding="utf-8") as fh:

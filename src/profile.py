@@ -56,6 +56,7 @@
 所以默认带 `cache`，同一个 uid 一天内不重复拉。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import math
@@ -66,8 +67,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from src import safe
 
-INFO_API = "https://weibo.com/ajax/profile/info"
-DETAIL_API = "https://weibo.com/ajax/profile/detail"
+INFO_API = (E.base.w + '/ajax/profile/info')
+DETAIL_API = (E.base.w + '/ajax/profile/detail')
 
 # 三个 header 缺一不可：少一个返回 0 字节空 body，看起来像接口不存在
 HEADERS = {
@@ -277,7 +278,7 @@ class ProfileCache:
 
 def _get_json(session, url: str, uid: str) -> dict:
     hdrs = dict(HEADERS)
-    hdrs["Referer"] = f"https://weibo.com/u/{uid}"
+    hdrs["Referer"] = f'{E.base.w}/u/{uid}'
     try:
         r = session.request("GET", url, extra_headers=hdrs, allow_retry=False)
     except Exception as e:  # noqa: BLE001
@@ -506,7 +507,7 @@ def fetch_many_concurrent(session, uids, cache: ProfileCache | None = None,
 # 成本对比：`profile/detail` 1 请求 / 1 号；这里 1 请求 / 20 号。差 20 倍。
 # ────────────────────────────────────────────────────────────────────────
 
-FOLLOWS_API = "https://weibo.com/ajax/friendships/friends"
+FOLLOWS_API = (E.base.w + '/ajax/friendships/friends')
 FOLLOW_PAGE = 20
 
 
@@ -579,7 +580,7 @@ def fetch_follows(session, uid: str | int, pages: int = 3, pace: float = 1.0,
     """拉某个 uid 的关注列表。返回 (用户列表, 关注总数)。"""
     uid = str(uid)
     hdrs = dict(HEADERS)
-    hdrs["Referer"] = f"https://weibo.com/u/{uid}"
+    hdrs["Referer"] = f'{E.base.w}/u/{uid}'
     out: list[FollowUser] = []
     total = 0
     for pg in range(1, pages + 1):

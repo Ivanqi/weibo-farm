@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import panic as PN  # noqa: E402
 
@@ -55,7 +56,7 @@ def _ocr_of(urls: list[str], limit: int) -> tuple[str, int]:
     with tempfile.TemporaryDirectory() as td:
         for i, u in enumerate(urls[:limit]):
             try:
-                r = requests.get(u, timeout=15, headers={"Referer": "https://www.xiaohongshu.com/"})
+                r = requests.get(u, timeout=15, headers={"Referer": (E.base.xhs + '/')})
                 if r.status_code != 200 or len(r.content) < 2000:
                     continue
                 p = Path(td) / ("%02d.img" % i)

@@ -49,6 +49,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.envfile import get as env_get, need as env_need        # noqa: E402
 
@@ -58,7 +59,7 @@ CACHE = ROOT / "data/labels/llm_cache.jsonl"
 OUT = ROOT / "data/labels/llm.jsonl"
 
 # 都从 .env 读，没写就用默认值。`.env` 在项目根，模板见 `.env.example`。
-API_URL = env_get("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/") + "/chat/completions"
+API_URL = env_get("LLM_BASE_URL", (E.base.deepseek_api + '/v1')).rstrip("/") + "/chat/completions"
 MODEL = env_get("LLM_MODEL", "deepseek-chat")
 MAX_CHARS = int(env_get("LLM_MAX_CHARS", "1200") or 1200)
 DEFAULT_WORKERS = int(env_get("LLM_WORKERS", "8") or 8)
@@ -173,7 +174,7 @@ def load_jsonl(p: Path) -> list[dict]:
 
 
 def api_key() -> str:
-    return env_need("DEEPSEEK_API_KEY", "https://platform.deepseek.com/api_keys")
+    return env_need("DEEPSEEK_API_KEY", (E.base.deepseek_platform + '/api_keys'))
 
 
 _lock = threading.Lock()

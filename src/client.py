@@ -8,6 +8,7 @@
 所有写操作统一走 _write()，便于集中做错误分类与审计。
 """
 from __future__ import annotations
+from src.endpoints import E
 from src import safe as _safe
 
 import json
@@ -138,8 +139,8 @@ class WeiboClient:
             "max_id": str(max_id or "0"),
         }
         return self.s.get_json(
-            "https://weibo.com/ajax/statuses/buildComments",
-            params=params, referer="https://weibo.com/",
+            (E.base.w + '/ajax/statuses/buildComments'),
+            params=params, referer=(E.base.w + '/'),
         )
 
     def search(self, keyword: str, page: int = 1, sort: str = "hot") -> list[dict]:
@@ -428,8 +429,8 @@ class WeiboClient:
 
         try:
             j = self.s.get_json(
-                "https://weibo.com/ajax/profile/info",
-                referer="https://weibo.com/",
+                (E.base.w + '/ajax/profile/info'),
+                referer=(E.base.w + '/'),
                 extra_headers={"X-Requested-With": "XMLHttpRequest",
                                "Accept": "application/json, text/plain, */*"},
             )

@@ -14,6 +14,7 @@
      用 --cookie-from-file 指向一个 Netscape cookies.txt（浏览器插件导出）。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import base64
 import json
@@ -32,8 +33,8 @@ from src import safe
 
 log = logging.getLogger("wf.login")
 
-SINA_SSO = "https://login.sina.com.cn"
-QR_API = "https://passport.weibo.com/sso/v2"   # 实测可用端点（sso/qrcode/image 返回空）
+SINA_SSO = (E.base.login_sina)
+QR_API = (E.base.passport + '/sso/v2')   # 实测可用端点（sso/qrcode/image 返回空）
 UA_PC = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
          "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
@@ -81,7 +82,7 @@ class QRLogin:
         self.s.headers.update({
             "User-Agent": UA_PC,
             "Accept": "application/json, text/plain, */*",
-            "Referer": "https://weibo.com/",
+            "Referer": (E.base.w + '/'),
         })
         if proxy:
             self.s.proxies = {"http": proxy, "https": proxy}
@@ -153,7 +154,7 @@ class QRLogin:
         cookies = requests.utils.dict_from_cookiejar(self.s.cookies)
         if not cookies.get("SUB"):
             # 有时需要再访问一次主站才会下发
-            self.s.get("https://weibo.com/", timeout=20)
+            self.s.get((E.base.w + '/'), timeout=20)
             cookies = requests.utils.dict_from_cookiejar(self.s.cookies)
         if not cookies.get("SUB"):
             raise RuntimeError("换票成功但没拿到 SUB，扫码可能未真正确认")

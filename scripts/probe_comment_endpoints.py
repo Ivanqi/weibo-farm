@@ -48,13 +48,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.config import load  # noqa: E402
 from src.antiban import AccountStore  # noqa: E402
 from src.session import Session  # noqa: E402
 
-M = "https://m.weibo.cn"
-W = "https://weibo.com"
+M = (E.base.m)
+W = (E.base.w)
 
 
 def pick_mids(top: int) -> list[tuple[str, int]]:
@@ -92,7 +93,7 @@ def _get(sess: Session, url: str, params: dict | None = None) -> dict:
     其实是脚本自己坏了。
     """
     try:
-        return sess.get_json(url, params=params, referer="https://m.weibo.cn/")
+        return sess.get_json(url, params=params, referer=(E.base.m + '/'))
     except Exception as e:  # noqa: BLE001
         return {"_err": f"{type(e).__name__}: {e}"}
 

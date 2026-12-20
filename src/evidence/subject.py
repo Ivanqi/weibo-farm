@@ -24,6 +24,7 @@
     print(E.render(card))
 """
 from __future__ import annotations
+from src.endpoints import E
 import os
 from src import safe as _safe
 
@@ -513,7 +514,7 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
             "name": seed.get("name") or "",
             "when": seed.get("when") or "",
             "when_ts": _pub_ts(seed) if seed else 0.0,
-            "url": "https://m.weibo.cn/detail/%s" % seed_mid,
+            "url": (E.base.m + '/detail/%s') % seed_mid,
             "known": bool(seed),
         }
     # 文本锚点：没有共同原帖，但有一个号在反复发同一段（推广号）。
@@ -556,7 +557,7 @@ def build(db, day: str, topic: str, module: str = "spam") -> dict:
             "overlap": float(anc_raw.get("overlap") or 0.0),
             "uids": [str(anc_raw.get("uid") or "")],
             "n_uids": 1,
-            "url": ("https://weibo.com/u/%s" % anc_raw.get("uid")) if anc_raw.get("uid") else "",
+            "url": ((E.base.w + '/u/%s') % anc_raw.get("uid")) if anc_raw.get("uid") else "",
             "known": bool(_hit),
         }
         anchor_posts = _hit
@@ -1128,7 +1129,7 @@ def _gen_block(w, c: dict) -> None:
             p.get("name") or "?", p.get("uid"), t or "?", _s(p.get("likes"))))
         w("  - %s" % (p.get("text") or "")[:100])
         if p.get("mid"):
-            w("  - https://m.weibo.cn/detail/%s" % p["mid"])
+            w(('  - ' + E.base.m + '/detail/%s') % p["mid"])
     w("")
     # 三信号合取：只有生成器命中不等于投放。用户 2026-11-26 的方法论要求
     # 「身份 · 生成器 · 调度器 · 批次 · 战役」分开取证、不能拿一条当三条用。
@@ -1154,7 +1155,7 @@ def _gen_block(w, c: dict) -> None:
 
 
 def _url_of(mid: str) -> str:
-    return ("https://m.weibo.cn/detail/%s" % mid) if mid else ""
+    return ((E.base.m + '/detail/%s') % mid) if mid else ""
 
 
 def _cut2(s: str, n: int = 46) -> str:
@@ -1396,7 +1397,7 @@ def render_case(c: dict) -> str:
         w("")
         w("> %s" % _cut2(anc.get("text") or "", 120))
         w("")
-        w("主页：https://weibo.com/u/%s" % (anc.get("uid") or ""))
+        w(('主页：' + E.base.w + '/u/%s') % (anc.get("uid") or ""))
     else:
         w("**%d 个号，在%s转同一条**：%s" % (
             people, _span_text(rows), anc.get("name") or "（作者没取到）"))

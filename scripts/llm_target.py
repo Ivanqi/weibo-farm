@@ -39,6 +39,7 @@
 第三条最关键。不给这条，模型会把「卫生巾长度差三厘米」也判成有靶子。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import random
@@ -51,7 +52,7 @@ import requests
 from src import envfile
 from src import target as tmod
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
+API_URL = (E.base.deepseek_api + '/v1/chat/completions')
 MODEL = "deepseek-chat"
 MAX_CHARS = 400
 _lock = threading.Lock()

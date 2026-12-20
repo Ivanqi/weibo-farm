@@ -1,5 +1,6 @@
 """主循环：选目标 → 过闸门 → 拟人行为 → 发评论 → 记账。"""
 from __future__ import annotations
+from src.endpoints import E
 from src import safe as _safe
 
 import json
@@ -392,7 +393,7 @@ class Runner:
                 self.antiban.record_success(st, t.blogger_id, text)
                 self.done_mids.add(t.mid)
                 self._record(uid=st.uid, mid=t.mid, content=text,
-                             blogger=t.blogger_name, url=f"https://m.weibo.cn/detail/{t.mid}")
+                             blogger=t.blogger_name, url=f'{E.base.m}/detail/{t.mid}')
                 self.audit.write(kind="comment_ok", uid=st.uid, mid=t.mid, content=text)
 
                 st.cookies = sess.dump_cookies()

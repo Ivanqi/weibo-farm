@@ -2,6 +2,7 @@
 import sys
 
 sys.path.insert(0, ".")
+from src.endpoints import E
 
 from src.config import load
 from src.antiban import AccountStore
@@ -26,8 +27,8 @@ CANDIDATES = [
 ]
 for path in CANDIDATES:
     try:
-        r = sess.request("GET", f"https://m.weibo.cn{path}",
-                         referer="https://m.weibo.cn/compose/")
+        r = sess.request("GET", f'{E.base.m}{path}',
+                         referer=(E.base.m + '/compose/'))
         body = (r.text or "")[:160].replace("\n", " ")
         print(f"  {path:<28} {r.status_code}  {body}")
     except Exception as e:  # noqa: BLE001
@@ -35,10 +36,10 @@ for path in CANDIDATES:
 
 # 长文接口
 print("\n长文（头条文章）探测：")
-for url in ("https://card.weibo.com/article/v3/editor",
-            "https://weibo.com/ttarticle/p/editor"):
+for url in ((E.base.card_w + '/article/v3/editor'),
+            (E.base.w + '/ttarticle/p/editor')):
     try:
-        r = sess.request("GET", url, referer="https://weibo.com/")
+        r = sess.request("GET", url, referer=(E.base.w + '/'))
         print(f"  {url:<46} {r.status_code} len={len(r.text or '')}")
     except Exception as e:  # noqa: BLE001
         print(f"  {url:<46} ERR {type(e).__name__}: {e}")

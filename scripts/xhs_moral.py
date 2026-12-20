@@ -19,6 +19,7 @@ import time
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.endpoints import E
 
 from src import intent as I          # noqa: E402
 from src import moral as M          # noqa: E402
@@ -27,7 +28,7 @@ from src import ocr as OCR          # noqa: E402
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
-    "Referer": "https://www.xiaohongshu.com/",
+    "Referer": (E.base.xhs + '/'),
 }
 ORDER = ("moral_credit", "victim_narrative", "none")
 RANK = {k: i for i, k in enumerate(ORDER)}

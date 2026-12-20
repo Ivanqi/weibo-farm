@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import clip as C                                    # noqa: E402
 from src.antiban import AccountStore                         # noqa: E402
@@ -62,7 +63,7 @@ def main(argv=None) -> int:
         pics = p.get("pics") or []
         if not pics and sess is not None:
             try:
-                d = sess.get_json("https://m.weibo.cn/api/statuses/show?id=%s"
+                d = sess.get_json((E.base.m + '/api/statuses/show?id=%s')
                                   % p["mid"]) or {}
                 pics = _pic_urls(d)
                 if pics:

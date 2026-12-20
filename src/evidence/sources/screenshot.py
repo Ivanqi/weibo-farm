@@ -14,6 +14,7 @@
 2. 同一段图内文字被 **≥2 个不同账号** 发过。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import time
 
@@ -73,7 +74,7 @@ def render_screenshot(d: dict) -> str:
             w("**%d 个号 · 图内 %d 字**" % (g["n_uids"], g["chars"]))
             w("")
             for m in g["mids"][:4]:
-                w("- https://m.weibo.cn/detail/%s" % m)
+                w(('- ' + E.base.m + '/detail/%s') % m)
             if g["urls"]:
                 w("- 图：%s" % g["urls"][0])
             w("")

@@ -41,6 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 import yaml                                                       # noqa: E402
 
@@ -157,7 +158,7 @@ def render_comments(d: dict) -> str:
         t = p["post"]
         w("### %s · %s" % (t["topic"], t.get("name") or t["mid"]))
         w("")
-        w("- 原帖：[%s](https://m.weibo.cn/detail/%s) · 评论 %s 条"
+        w(('- 原帖：[%s](' + E.base.m + '/detail/%s) · 评论 %s 条')
           % ((t.get("text") or "")[:30].replace("\n", " "), t["mid"], t.get("comments")))
         w("- 模板句：`%s`（%d 个号）" % (k[:40], len({x["uid"] for x in v})))
         w("")

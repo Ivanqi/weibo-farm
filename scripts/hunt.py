@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src.antiban import AccountStore
 from src.claimspot import WORTHY, render, spot
@@ -22,8 +23,7 @@ from src.session import Session
 from src import livefact
 
 # 实时热搜榜
-HOT = ("https://m.weibo.cn/api/container/getIndex?containerid="
-       "106003type%3D25%26t%3D3%26disable_hot%3D1%26filter_type%3Drealtimehot")
+HOT = ((E.base.m + '/api/container/getIndex?containerid=106003type%3D25%26t%3D3%26disable_hot%3D1%26filter_type%3Drealtimehot'))
 
 
 def hot_topics(client, limit: int = 40) -> list[str]:

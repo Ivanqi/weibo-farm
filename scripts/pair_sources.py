@@ -53,6 +53,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.config import load  # noqa: E402
 from src.antiban import AccountStore  # noqa: E402
@@ -109,7 +110,7 @@ def load_zyj() -> list[dict]:
             if len(claim) < 8:
                 continue
             out.append({"claim": claim, "src": "zyj", "id": str(r.get("mid") or ""),
-                        "url": f"https://m.weibo.cn/detail/{r.get('mid')}"})
+                        "url": f"{E.base.m}/detail/{r.get('mid')}"})
     return out
 
 

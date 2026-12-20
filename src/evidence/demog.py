@@ -22,6 +22,7 @@
 生日/属地/注册日。两者都拿不到的只有「用户没填」的情况，卡片里按覆盖率如实标。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import os
@@ -33,9 +34,9 @@ from src import safe
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / "data" / "vet" / "demog.json"   # 迁移前的文件，保留只读
 from src.evidence import demog_store as _DS      # noqa: E402
-API = "https://m.weibo.cn/api/container/getIndex?type=uid&value=%s"
+API = (E.base.m + '/api/container/getIndex?type=uid&value=%s')
 # 生日/属地/注册日只在这个接口里；它**只认 weibo.com 的 Referer**
-DETAIL_API = "https://weibo.com/ajax/profile/detail?uid=%s"
+DETAIL_API = (E.base.w + '/ajax/profile/detail?uid=%s')
 CAP = int(os.environ.get("DEMOG_CAP", "60"))
 
 _KIND = {"m": "男", "f": "女", "": "未知"}
@@ -244,13 +245,10 @@ def lines(s: dict, label: str = "评论者") -> list[str]:
             tot2 = sum(ip.values()) or 1
             out.append("- 属地（当前自报 IP，前 %d）：%s" % (
                 len(ip), " / ".join("%s %.0f%%" % (k, 100 * v / tot2) for k, v in ip.items())))
-    out.append("- 口径：性别/粉丝来自 `container/getIndex`；生日与属地来自 "
-               "`weibo.com/ajax/profile/detail`（必须带 `Referer: https://weibo.com/`）。"
-               "**属地是当前自报 IP，不是注册地**；年龄只对填了生日的号可算，"
-               "没填的按「未知」单列，不并进任何一档。")
+    out.append(('- 口径：性别/粉丝来自 `container/getIndex`；生日与属地来自 `weibo.com/ajax/profile/detail`（必须带 `Referer: ' + E.base.w + '/`）。**属地是当前自报 IP，不是注册地**；年龄只对填了生日的号可算，没填的按「未知」单列，不并进任何一档。'))
     return out
 
-WEIBO_REFERER = "https://weibo.com/"
+WEIBO_REFERER = (E.base.w + '/')
 
 
 def detail(get_json, uid: str, cache: dict | None = None) -> dict:

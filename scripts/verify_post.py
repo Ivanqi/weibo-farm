@@ -3,6 +3,7 @@ import json
 import sys
 
 sys.path.insert(0, ".")
+from src.endpoints import E
 
 from src.antiban import AccountStore
 from src.client import WeiboClient
@@ -28,7 +29,7 @@ for m_id in sys.argv[1:]:
     text = m.get("text") or ""
     print(json.dumps({
         "mid": m_id,
-        "url": f"https://m.weibo.cn/detail/{m_id}",
+        "url": f'{E.base.m}/detail/{m_id}',
         "author": u.get("screen_name"),
         "author_uid": u.get("id"),
         "created_at": m.get("created_at"),

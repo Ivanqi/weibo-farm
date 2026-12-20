@@ -30,10 +30,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 CONTAINER = ("106003type%3D25%26t%3D3%26disable_hot%3D1"
              "%26filter_type%3Drealtimehot")
-URL = "https://m.weibo.cn/api/container/getIndex?containerid=" + CONTAINER
+URL = (E.base.m + '/api/container/getIndex?containerid=') + CONTAINER
 
 
 def _session():
@@ -59,7 +60,7 @@ def _session():
                           "fingerprint": st.fingerprint})
         try:
             s.ensure_m_weibo()
-            d = s.get_json("https://m.weibo.cn/api/config") or {}
+            d = s.get_json((E.base.m + '/api/config')) or {}
             if not (d.get("data") or {}).get("login"):
                 errs.append(f"{st.uid} 未登录")
                 continue
@@ -119,7 +120,7 @@ def available() -> bool:
 # 全部静默回退成主榜（返回 53 条、内容和 realtimehot 一模一样），说明那批榜
 # 是前端另一个接口在供数（`weibo.com/ajax/statuses/hot_band`，实测 403）。
 BOARDS = {"tech": "科技", "life": "生活", "sport": "体育", "city": "同城"}
-BOARD_URL = "https://s.weibo.com/top/summary?cate=%s"
+BOARD_URL = (E.base.s + '/top/summary?cate=%s')
 RE_ROW = re.compile(r'<td class="td-02">\s*<a[^>]*href="([^"]*)"[^>]*>(.*?)</a>', re.S)
 RE_TAG = re.compile(r"<[^>]+>")
 
@@ -136,7 +137,7 @@ def fetch_board(cate: str, limit: int = 50, sess=None, ts: float | None = None) 
     if sess is None:
         sess, _ = _session()
     url = BOARD_URL % cate
-    r = sess.s.get(url, headers={"Referer": "https://s.weibo.com/",
+    r = sess.s.get(url, headers={"Referer": (E.base.s + '/'),
                                  "User-Agent": "Mozilla/5.0"}, timeout=20)
     if r.status_code != 200 or not r.text:
         return []

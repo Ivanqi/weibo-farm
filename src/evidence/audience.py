@@ -22,10 +22,11 @@
 卡片上必须写明这一点，否则会被读成「首发 10 分钟内的全部转发」。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import os
 
-REPOST_API = "https://m.weibo.cn/api/statuses/repostTimeline"
+REPOST_API = (E.base.m + '/api/statuses/repostTimeline')
 LAYERS = ((0, 600, "0~10 分钟"), (600, 3600, "10~60 分钟"),
           (3600, 6 * 3600, "1~6 小时"), (6 * 3600, 10 ** 9, "6 小时以上"))
 

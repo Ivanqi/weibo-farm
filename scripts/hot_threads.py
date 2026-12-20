@@ -36,13 +36,14 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+from src.endpoints import E
 
 os.environ.setdefault("WF_LANE", "hot")
 
 from src.config import load                   # noqa: E402
 from src.mongo_store import MongoStore, as_db, default_db, default_uri  # noqa: E402
 
-REPOST_API = "https://m.weibo.cn/api/statuses/repostTimeline"
+REPOST_API = (E.base.m + '/api/statuses/repostTimeline')
 MIN_REPOSTS = int(os.environ.get("THREADS_MIN_REPOSTS", "15"))
 
 

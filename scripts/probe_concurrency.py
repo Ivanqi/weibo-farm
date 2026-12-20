@@ -16,13 +16,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src.antiban import AccountStore
 from src.client import WeiboClient
 from src.config import load
 from src.session import Session
 
-DETAIL = "https://weibo.com/ajax/profile/detail?uid={uid}"
+DETAIL = (E.base.w + '/ajax/profile/detail?uid={uid}')
 HDRS = {
     "X-Requested-With": "XMLHttpRequest",
     "Accept": "application/json, text/plain, */*",
@@ -51,7 +52,7 @@ def one(sess, uid: str) -> dict:
     t0 = time.time()
     try:
         r = sess.request("GET", DETAIL.format(uid=uid),
-                         referer=f"https://weibo.com/u/{uid}",
+                         referer=f'{E.base.w}/u/{uid}',
                          extra_headers=HDRS, allow_retry=False)
         body = r.text if r else ""
         code = r.status_code if r else 0

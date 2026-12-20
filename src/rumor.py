@@ -16,6 +16,7 @@
   3. 传播形态的异常（首发者层级、爆发速度、模板化文本）
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import hashlib
 import json
@@ -406,26 +407,21 @@ class RumorTracker:
                 amts = [a for a in extract_amounts(p.text) if a not in base_amts]
                 if amts:
                     out.append(
-                        f"**金额变异** @{p.name} {p.when} 用了「{amts[0]}」"
-                        f"（基线是 {', '.join(sorted(base_amts))}）"
-                        f" https://m.weibo.cn/detail/{p.mid}")
+                        f"**金额变异** @{p.name} {p.when} 用了「{amts[0]}」（基线是 {', '.join(sorted(base_amts))}） {E.base.m}/detail/{p.mid}")
                     break
         if base_level:
             for p in sorted(posts, key=lambda x: x.ts):
                 lv = self.legal_level(p.text)
                 if lv and lv != base_level:
                     out.append(
-                        f"**概念变异** @{p.name} {p.when} 用了「{lv}」"
-                        f"（基线只到「{base_level}」）"
-                        f" https://m.weibo.cn/detail/{p.mid}")
+                        f'**概念变异** @{p.name} {p.when} 用了「{lv}」（基线只到「{base_level}」） {E.base.m}/detail/{p.mid}')
                     break
         if subject_wrong:
             for p in sorted(posts, key=lambda x: x.ts):
                 body = strip_topics(p.text)
                 if any(w in body for w in subject_wrong):
                     out.append(
-                        f"**主体变异** @{p.name} {p.when} 正文把主语写成「{subject_wrong[0]}」"
-                        f" https://m.weibo.cn/detail/{p.mid}")
+                        f'**主体变异** @{p.name} {p.when} 正文把主语写成「{subject_wrong[0]}」 {E.base.m}/detail/{p.mid}')
                     break
         return out
 
@@ -777,7 +773,7 @@ class RumorTracker:
         A("## 五、复核入口\n")
         A("史料部分见上方各条出处；当代传播部分逐条可点：\n")
         for p in sorted(posts, key=lambda x: x.ts)[:10]:
-            A(f"- {p.when} @{p.name}（{p.tier[0]}）https://m.weibo.cn/detail/{p.mid}")
+            A(f'- {p.when} @{p.name}（{p.tier[0]}）{E.base.m}/detail/{p.mid}')
         return "\n".join(L) + "\n"
 
     def render(self, case: Case, posts: list[Post], counters: list[Post],
@@ -871,5 +867,5 @@ class RumorTracker:
         A("## 七、复核入口\n")
         A("以下每一条都能被独立复核，不依赖本报告的结论：\n")
         for p in sorted(posts, key=lambda x: x.ts)[:10]:
-            A(f"- {p.when} @{p.name}（{p.tier[0]}）https://m.weibo.cn/detail/{p.mid}")
+            A(f'- {p.when} @{p.name}（{p.tier[0]}）{E.base.m}/detail/{p.mid}')
         return "\n".join(L) + "\n"

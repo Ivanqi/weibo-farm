@@ -18,14 +18,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src.antiban import AccountStore
 from src.client import WeiboClient
 from src.config import load
 from src.session import Session
 
-DETAIL = "https://weibo.com/ajax/profile/detail?uid={uid}"
-FRIENDS = "https://weibo.com/ajax/friendships/friends?uid={uid}&page={page}"
+DETAIL = (E.base.w + '/ajax/profile/detail?uid={uid}')
+FRIENDS = (E.base.w + '/ajax/friendships/friends?uid={uid}&page={page}')
 HDRS = {
     "X-Requested-With": "XMLHttpRequest",
     "Accept": "application/json, text/plain, */*",
@@ -58,7 +59,7 @@ def one(sess, uid: str) -> dict:
     t0 = time.time()
     try:
         r = sess.request("GET", DETAIL.format(uid=uid),
-                         referer=f"https://weibo.com/u/{uid}",
+                         referer=f'{E.base.w}/u/{uid}',
                          extra_headers=HDRS, allow_retry=False)
         body = r.text if r else ""
         code = r.status_code if r else 0
@@ -118,7 +119,7 @@ def friends_test(sess, uid: str, pages=2) -> None:
     for page in range(1, pages + 1):
         t0 = time.time()
         r = sess.request("GET", FRIENDS.format(uid=uid, page=page),
-                         referer=f"https://weibo.com/u/{uid}",
+                         referer=f'{E.base.w}/u/{uid}',
                          extra_headers=HDRS, allow_retry=False)
         ms = (time.time() - t0) * 1000
         body = r.text if r else ""

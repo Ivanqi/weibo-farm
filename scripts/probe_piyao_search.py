@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 import requests
 
@@ -24,11 +25,11 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 KW = "地震 房屋倒塌"
 
 CANDIDATES = [
-    ("so.news.cn", "https://so.news.cn/getNews?keyword={kw}&curPage=1&sortField=0&searchFields=1&lang=cn"),
-    ("so.news.cn-piyao", "https://so.news.cn/getNews?keyword={kw}&curPage=1&sortField=0&searchFields=1&lang=cn&siteCode=piyao"),
-    ("站内 search htm", "https://www.piyao.org.cn/search/index.htm?keyword={kw}"),
-    ("站内 search html", "https://www.piyao.org.cn/search/index.html?keyword={kw}"),
-    ("站内 sos", "https://www.piyao.org.cn/sousuo/index.htm?keyword={kw}"),
+    ("so.news.cn", (E.base.so_news + '/getNews?keyword={kw}&curPage=1&sortField=0&searchFields=1&lang=cn')),
+    ("so.news.cn-piyao", (E.base.so_news + '/getNews?keyword={kw}&curPage=1&sortField=0&searchFields=1&lang=cn&siteCode=piyao')),
+    ("站内 search htm", (E.base.piyao + '/search/index.htm?keyword={kw}')),
+    ("站内 search html", (E.base.piyao + '/search/index.html?keyword={kw}')),
+    ("站内 sos", (E.base.piyao + '/sousuo/index.htm?keyword={kw}')),
 ]
 
 
@@ -37,7 +38,7 @@ def probe(name: str, tpl: str) -> None:
     print(f"\n{'=' * 70}\n{name}\n{url}")
     try:
         r = requests.get(url, headers={"User-Agent": UA,
-                                       "Referer": "https://www.piyao.org.cn/"},
+                                       "Referer": (E.base.piyao + '/')},
                          timeout=20)
     except Exception as e:  # noqa: BLE001
         print("  ERR", type(e).__name__, e)

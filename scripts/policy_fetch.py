@@ -15,6 +15,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import datetime as _dt
@@ -26,13 +27,12 @@ import requests
 
 from src.mongo_store import MongoStore, default_db, default_uri
 
-API = ("https://sousuo.www.gov.cn/search-gov/data?t=zhengcelibrary_gw&q=%s&timetype=timeqb"
-       "&sort=pubtime&sortType=1&searchfield=title&p=1&n=%d")
+API = ((E.base.gov_search + '/search-gov/data?t=zhengcelibrary_gw&q=%s&timetype=timeqb&sort=pubtime&sortType=1&searchfield=title&p=1&n=%d'))
 COLL = "policy"
 RE_TAG = re.compile(r"<[^>]{1,40}>")
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-URL_TPL = "https://www.gov.cn/zhengce/content/%s/content_%s.htm"
+URL_TPL = (E.base.gov + '/zhengce/content/%s/content_%s.htm')
 
 
 def _url(it: dict) -> str:

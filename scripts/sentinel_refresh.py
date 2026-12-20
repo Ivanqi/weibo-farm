@@ -53,6 +53,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 OUT = ROOT / "data" / "sentinel_auto.json"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -69,8 +70,8 @@ def _maoyan_movies(limit: int = 20) -> list[str]:
     但 `dashboard-ajax`（不带 /movie）会 403，要用带 /movie 的那条。
     """
     import requests
-    r = requests.get("https://piaofang.maoyan.com/dashboard-ajax/movie",
-                     headers={**UA, "Referer": "https://piaofang.maoyan.com/dashboard"},
+    r = requests.get((E.base.maoyan + '/dashboard-ajax/movie'),
+                     headers={**UA, "Referer": (E.base.maoyan + '/dashboard')},
                      timeout=12)
     r.raise_for_status()
     lst = ((r.json() or {}).get("movieList") or {}).get("list") or []
@@ -87,7 +88,7 @@ def _maoyan_movies(limit: int = 20) -> list[str]:
 def _douban_tv(limit: int = 20) -> list[str]:
     """豆瓣在播剧集名（不需要登录，type=tv 的 tag 列表）。"""
     import requests
-    url = "https://movie.douban.com/j/search_subjects"
+    url = (E.base.douban_movie + '/j/search_subjects')
     r = requests.get(url, params={"type": "tv", "tag": "热门", "sort": "recommend",
                                   "page_limit": limit, "page_start": 0},
                      headers=UA, timeout=12)
@@ -144,7 +145,7 @@ def _tech_words(limit: int = 12) -> list[str]:
     from src import sentinel as ST
     seeds = list(getattr(ST, "SENTINELS", {}).get("科技") or [])
     words: list[str] = []
-    for url in ("https://www.ithome.com/rss/", "https://sspai.com/feed"):
+    for url in ((E.base.ithome + '/rss/'), (E.base.sspai + '/feed')):
         try:
             titles = _rss_titles(url, 20)
         except Exception:                                # noqa: BLE001
@@ -171,7 +172,7 @@ def _wiki_onthisday(limit: int = 10) -> list[str]:
     import datetime as _dt
     import requests
     now = _dt.datetime.now()
-    url = ("https://zh.wikipedia.org/api/rest_v1/feed/onthisday/events/%02d/%02d"
+    url = ((E.base.wikipedia + '/api/rest_v1/feed/onthisday/events/%02d/%02d')
            % (now.month, now.day))
     r = requests.get(url, headers=UA, timeout=12)
     r.raise_for_status()
@@ -192,7 +193,7 @@ def _culture_words(limit: int = 10) -> list[str]:
     import html
     import re
     import requests
-    r = requests.get("https://book.douban.com/latest", headers=UA, timeout=12)
+    r = requests.get((E.base.douban_book + '/latest'), headers=UA, timeout=12)
     r.raise_for_status()
     out = []
     for m in re.findall(r'<a[^>]*class="fleft"[^>]*>(.*?)</a>', r.text, re.S):

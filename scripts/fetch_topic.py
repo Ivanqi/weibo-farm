@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 import argparse
 import json
@@ -42,7 +43,7 @@ from src.session import Session
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "whistle"
 SLEEP = 2.5            # 每页之间歇，单号不宜快
-REFERER = "https://m.weibo.cn/"
+REFERER = (E.base.m + '/')
 
 # 狗哨候选议题 + 一个中性对照。
 # 对照的作用是给出「无狗哨」的基线值 —— 没有基线，任何绝对值都读不出来。
@@ -140,7 +141,7 @@ def search_hashtag(client: WeiboClient, kw: str, pages: int) -> list[dict]:
     for pg in range(1, pages + 1):
         try:
             j = sess.get_json(
-                "https://m.weibo.cn/api/container/getIndex",
+                (E.base.m + '/api/container/getIndex'),
                 params={"containerid": cid, "page_type": "searchall", "page": pg},
                 referer=REFERER,
             )
@@ -194,7 +195,7 @@ def fetch_thread(client: WeiboClient, seeds: list[dict], pages: int) -> list[dic
         for pg in range(1, pages + 1):
             try:
                 j = sess.get_json(
-                    "https://m.weibo.cn/api/statuses/repostTimeline",
+                    (E.base.m + '/api/statuses/repostTimeline'),
                     params={"id": mid, "page": pg}, referer=REFERER,
                 )
             except Exception as e:
@@ -218,7 +219,7 @@ def fetch_thread(client: WeiboClient, seeds: list[dict], pages: int) -> list[dic
         # 评论也抓一遍 —— 转发里大半是空文「转发微博」，评论里才有真话
         try:
             j = sess.get_json(
-                "https://m.weibo.cn/comments/hotflow",
+                (E.base.m + '/comments/hotflow'),
                 params={"id": mid, "mid": mid, "max_id_type": 0}, referer=REFERER,
             )
             rows = ((j or {}).get("data") or {}).get("data") or []

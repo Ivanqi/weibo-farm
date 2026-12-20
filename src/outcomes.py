@@ -20,13 +20,14 @@
 - 没抓到值就**不写**这一条（R7：缺失≠0）。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import time
 from src import safe
 
 COLL = "card_outcomes"
 CARDS = "evidence_cards"
-SHOW_API = "https://m.weibo.cn/api/statuses/show?id=%s"
+SHOW_API = (E.base.m + '/api/statuses/show?id=%s')
 
 
 def _dbh(db):

@@ -52,6 +52,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import negation as N  # noqa: E402
 
@@ -179,7 +180,7 @@ def main() -> None:
                 "uid": str(r.get("src_uid") or r.get("uid") or ""),
                 "name": r.get("src_name") or r.get("name") or "",
                 "when": r.get("when") or r.get("created_at") or "",
-                "url": f"https://m.weibo.cn/detail/{r.get('mid')}",
+                "url": f"{E.base.m}/detail/{r.get('mid')}",
             })
 
     out.sort(key=lambda x: -len(x["claim"]))

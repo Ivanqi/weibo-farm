@@ -20,6 +20,7 @@
     - 不做反向图片搜索（微博没有公开的以图搜图接口，第三方要商用 key）
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import hashlib
 import io
@@ -322,10 +323,10 @@ def fetch_one(session, url: str, timeout: int = 15) -> MediaRef:
         # 图床看 Referer：只有 UA 会 403 170B，必须带上 m.weibo.cn。
         # Session 没有 requests 那套 .get()，要走自己的 request()；
         # allow_retry=False —— 图床 403 不该触发 4~25 秒退避，那是给写接口用的。
-        r = (session.request("GET", url, referer="https://m.weibo.cn/", allow_retry=False)
+        r = (session.request("GET", url, referer=(E.base.m + '/'), allow_retry=False)
              if hasattr(session, "request") else
              session.get(url, timeout=timeout, allow_redirects=True,
-                         headers={"Referer": "https://m.weibo.cn/"}))
+                         headers={"Referer": (E.base.m + '/')}))
         if r.status_code != 200:
             ref.error = f"HTTP {r.status_code}"
             return ref

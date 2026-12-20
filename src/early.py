@@ -28,6 +28,7 @@
              不能因为撞不上就当成没问题——那是把"没查到"当成"查过了"。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import logging
@@ -1365,7 +1366,7 @@ class EarlyDetector:
                     "when": p.when, "reposts": p.reposts, "comments": p.comments,
                     "likes": p.likes, "followers": p.followers,
                     "has_video": p.has_video, "query": p.query,
-                    "url": f"https://m.weibo.cn/detail/{p.mid}",
+                    "url": f'{E.base.m}/detail/{p.mid}',
                 }, ensure_ascii=False) + "\n")
         (out_dir / "verdict.json").write_text(json.dumps({
             "slug": v.slug, "claim": v.claim, "risk": v.risk, "level": v.level,

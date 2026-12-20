@@ -2,6 +2,7 @@
 import sys
 
 sys.path.insert(0, ".")
+from src.endpoints import E
 
 from src.config import load
 from src.antiban import AccountStore
@@ -27,9 +28,9 @@ except Exception as e:  # noqa: BLE001
     print(f"[search] 仍失败: {type(e).__name__}: {e}")
 
 # 2) 推荐流挑目标
-j = sess.get_json("https://m.weibo.cn/api/container/getIndex",
+j = sess.get_json((E.base.m + '/api/container/getIndex'),
                   params={"containerid": "102803", "page_type": "recommend"},
-                  referer="https://m.weibo.cn/")
+                  referer=(E.base.m + '/'))
 picked = []
 for card in (j.get("data") or {}).get("cards") or []:
     for g in ([card] + (card.get("card_group") or [])):

@@ -19,6 +19,7 @@
 发布时刻真的落在这一格里的帖子数），否则就是把「我们自己采多了」说成「舆情涨了」。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import time
 from datetime import datetime, timedelta, timezone
@@ -179,7 +180,7 @@ def render(d: dict) -> str:
                   "|---|---|---|---|---|---|---|"]
             for s in seeds[:5]:
                 t = MD.cell(s.get("text") or "", 34)
-                L.append("| `{}` | {} | {} | {} | {} | {} | [{}](https://m.weibo.cn/detail/{}) |".format(
+                L.append(('| `{}` | {} | {} | {} | {} | {} | [{}](' + E.base.m + '/detail/{}) |').format(
                     s.get("mid"), s.get("n"), _pct(s.get("share")),
                     s.get("author_name") or "-", s.get("author_followers"),
                     s.get("likes"), t or "-", s.get("mid")))

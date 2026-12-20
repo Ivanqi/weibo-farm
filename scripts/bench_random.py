@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src.antiban import AccountStore
 from src.client import WeiboClient
@@ -35,8 +36,8 @@ def hot_topics(client: WeiboClient, limit: int = 60) -> list[str]:
     containerid = ("106003type%3D25%26t%3D3%26disable_hot%3D1"
                    "%26filter_type%3Drealtimehot")
     j = client.s.get_json(
-        f"https://m.weibo.cn/api/container/getIndex?containerid={containerid}",
-        referer="https://m.weibo.cn/",
+        f'{E.base.m}/api/container/getIndex?containerid={containerid}',
+        referer=(E.base.m + '/'),
     )
     out = []
     for card in (j.get("data") or {}).get("cards") or []:

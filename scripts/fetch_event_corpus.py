@@ -26,6 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.antiban import AccountStore            # noqa: E402
 from src.client import WeiboClient              # noqa: E402
@@ -34,7 +35,7 @@ from src.session import Session                 # noqa: E402
 from src.livetimeline import parse_time         # noqa: E402
 
 OUT = ROOT / "data" / "events"
-REPOST_API = "https://weibo.com/ajax/statuses/repostTimeline"
+REPOST_API = (E.base.w + '/ajax/statuses/repostTimeline')
 _LOCK = threading.Lock()
 _LAST = [0.0]
 
@@ -60,8 +61,8 @@ def make_client(cfg) -> WeiboClient:
 
 
 def show_status(c: WeiboClient, mid: str) -> dict:
-    r = c.s.get_json("https://m.weibo.cn/statuses/show",
-                   params={"id": mid}, referer="https://m.weibo.cn/")
+    r = c.s.get_json((E.base.m + '/statuses/show'),
+                   params={"id": mid}, referer=(E.base.m + '/'))
     if not r or not isinstance(r, dict):
         return {}
     d = r.get("data") or r
@@ -88,7 +89,7 @@ def reposts(c: WeiboClient, mid: str, want: int, rps: float,
             r = c.s.get_json(REPOST_API, params={
                 "id": mid, "page": str(page), "max_id": str(max_id),
                 "is_repost": "0", "is_comment": "0",
-            }, referer=f"https://weibo.com/{mid}")
+            }, referer=f'{E.base.w}/{mid}')
         except Exception as e:
             log(f"  转发 p{page} 异常 {type(e).__name__}")
             break

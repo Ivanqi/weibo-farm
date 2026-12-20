@@ -36,6 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from PIL import Image, ImageDraw, ImageFont                   # noqa: E402
 
@@ -126,7 +127,7 @@ def _fetch_pics(urls: list[str], n: int = 3) -> list[Path]:
     for i, u in enumerate(urls[:n]):
         try:
             r = requests.get(u, timeout=15, headers={
-                "User-Agent": "Mozilla/5.0", "Referer": "https://m.weibo.cn/"})
+                "User-Agent": "Mozilla/5.0", "Referer": (E.base.m + '/')})
             if r.status_code == 200 and r.content:
                 img = Image.open(io.BytesIO(r.content)).convert("RGB")
                 out.append(img)

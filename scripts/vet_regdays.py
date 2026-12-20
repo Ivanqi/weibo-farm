@@ -32,6 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import vetting as V                                  # noqa: E402
 from src.evidence import Card                                 # noqa: E402
@@ -63,7 +64,7 @@ def _pc_get_json():
     s.headers.update({"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                                      "AppleWebKit/537.36 (KHTML, like Gecko) "
                                      "Chrome/122.0 Safari/537.36"),
-                      "Referer": "https://weibo.com/"})
+                      "Referer": (E.base.w + '/')})
     for k, v in ck.items():
         s.cookies.set(k, v, domain=".weibo.com")
 
@@ -204,7 +205,7 @@ def render(hits: list[dict], days: float) -> tuple[str, str, str]:
                   top["topic"], time.strftime("%m-%d %H:%M", time.localtime(top["at"])),
                   top["n_same"], top["day"]), ""]
     for u, n in zip(top["uids"], top["names"]):
-        lines.append("- %s（`%s`）→ https://m.weibo.cn/u/%s" % (n, u, u))
+        lines.append(('- %s（`%s`）→ ' + E.base.m + '/u/%s') % (n, u, u))
     lines += ["", "## 你可以自己复核", "",
               "1. 点开上面任一主页，看「加入微博」的日期与属地；",
               "2. 看这几条帖是不是同一分钟前后发的（同一个桶）；",

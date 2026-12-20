@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.endpoints import E
 
 from src import ocr as ocrmod          # noqa: E402
 from src.triad import grams, overlap   # noqa: E402
@@ -81,7 +82,7 @@ def _download(url: str) -> bytes | None:
     try:
         r = requests.get(url, headers={
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
-            "Referer": "https://m.weibo.cn/",
+            "Referer": (E.base.m + '/'),
         }, timeout=25)
         return r.content if r.status_code == 200 and len(r.content) > 2000 else None
     except Exception:  # noqa: BLE001

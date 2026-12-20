@@ -25,6 +25,7 @@
 没有 key、超时、连续不合规 → 回落到模板池，绝不因为生成失败就不评论。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import logging
@@ -35,7 +36,7 @@ import time
 
 log = logging.getLogger("wf.comment")
 
-API_URL = os.environ.get("LLM_API_URL", "https://api.deepseek.com/chat/completions")
+API_URL = os.environ.get("LLM_API_URL", (E.base.deepseek_api + '/chat/completions'))
 MODEL = os.environ.get("LLM_MODEL", "deepseek-chat")
 
 MIN_LEN = int(os.environ.get("COMMENT_MIN_LEN", "8"))

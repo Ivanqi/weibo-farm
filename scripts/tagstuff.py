@@ -5,6 +5,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import datetime as dt
@@ -41,7 +42,7 @@ def render(s: dict, hours: float) -> str:
     L += ["", "## 4. 你可以自己复核", "",
           "任取上表一个账号，打开它的主页看最近 10 条：是不是每条正文无关、末尾挂一串 `#话题#`。",
           "",
-          "- 主页：`https://m.weibo.cn/u/<uid>`（uid 见 §2 表格对应的清单）",
+          ('- 主页：`' + E.base.m + '/u/<uid>`（uid 见 §2 表格对应的清单）'),
           "- 换一天再跑，同一个号的「标签/帖」应该稳定 —— 稳定说明是模板，不是热点。",
           "", "## 5. 这张卡证明不了什么", "",
           "- 模板化贴标 ≠ 买热搜：代运营排版工具、编辑器默认尾巴、平台推荐位都会造成同样形态；",

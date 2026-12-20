@@ -8,14 +8,15 @@ m.weibo.cn 的网页版走两个不同端点，都试一遍（谁通用谁）：
 否则返回 403 / `{"code":"B00003"}`（不是被限流，是 referer 校验）。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import re
 from pathlib import Path
 from typing import Any
 
-REFERER = "https://m.weibo.cn/compose/"
-NEW_URL = "https://upload.api.weibo.cn/2/upload"
-OLD_URL = "https://picupload.weibo.com/interface/pic_upload.php"
+REFERER = (E.base.m + '/compose/')
+NEW_URL = (E.base.upload + '/2/upload')
+OLD_URL = (E.base.picupload + '/interface/pic_upload.php')
 RE_PID = re.compile(r"<pid><!\[CDATA\[([^\]]+)\]\]></pid>|<pid>([^<]+)</pid>")
 
 

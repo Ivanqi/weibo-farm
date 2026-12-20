@@ -33,6 +33,7 @@ from src import safe
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 MODEL = "OFA-Sys/chinese-clip-vit-base-patch16"
 CACHE = ROOT / "data" / "clip_cache.json"
@@ -110,7 +111,7 @@ def _fetch(url: str, timeout: int = 15) -> bytes | None:
             r = requests.get(u, timeout=timeout, headers={
                 "User-Agent": "Mozilla/5.0",
                 # 微博图床要求 referer，不带会 403
-                "Referer": "https://m.weibo.cn/",
+                "Referer": (E.base.m + '/'),
             })
             if r.status_code == 200 and r.content:
                 return r.content

@@ -34,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
 
@@ -62,8 +63,7 @@ def fetch(uid: str, sess=None, db: MongoStore | None = None) -> dict:
 
     sess = sess or _session()
     try:
-        d = sess.get_json("https://m.weibo.cn/api/container/getIndex"
-                          "?type=uid&value=%s" % uid) or {}
+        d = sess.get_json((E.base.m + '/api/container/getIndex?type=uid&value=%s') % uid) or {}
         ui = ((d.get("data") or {}).get("userInfo")) or {}
         if not ui:
             return {}

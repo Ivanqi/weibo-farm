@@ -36,6 +36,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.mongo_store import MongoStore, default_db, default_uri, parse_when   # noqa: E402
 
@@ -165,7 +166,7 @@ def render_pool(d: dict) -> str:
         w("|---|---|---|---|---|---|")
         for s in r["sample"]:
             when = s.get("when") or ""
-            w("| %s | %s | %s | %s | %s | [点开](https://m.weibo.cn/detail/%s) |"
+            w(('| %s | %s | %s | %s | %s | [点开](' + E.base.m + '/detail/%s) |')
               % (s.get("name") or "-", s["uid"], s.get("followers") or "-",
                  s.get("topic") or "-", when[:16], s["mid"]))
         w("")

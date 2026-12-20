@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 import requests
 
@@ -23,9 +24,9 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 SITES = {
-    "piyao": "https://www.piyao.org.cn/",
-    "qq": "https://fact.qq.com/",
-    "kepu": "https://www.kepuchina.cn/",
+    "piyao": (E.base.piyao + '/'),
+    "qq": (E.base.fact_qq + '/'),
+    "kepu": (E.base.kepuchina + '/'),
 }
 
 

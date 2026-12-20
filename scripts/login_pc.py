@@ -39,14 +39,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 import requests                                     # noqa: E402
 
-QR_IMG = "https://login.sina.com.cn/sso/qrcode/image?entry=miniblog&size=180&callback=cb"
-QR_CHK = "https://login.sina.com.cn/sso/qrcode/check?entry=miniblog&qrid=%s&callback=cb"
-SSO = ("https://passport.weibo.com/sso/login?entry=miniblog&source=miniblog"
-       "&url=https%%3A%%2F%%2Fweibo.com&alt=%s")
-PROFILE = "https://weibo.com/ajax/profile/info?uid=%s"
+QR_IMG = (E.base.login_sina + '/sso/qrcode/image?entry=miniblog&size=180&callback=cb')
+QR_CHK = (E.base.login_sina + '/sso/qrcode/check?entry=miniblog&qrid=%s&callback=cb')
+SSO = ((E.base.passport + '/sso/login?entry=miniblog&source=miniblog&url=https%%3A%%2F%%2Fweibo.com&alt=%s'))
+PROFILE = (E.base.w + '/ajax/profile/info?uid=%s')
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -68,7 +68,7 @@ def _jsonp(txt: str) -> dict:
 
 def _session() -> requests.Session:
     s = requests.Session()
-    s.headers.update({"User-Agent": UA, "Referer": "https://weibo.com/"})
+    s.headers.update({"User-Agent": UA, "Referer": (E.base.w + '/')})
     return s
 
 
@@ -132,12 +132,10 @@ def wait_qr(timeout: float = 480.0, poll: float = 2.0) -> dict:
     raise RuntimeError("等待扫码超时（%.0f 秒）" % timeout)
 
 
-SINA_SSO = ("https://login.sina.com.cn/sso/login.php?entry=weibo&source=weibo"
-            "&retcode=20000000&alt=%s&callback=cb")
+SINA_SSO = ((E.base.login_sina + '/sso/login.php?entry=weibo&source=weibo&retcode=20000000&alt=%s&callback=cb'))
 # weibo.com 自己的会话要用 alt 再换一次（type=3）。踩过：只拿 sina 的 SUB 时，
 # weibo.com 的 ajax 会回 retcode=6102「访客」，profile/info 全是 未登录。
-V2_LOGIN = ("https://passport.weibo.com/sso/v2/login?entry=sso&source=login&type=3"
-            "&alt=%s&url=https%%3A%%2F%%2Fweibo.com")
+V2_LOGIN = ((E.base.passport + '/sso/v2/login?entry=sso&source=login&type=3&alt=%s&url=https%%3A%%2F%%2Fweibo.com'))
 
 
 def _is_json(r: requests.Response) -> bool:
@@ -181,13 +179,13 @@ def _finish(s: requests.Session, alt: str) -> dict:
         if jump.startswith("http"):
             _get("sina_jump", jump)
     # ③ 兜底
-    _get("signin", "https://weibo.com/sso/signin?alt=%s" % alt)
+    _get("signin", (E.base.w + '/sso/signin?alt=%s') % alt)
 
     ck = {c.name: c.value for c in s.cookies if c.value}
     uid = _whoami(s)
     ok = False
     try:
-        r = s.get("https://weibo.com/ajax/profile/info?uid=%s" % (uid or "1"), timeout=20)
+        r = s.get((E.base.w + '/ajax/profile/info?uid=%s') % (uid or "1"), timeout=20)
         ok = _is_json(r)
         got["verify"] = {"status": r.status_code, "json": ok,
                          "head": (r.text or "")[:80]}
@@ -212,7 +210,7 @@ def _finish(s: requests.Session, alt: str) -> dict:
 
 def _whoami(s: requests.Session) -> str | None:
     try:
-        d = s.get("https://weibo.com/ajax/setting/getUserInfo", timeout=15).json()
+        d = s.get((E.base.w + '/ajax/setting/getUserInfo'), timeout=15).json()
         return str(((d.get("data") or {}).get("user") or {}).get("id") or "") or None
     except Exception:                              # noqa: BLE001
         return None
@@ -241,7 +239,7 @@ def check() -> int:
         return 2
     rec = load_cookies()
     age = (time.time() - float(rec.get("at") or 0)) / 86400
-    r = s.get("https://weibo.com/ajax/setting/getUserInfo", timeout=15)
+    r = s.get((E.base.w + '/ajax/setting/getUserInfo'), timeout=15)
     ok = r.status_code == 200 and '"ok":1' in r.text.replace(" ", "")
     print("PC 登录态：%s · uid=%s · 已存 %.1f 天" % ("有效" if ok else "可能失效",
                                                 rec.get("uid"), age))

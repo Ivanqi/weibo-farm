@@ -16,6 +16,7 @@
 - 长度 40~140 字（微博正文一屏能读完，超过就没人看）
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import random
@@ -24,7 +25,7 @@ from typing import Any
 
 import requests
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
+API_URL = (E.base.deepseek_api + '/v1/chat/completions')
 MODEL = "deepseek-chat"
 MAX_CHARS = 900
 

@@ -6,6 +6,7 @@
 3. 所有请求带随机抖动与真实 Referer 链，不做"裸接口直打"。
 """
 from __future__ import annotations
+from src.endpoints import E
 from src import safe as _safe
 
 import random
@@ -25,9 +26,9 @@ from src import safe
 
 log = logging.getLogger("wf.http")
 
-M_WEIBO = "https://m.weibo.cn"
-WEIBO_COM = "https://weibo.com"
-PASSPORT = "https://passport.weibo.com"
+M_WEIBO = (E.base.m)
+WEIBO_COM = (E.base.w)
+PASSPORT = (E.base.passport)
 
 
 def ascii_url(u: str) -> str:
@@ -75,8 +76,8 @@ class Session:
             raise_on_status=False,
         )
         ad = HTTPAdapter(max_retries=retry, pool_connections=8, pool_maxsize=16)
-        self.s.mount("https://", ad)
-        self.s.mount("http://", ad)
+        self.s.mount(E.schemes.https, ad)
+        self.s.mount(E.schemes.http, ad)
 
         self.last_request_at = 0.0
         self.request_count = 0

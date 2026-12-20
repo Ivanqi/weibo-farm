@@ -27,9 +27,10 @@ from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from src.endpoints import E
 
 OUT_DIR = os.path.join(ROOT, "data", "users")
-API = "https://m.weibo.cn/api/container/getIndex"
+API = (E.base.m + '/api/container/getIndex')
 PAGE_SLEEP = 1.6
 
 
@@ -110,7 +111,7 @@ def ocr_pass(rows: list[dict], sess, uid: str, max_imgs: int = 80) -> list[dict]
                 if b is None:
                     import requests
                     b = requests.get(url, timeout=20,
-                                     headers={"Referer": "https://weibo.com/"}).content
+                                     headers={"Referer": (E.base.w + '/')}).content
                 page = OCR.image_text(b)
                 txt = OCR.body_of(page) or ""
             except Exception as e:                    # noqa: BLE001

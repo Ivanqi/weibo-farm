@@ -45,6 +45,7 @@ piyao 的断言是新闻标题式（`“新疆克州乌恰县发生5.0级地震�
 - `exempt_patterns`：辟谣词豁免（否则辟谣帖和谣言帖共享大量 2-gram，会被判传谣）
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import re
@@ -59,7 +60,7 @@ from src import safe
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
-BASE = "https://www.piyao.org.cn"
+BASE = (E.base.piyao)
 
 # 四个专区的列表页，都只有一页
 LIST_PAGES = (

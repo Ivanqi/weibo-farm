@@ -3,6 +3,7 @@ import json
 import sys
 
 sys.path.insert(0, ".")
+from src.endpoints import E
 
 from src.config import load
 from src.antiban import AccountStore
@@ -26,8 +27,8 @@ def show(tag, mb):
 
 
 # 1) 关注流原始响应
-raw = sess.get_json("https://m.weibo.cn/feed/friends", params={"page": 1},
-                    referer="https://m.weibo.cn/")
+raw = sess.get_json((E.base.m + '/feed/friends'), params={"page": 1},
+                    referer=(E.base.m + '/'))
 print("feed/friends raw:", json.dumps({k: raw.get(k) for k in ("ok", "msg")},
                                       ensure_ascii=False),
       "cards=", len((raw.get("data") or {}).get("cards") or []))
@@ -43,9 +44,9 @@ for kw in ("生活", "今天", "分享"):
 
 # 3) 推荐流（未登录也能看）
 try:
-    j = sess.get_json("https://m.weibo.cn/api/container/getIndex",
+    j = sess.get_json((E.base.m + '/api/container/getIndex'),
                       params={"containerid": "102803", "page_type": "recommend"},
-                      referer="https://m.weibo.cn/")
+                      referer=(E.base.m + '/'))
     cards = (j.get("data") or {}).get("cards") or []
     print(f"\n=== recommend 102803: cards={len(cards)} ===")
     n = 0

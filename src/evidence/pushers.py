@@ -9,6 +9,7 @@
 - `monitor.posts` 里该 uid 出现过多少个不同议题（跨议题 = 惯犯线索）
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import datetime as dt
 from collections import defaultdict
@@ -107,7 +108,7 @@ def lines(p: dict) -> list[str]:
     out.append("| 账号 | 粉丝 | 类型 | 帖数 | 首发 | 出现在几个议题 |")
     out.append("|---|---|---|---|---|---|")
     for a in p["rows"]:
-        out.append("| [%s](https://weibo.com/u/%s) | %s | %s | %d | %s | %d |"
+        out.append(('| [%s](' + E.base.w + '/u/%s) | %s | %s | %d | %s | %d |')
                    % (a["name"] or a["uid"], a["uid"], _fans(a["fans"]),
                       KIND_CN.get(a["kind"], a["kind"]), a["n"],
                       T.fmt(a["first"]) if a["first"] else "?", a["topics"]))
@@ -119,7 +120,7 @@ def lines(p: dict) -> list[str]:
         out.append("**谁先发的**（按发布时间，同一号只取最早一条）：")
         out.append("")
         for a in fs:
-            out.append("- %s —— [%s](https://weibo.com/u/%s)（粉丝 %s）"
+            out.append(('- %s —— [%s](' + E.base.w + '/u/%s)（粉丝 %s）')
                        % (T.fmt(a["t"]), a["name"] or a["uid"], a["uid"], _fans(a["fans"])))
     bs = p.get("bursts") or []
     if bs:

@@ -56,6 +56,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 os.environ.setdefault("WF_LANE", "monitor")   # 跨进程请求配额的车道
 
 import argparse
@@ -315,7 +316,7 @@ def _full_text(sess, mid: str) -> tuple[str, str]:
     """
     from src.mongo_store import plain_text
     try:
-        d = sess.get_json("https://m.weibo.cn/api/statuses/show?id=%s" % mid) or {}
+        d = sess.get_json((E.base.m + '/api/statuses/show?id=%s') % mid) or {}
     except Exception:                                 # noqa: BLE001
         return "", ""
     raw = (d.get("longText") or {}).get("longTextContent") or d.get("text") or ""
@@ -340,13 +341,13 @@ def _pic_urls(r: dict) -> list[str]:
     # 形状 2：`statuses/show` 只给 `pic_ids`（没有 pics 数组）—— 自己拼图床地址
     for pid in (r.get("pic_ids") or [])[:3]:
         if pid:
-            out.append("https://wx2.sinaimg.cn/bmiddle/%s.jpg" % pid)
+            out.append((E.base.wx2 + '/bmiddle/%s.jpg') % pid)
     if out:
         return out[:3]
     # 形状 3：只有单张 `bmiddle_pic`
     one = r.get("bmiddle_pic") or r.get("thumbnail_pic") or ""
     if one:
-        out.append(one.replace("http://", "https://")
+        out.append(one.replace(E.schemes.http, E.schemes.https)
                    .replace("/thumbnail/", "/bmiddle/"))
     return out[:3]
 
@@ -421,7 +422,7 @@ def _do_revisit(cfg, slot, mid: str) -> dict:
     `m.weibo.cn/statuses/show` 才是包装过的（而且现在返回 ok:0）。
     """
     c = _client_of(cfg, slot)
-    d = c.s.get_json(f"https://m.weibo.cn/api/statuses/show?id={mid}") or {}
+    d = c.s.get_json(f'{E.base.m}/api/statuses/show?id={mid}') or {}
     if not isinstance(d, dict) or not d.get("idstr"):
         return {"ok": False}
     out = {
@@ -440,7 +441,7 @@ def _do_revisit(cfg, slot, mid: str) -> dict:
     for page in range(1, max(1, REPOST_PAGES) + 1):
         try:
             rt = c.s.get_json(
-                f"https://m.weibo.cn/api/statuses/repostTimeline?id={mid}&page={page}")
+                f'{E.base.m}/api/statuses/repostTimeline?id={mid}&page={page}')
             items = _items_of(rt)
         except Exception:                     # noqa: BLE001  403 退避失败就用手上这几页
             break
@@ -466,7 +467,7 @@ def _do_revisit(cfg, slot, mid: str) -> dict:
     for page in range(1, max(1, COMMENT_PAGES) + 1):
         try:
             cm = c.s.get_json(
-                f"https://m.weibo.cn/api/comments/show?id={mid}&page={page}")
+                f'{E.base.m}/api/comments/show?id={mid}&page={page}')
             items = _items_of(cm)
         except Exception:                     # noqa: BLE001
             break
@@ -605,14 +606,14 @@ def _do_thread(cfg, slot, mid: str, page: int, kind: str) -> list[dict]:
     c = _client_of(cfg, slot)
     sess = c.s
     if kind == "comment":
-        j = sess.get_json("https://m.weibo.cn/comments/hotflow",
+        j = sess.get_json((E.base.m + '/comments/hotflow'),
                           params={"id": mid, "mid": mid, "max_id_type": 0},
-                          referer="https://m.weibo.cn/")
+                          referer=(E.base.m + '/'))
         rows = ((j or {}).get("data") or {}).get("data") or []
     else:
-        j = sess.get_json("https://m.weibo.cn/api/statuses/repostTimeline",
+        j = sess.get_json((E.base.m + '/api/statuses/repostTimeline'),
                           params={"id": mid, "page": page},
-                          referer="https://m.weibo.cn/")
+                          referer=(E.base.m + '/'))
         rows = ((j or {}).get("data") or {}).get("data") or []
     out = []
     for r in rows:

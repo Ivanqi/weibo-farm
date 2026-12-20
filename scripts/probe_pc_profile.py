@@ -27,13 +27,14 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 COOKIE_FILE = ROOT / "data" / "pc_cookies.json"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/122.0 Safari/537.36")
-INFO = "https://weibo.com/ajax/profile/info?uid=%s"
-DETAIL = "https://weibo.com/ajax/profile/detail?uid=%s"
-CONFIG = "https://weibo.com/ajax/config"  # 未用：它会 6102 判访客，改探 profile/info
+INFO = (E.base.w + '/ajax/profile/info?uid=%s')
+DETAIL = (E.base.w + '/ajax/profile/detail?uid=%s')
+CONFIG = (E.base.w + '/ajax/config')  # 未用：它会 6102 判访客，改探 profile/info
 
 
 def load() -> dict:
@@ -59,7 +60,7 @@ def load() -> dict:
 
 def session(rec: dict) -> requests.Session:
     s = requests.Session()
-    s.headers.update({"User-Agent": UA, "Referer": "https://weibo.com/"})
+    s.headers.update({"User-Agent": UA, "Referer": (E.base.w + '/')})
     for k, v in (rec.get("cookies") or {}).items():
         s.cookies.set(k, v, domain=".weibo.com")
     return s

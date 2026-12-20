@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 MON = ROOT / "data" / "monitor"
 CST = timezone(timedelta(hours=8))
@@ -1130,7 +1131,7 @@ def cmd_fulltext(uri: str, db_name: str, args) -> int:
                              "fingerprint": st.fingerprint})
         sess.ensure_m_weibo()
         c = WeiboClient(sess)
-        d = c.s.get_json("https://m.weibo.cn/api/statuses/show?id=%s" % mid) or {}
+        d = c.s.get_json((E.base.m + '/api/statuses/show?id=%s') % mid) or {}
     except Exception as e:                        # noqa: BLE001
         print("取全文失败（需要联网 + 可用账号）：%s: %s" % (type(e).__name__, str(e)[:80]))
         return 2

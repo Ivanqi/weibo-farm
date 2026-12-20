@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 import requests  # noqa: E402
 
@@ -46,8 +47,8 @@ def detail(s: Session, uid: str) -> dict:
     `extra_headers`，传错名字**不会报错**，只是三个 header 没加上，
     接口返回 0 字节空 body，于是每条都是 `reg=-` `region=-`（踩过一次）。
     """
-    url = f"https://weibo.com/ajax/profile/detail?uid={uid}"
-    hdrs = {**H_JSON, "Referer": f"https://weibo.com/u/{uid}"}
+    url = f'{E.base.w}/ajax/profile/detail?uid={uid}'
+    hdrs = {**H_JSON, "Referer": f'{E.base.w}/u/{uid}'}
     try:
         r = s.request("GET", url, extra_headers=hdrs, allow_retry=False)
     except Exception:
@@ -63,9 +64,9 @@ def detail(s: Session, uid: str) -> dict:
 
 def main_client(s: Session, uid: str) -> str:
     """拉一页时间线，取自定义客户端名的众数。"""
-    url = f"https://m.weibo.cn/api/container/getIndex?type=uid&value={uid}&containerid=107603{uid}"
+    url = f'{E.base.m}/api/container/getIndex?type=uid&value={uid}&containerid=107603{uid}'
     try:
-        r = s.request("GET", url, referer="https://m.weibo.cn/", allow_retry=False)
+        r = s.request("GET", url, referer=(E.base.m + '/'), allow_retry=False)
         if r is None or r.status_code != 200:
             return ""
         j = r.json()

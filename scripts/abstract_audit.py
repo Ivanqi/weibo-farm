@@ -37,6 +37,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.endpoints import E
 
 from src import abstract as AB                    # noqa: E402
 from src import abstract_model as AM              # noqa: E402
@@ -67,7 +68,7 @@ def call_llm(text: str, key: str, retries: int = 2) -> dict:
     }
     for i in range(retries + 1):
         try:
-            r = requests.post("https://api.deepseek.com/chat/completions",
+            r = requests.post((E.base.deepseek_api + '/chat/completions'),
                               headers={"Authorization": "Bearer %s" % key,
                                        "Content-Type": "application/json"},
                               json=payload, timeout=60)

@@ -30,10 +30,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 NODE = os.environ.get("DSH_NODE") or shutil.which("node") or ""
 CB = Path(os.environ.get("DSH_CB") or Path.home() / ".dsh" / "bin" / "cb")
-PUB_URL = "https://creator.xiaohongshu.com/publish/publish?source=official"
+PUB_URL = (E.base.xhs_creator + '/publish/publish?source=official')
 CHUNK = 30000
 
 TITLE_SEL = 'input[placeholder="填写标题会有更多赞哦"]'

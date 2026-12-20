@@ -60,6 +60,7 @@ CLI：
 ```
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import time
@@ -72,8 +73,7 @@ try:
     import kuzu
 except ImportError as e:  # pragma: no cover
     raise ImportError(
-        "需要 kuzu：\"$PY\" -m pip install -i "
-        "https://pypi.tuna.tsinghua.edu.cn/simple kuzu"
+        ('需要 kuzu："$PY" -m pip install -i ' + E.base.pypi_mirror + '/simple kuzu')
     ) from e
 
 # 边的种类。repost 是主干（谁转了哪条），co_act 是预计算的共同转发对

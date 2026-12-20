@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src import sources as S
 from src.antiban import AccountStore
@@ -196,8 +197,8 @@ def main(argv=None) -> int:
             mid = n["target_mid"]
             try:
                 raw = client.s.get_json(
-                    f"https://m.weibo.cn/statuses/show?id={mid}",
-                    referer=f"https://m.weibo.cn/detail/{mid}")
+                    f'{E.base.m}/statuses/show?id={mid}',
+                    referer=f'{E.base.m}/detail/{mid}')
             except Exception as e:  # noqa: BLE001
                 print(f"  {mid} 查询失败 {type(e).__name__}")
                 continue

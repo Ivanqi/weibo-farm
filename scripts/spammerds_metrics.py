@@ -80,7 +80,7 @@ def classify_source(src: str) -> str:
 
 def _clean_text(t: str) -> str:
     t = re.sub(r"<[^>]+>", "", t or "")
-    t = re.sub(r"https?://\S+|http://t\.cn/\S+", "", t)
+    t = re.sub(r"https?://\S+", "", t)
     t = re.sub(r"#[^#]{1,40}#", "", t)
     return re.sub(r"\s+", "", t)
 

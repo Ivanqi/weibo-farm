@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 from src import (batch as batchmod, cohort, livetimeline as ltmod, repeat as repeatmod, dispute as dspmod, fingerprint as fpmod, stance as stmod, target_infer as tgmod, irony as irymod, juxta as jxmod, attitude as amod, triad as trimod, presup as prmod, presup_clf as pcremod,
                  graphpool as gpmod, livefact,
@@ -585,7 +586,7 @@ def main(argv=None) -> int:
                     import requests
                     r = requests.get(pics[0], headers={
                         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
-                        "Referer": "https://m.weibo.cn/"}, timeout=20)
+                        "Referer": (E.base.m + '/')}, timeout=20)
                     if r.status_code == 200 and len(r.content) > 2000:
                         pg = ocrmod.image_text(r.content)
                         body = ocrmod.body_of(pg)

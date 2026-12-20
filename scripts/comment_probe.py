@@ -33,6 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from pymongo import MongoClient                                    # noqa: E402
 
@@ -278,7 +279,7 @@ def _profiles(cli, rows: list, cap: int) -> dict:
     def _gj(url):
         # 注意 kwargs 名：`Session.request()` 收的是 `referer=` / `extra_headers=`，
         # 传 `headers=` 会 TypeError（src/vetting.py 里同款注释，踩过一次）。
-        return gj(url, referer="https://weibo.com/")
+        return gj(url, referer=(E.base.w + '/'))
 
     cache = DG.load_cache()
     try:

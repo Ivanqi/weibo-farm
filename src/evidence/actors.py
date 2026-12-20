@@ -18,6 +18,7 @@
 判断留给读者，但把「票务/盛典预热」这种链条摆出来之后，读者自己就能看出来。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import re
 
@@ -233,7 +234,7 @@ def account_lines(posts: list[dict], cap: int = 8) -> list[str]:
     for r in rows[:cap]:
         _meta = "粉丝 %s · 注册 %s" % (r["fans"] if r["fans"] else "未知",
                                       r["created"] or "未知")
-        out.append("· **%s**（%s） · [点开主页](https://weibo.com/u/%s)"
+        out.append(('· **%s**（%s） · [点开主页](' + E.base.w + '/u/%s)')
                    % (MD.plain(r["name"] or r["uid"]), _meta, r["uid"]))
         if r["text"]:
             out.append("  > %s" % MD.plain(r["text"], 60))

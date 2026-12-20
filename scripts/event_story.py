@@ -37,12 +37,13 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import envfile                                    # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri  # noqa: E402
 import src.eventclaims as EC                              # noqa: E402
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
+API_URL = (E.base.deepseek_api + '/v1/chat/completions')
 MODEL = os.environ.get("STORY_MODEL", "deepseek-chat")
 MAX_IN = 24_000          # 材料上限（字符），超了先砍说法清单尾部
 MIN_CLAIMS = 5           # 少于这个数不写（写了也是空话）
@@ -106,7 +107,7 @@ def materials(db, key: str, days: float, top: int) -> tuple[str, list[dict]]:
             f"[{i}] 说法：{rep}\n"
             f"    帖 {c['n_posts']} · 号 {c.get('n_uids', '?')} · 变体 {c.get('variants', '?')} · "
             f"首见 {_fmt_ts(c.get('first'))} · 数字：{num_s}"
-            + (f"\n    例帖 https://m.weibo.cn/detail/{m}" if m else "")
+            + (f'\n    例帖 {E.base.m}/detail/{m}' if m else "")
         )
         out.append(c)
     return "\n".join(lines), out

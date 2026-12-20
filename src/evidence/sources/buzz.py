@@ -34,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from scripts import hot_probe as HP                                # noqa: E402
 from src import signals as SG
@@ -143,7 +144,7 @@ def _n(v) -> str:
     return str(v)
 
 def _link(mid: str) -> str:
-    return "https://m.weibo.cn/detail/%s" % mid
+    return (E.base.m + '/detail/%s') % mid
 
 def _name_shared(names: list[str]) -> str:
     """昵称里有没有共同的 2~3 字片段（粉丝号常带「成毅/淇/cy」这种团标）。
@@ -1151,7 +1152,7 @@ def render(c: dict, contrast: str = "") -> str:
               "同一件事的分钟级证据要看案卷；需要的话先跑 `bash article.sh case %s`。"
               % (_lc.get("word") or ""))
         if _lc.get("mid"):
-            A("- 案卷锚点：https://m.weibo.cn/detail/%s" % _lc["mid"])
+            A(('- 案卷锚点：' + E.base.m + '/detail/%s') % _lc["mid"])
         if _lc.get("why"):
             A("- 两张卡怎么合用：%s" % _lc["why"])
         A("")

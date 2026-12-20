@@ -9,6 +9,7 @@
     python -m scripts.xhs_login --check  # 只检查是否已登录
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import argparse
 import json
@@ -21,8 +22,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 QR = ROOT / "data" / "xhs_qr.png"
-LOGIN_URL = "https://creator.xiaohongshu.com/login"
-HOME_URL = "https://creator.xiaohongshu.com/publish/publish?source=official"
+LOGIN_URL = (E.base.xhs_creator + '/login')
+HOME_URL = (E.base.xhs_creator + '/publish/publish?source=official')
 
 NODE = os.environ.get("DSH_NODE") or shutil.which("node") or ""
 CB = Path(os.environ.get("DSH_CB") or Path.home() / ".dsh" / "bin" / "cb")

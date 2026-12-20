@@ -13,6 +13,7 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 from src import nums as NU
 
@@ -153,7 +154,7 @@ def render(a: dict, peers: list[tuple[str, int]]) -> str:
     A("|---|---|---|---|---|")
     for r in a["rows"][:20]:
         txt = " ".join((r["text"] or "").split())[:70].replace("|", "/")
-        A("| %s | %s | %s | %d/%d/%d | [原帖](https://m.weibo.cn/detail/%s) |"
+        A(('| %s | %s | %s | %d/%d/%d | [原帖](' + E.base.m + '/detail/%s) |')
           % (_t(r["t"]), r["topic"][:10], txt or "（空）", r["likes"], r["reposts"],
              r["comments"], r["mid"]))
     A("")
@@ -170,7 +171,7 @@ def render(a: dict, peers: list[tuple[str, int]]) -> str:
         A("| 它转的原帖 | 次数 |")
         A("|---|---|")
         for s, n in a["seeds"]:
-            A("| [%s](https://m.weibo.cn/detail/%s) | %d |" % (s, s, n))
+            A(('| [%s](' + E.base.m + '/detail/%s) | %d |') % (s, s, n))
     if peers:
         A("")
         A("## 4. 跟它一起出现的号")

@@ -15,6 +15,7 @@
 否则那是拿后来的结论判当时的人。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import re
 import time
@@ -209,7 +210,7 @@ def live_check(client, subject: str, claim: str = "", before_ts: float | None = 
                 when=time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else "",
                 ts=ts, name=u.get("screen_name") or "", uid=str(u.get("id") or ""),
                 text=text.replace("\n", " ")[:200],
-                url=f"https://m.weibo.cn/detail/{mid}",
+                url=f'{E.base.m}/detail/{mid}',
                 neg=neg, strength=strength,
                 spread=sum(int(mb.get(k) or 0) for k in
                            ("reposts_count", "comments_count", "attitudes_count")),

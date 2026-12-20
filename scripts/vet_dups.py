@@ -33,6 +33,7 @@ from pathlib import Path
 ROOT = pathlib_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+from src.endpoints import E
 
 from src import cohort as C                    # noqa: E402
 from src import vetting as V                   # noqa: E402
@@ -152,7 +153,7 @@ def render(topic: str, hours: float, rows: list[dict]) -> tuple[str, str, str]:
               "> " + (r0.get("text") or "").replace("\n", " ")[:160], "",
               "- " + (r0.get("why") or ""), ""]
         for mid in r0["mids"][:4]:
-            L.append("- https://m.weibo.cn/detail/%s" % mid)
+            L.append(('- ' + E.base.m + '/detail/%s') % mid)
         L.append("")
     L += ["### 你可以自己复核", "",
           "1. 点开上面任意一条，看它和同组其他帖是不是逐字相同；",
@@ -192,7 +193,7 @@ def _pc_get_json():
     s.headers.update({"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                                      "AppleWebKit/537.36 (KHTML, like Gecko) "
                                      "Chrome/122.0 Safari/537.36"),
-                      "Referer": "https://weibo.com/"})
+                      "Referer": (E.base.w + '/')})
     for k, v in ck.items():
         s.cookies.set(k, v, domain=".weibo.com")
 

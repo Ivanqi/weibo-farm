@@ -24,6 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.antiban import AccountStore, AuditLog              # noqa: E402
 from src.client import WeiboClient                          # noqa: E402
@@ -157,7 +158,7 @@ def main() -> int:
     mid = str(data.get("id") or data.get("mid") or data.get("idstr") or "")
     print("已发出：%s" % json.dumps(data, ensure_ascii=False)[:200])
     if mid:
-        print("链接：https://m.weibo.cn/detail/%s" % mid)
+        print(('链接：' + E.base.m + '/detail/%s') % mid)
     audit.write(kind="post_ok", label="weird:" + a.mid, mid=mid, chars=meta["chars"])
     # A/B 台账：以后每次发布都追加一行，2 小时后按 style 比较互动
     AB_LOG.parent.mkdir(parents=True, exist_ok=True)

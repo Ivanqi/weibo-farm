@@ -27,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import ocr                                          # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
@@ -41,7 +42,7 @@ def _fetch(url: str, timeout: int = 15) -> bytes | None:
         try:
             r = requests.get(u, timeout=timeout, headers={
                 "User-Agent": "Mozilla/5.0",
-                "Referer": "https://m.weibo.cn/",     # 微博图床不带 referer 会 403
+                "Referer": (E.base.m + '/'),     # 微博图床不带 referer 会 403
             })
             if r.status_code == 200 and r.content:
                 return r.content

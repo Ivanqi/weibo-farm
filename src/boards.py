@@ -18,14 +18,14 @@
 在上升榜里它才刚起来，那时做的才叫「早期识别」。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import re
 import time
 from dataclasses import dataclass, field
 
 # 主入口：一次拿全部 card
-HOT_ALL = ("https://m.weibo.cn/api/container/getIndex?containerid="
-           "106003type%3D25%26t%3D3%26disable_hot%3D1%26filter_type%3Drealtimehot")
+HOT_ALL = ((E.base.m + '/api/container/getIndex?containerid=106003type%3D25%26t%3D3%26disable_hot%3D1%26filter_type%3Drealtimehot'))
 
 # card 下标 → 榜单名。按标题识别，识别不到就按位置兜底（微博改版时位置比标题稳）
 BOARD_BY_TITLE = (

@@ -27,6 +27,7 @@
     - 不判动机。公司批量注册运营号、MCN 矩阵、粉丝后援会都会命中
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import collections
 import json
@@ -295,9 +296,8 @@ def report(gs: Sequence[Sequence[AccountSig]], gap: int = UID_GAP) -> str:
 H_JSON = {"X-Requested-With": "XMLHttpRequest",
           "Accept": "application/json, text/plain, */*"}
 
-DETAIL_API = "https://weibo.com/ajax/profile/detail?uid={uid}"
-TIMELINE_API = ("https://m.weibo.cn/api/container/getIndex"
-                "?type=uid&value={uid}&containerid=107603{uid}")
+DETAIL_API = (E.base.w + '/ajax/profile/detail?uid={uid}')
+TIMELINE_API = ((E.base.m + '/api/container/getIndex?type=uid&value={uid}&containerid=107603{uid}'))
 
 
 def fetch_detail(session, uid: str) -> dict:
@@ -312,7 +312,7 @@ def fetch_detail(session, uid: str) -> dict:
     要粉丝数得走 `fetch_info`（`ajax/profile/info` 的 `followers_count`）。
     """
     import json as _json
-    hdrs = {**H_JSON, "Referer": f"https://weibo.com/u/{uid}"}
+    hdrs = {**H_JSON, "Referer": f'{E.base.w}/u/{uid}'}
     try:
         r = session.request("GET", DETAIL_API.format(uid=uid),
                             extra_headers=hdrs, allow_retry=False)
@@ -327,7 +327,7 @@ def fetch_detail(session, uid: str) -> dict:
         return {}
 
 
-INFO_API = "https://weibo.com/ajax/profile/info?uid={uid}"
+INFO_API = (E.base.w + '/ajax/profile/info?uid={uid}')
 
 
 def fetch_info(session, uid: str) -> dict:
@@ -337,7 +337,7 @@ def fetch_info(session, uid: str) -> dict:
     直接能用。
     """
     import json as _json
-    hdrs = {**H_JSON, "Referer": f"https://weibo.com/u/{uid}"}
+    hdrs = {**H_JSON, "Referer": f'{E.base.w}/u/{uid}'}
     try:
         r = session.request("GET", INFO_API.format(uid=uid),
                             extra_headers=hdrs, allow_retry=False)
@@ -359,7 +359,7 @@ def fetch_client(session, uid: str) -> str:
     """
     try:
         r = session.request("GET", TIMELINE_API.format(uid=uid),
-                            referer="https://m.weibo.cn/", allow_retry=False)
+                            referer=(E.base.m + '/'), allow_retry=False)
         if r is None or r.status_code != 200:
             return ""
         j = r.json()

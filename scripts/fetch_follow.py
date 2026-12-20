@@ -57,6 +57,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.endpoints import E
 
 from src.antiban import AccountStore              # noqa: E402
 from src.config import load as load_cfg            # noqa: E402
@@ -66,8 +67,7 @@ DATA = Path("data/follow")
 EDGES = DATA / "edges.jsonl"
 DONE = DATA / "done.txt"
 
-CONTAINER_API = ("https://m.weibo.cn/api/container/getIndex"
-                 "?containerid=231051_-_friends_-_{uid}")
+CONTAINER_API = ((E.base.m + '/api/container/getIndex?containerid=231051_-_friends_-_{uid}'))
 DEFAULT_PAGES = 3
 DEFAULT_WORKERS = 8
 DEFAULT_RPS = 6.0

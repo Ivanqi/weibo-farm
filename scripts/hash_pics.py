@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 os.environ.setdefault("WF_LANE", "other")
 
 import requests                                            # noqa: E402
@@ -43,7 +44,7 @@ UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
 def fetch_hash(url: str, timeout: float = 8.0, ocr: bool = False) -> dict:
     try:
         # 新浪图床对无 Referer 的请求直接 403（实测 120/120 全失败）
-        r = requests.get(url, timeout=timeout, headers={"User-Agent": UA, "Referer": "https://m.weibo.cn/"})
+        r = requests.get(url, timeout=timeout, headers={"User-Agent": UA, "Referer": (E.base.m + '/')})
         r.raise_for_status()
         img = Image.open(io.BytesIO(r.content))
         w, h = img.size

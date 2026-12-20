@@ -16,11 +16,12 @@
 """
 
 from __future__ import annotations
+from src.endpoints import E
 
 import html
 import re
 
-EXTEND_URL = "https://m.weibo.cn/statuses/extend?id=%s"
+EXTEND_URL = (E.base.m + '/statuses/extend?id=%s')
 
 # 商品卡：linkcard/<something>:shop_sc_weibo_<id>；也兼容没有前缀的 shop_sc_weibo_<id>
 RE_SHOP = re.compile(r"shop_sc_weibo_(\d{6,})")

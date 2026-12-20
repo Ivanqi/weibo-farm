@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src.antiban import AccountStore                       # noqa: E402
 from src.config import load                                # noqa: E402
@@ -59,7 +60,7 @@ def main() -> int:
     for i, r in enumerate(rows, 1):
         mid = str(r["mid"])
         try:
-            d = sess.get_json("https://m.weibo.cn/api/statuses/show?id=%s" % mid) or {}
+            d = sess.get_json((E.base.m + '/api/statuses/show?id=%s') % mid) or {}
         except Exception:                              # noqa: BLE001
             fail += 1
             time.sleep(a.sleep)

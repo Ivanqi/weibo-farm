@@ -25,6 +25,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from src.endpoints import E
 
 from src import envfile                      # noqa: E402
 from src.mongo_store import MongoStore, default_db, default_uri   # noqa: E402
@@ -59,7 +60,7 @@ def _key() -> str:
     return envfile.need("DEEPSEEK_API_KEY", "在 .env 里填 DEEPSEEK_API_KEY=")
 
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
+API_URL = (E.base.deepseek_api + '/v1/chat/completions')
 MODEL = os.environ.get("LLM_MODEL", "deepseek-chat")
 
 

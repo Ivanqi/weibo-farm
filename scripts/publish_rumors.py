@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, ".")
+from src.endpoints import E
 
 from src.antiban import AccountStore, AuditLog
 from src.client import WeiboClient
@@ -69,7 +70,7 @@ def main() -> int:
         mid = str(data.get("id") or data.get("mid") or data.get("idstr") or "")
         print(f"      已发出：{json.dumps(data, ensure_ascii=False)[:200]}")
         if mid:
-            print(f"      链接：https://m.weibo.cn/detail/{mid}")
+            print(f'      链接：{E.base.m}/detail/{mid}')
         audit.write(kind="post_ok", label=label, mid=mid, chars=n)
         if i < len(todo) - 1:
             print(f"      等待 {args.gap}s 再发下一条…\n")

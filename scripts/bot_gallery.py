@@ -30,6 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import vetting as V                                # noqa: E402
 
@@ -132,8 +133,7 @@ def report(rows: list[dict]) -> str:
     w("| # | 账号 | uid | 粉丝 | 总帖 | 间隔(秒) | 简介 |")
     w("|---|---|---|---|---|---|---|")
     for i, r in enumerate(rows, 1):
-        w(f"| {i} | [{r['name'] or '（无名）'}](https://m.weibo.cn/u/{r['uid']}) | "
-          f"`{r['uid']}` | {_f(r['fans'])} | {_f(r['posts'])} | {r['gap']} | {r['desc']} |")
+        w(f"| {i} | [{r['name'] or '（无名）'}]({E.base.m}/u/{r['uid']}) | `{r['uid']}` | {_f(r['fans'])} | {_f(r['posts'])} | {r['gap']} | {r['desc']} |")
     w("")
     w("## 6. 写内容时怎么用")
     w("")

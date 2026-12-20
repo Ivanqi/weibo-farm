@@ -9,6 +9,7 @@
 import sys
 
 sys.path.insert(0, ".")
+from src.endpoints import E
 
 from src.config import load
 from src.antiban import AccountStore
@@ -40,7 +41,7 @@ print("mid:", MID)
 for page in (1, 2, 3):
     try:
         rt = sess.get_json(
-            f"https://m.weibo.cn/api/statuses/repostTimeline?id={MID}&page={page}") or {}
+            f'{E.base.m}/api/statuses/repostTimeline?id={MID}&page={page}') or {}
     except Exception as e:                      # noqa: BLE001
         print(f"  page{page} ERR {type(e).__name__}: {str(e)[:80]}")
         continue
@@ -66,7 +67,7 @@ print("\n-- 评论 --")
 for page in (1, 2):
     try:
         cm = sess.get_json(
-            f"https://m.weibo.cn/api/comments/show?id={MID}&page={page}") or {}
+            f'{E.base.m}/api/comments/show?id={MID}&page={page}') or {}
     except Exception as e:                      # noqa: BLE001
         print(f"  page{page} ERR {type(e).__name__}: {str(e)[:80]}")
         continue

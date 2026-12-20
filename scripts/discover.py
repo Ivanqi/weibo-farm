@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.endpoints import E
 
 import yaml
 
@@ -220,7 +221,7 @@ def run_once(cfg, w: dict, boards: tuple[str, ...], limit: int,
                     "mid": best.mid, "author": best.name, "when": best.when,
                     "spread": best.spread, "ts": best.ts,
                     "text": best.text[:300],
-                    "url": f"https://m.weibo.cn/detail/{best.mid}",
+                    "url": f'{E.base.m}/detail/{best.mid}',
                 })
             time.sleep(1.2)
 

@@ -29,6 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.endpoints import E
 
 from src import ocr as ocrmod          # noqa: E402
 from src.triad import grams, overlap   # noqa: E402
@@ -146,7 +147,7 @@ def main() -> int:
 
     import requests
     hh = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
-          "Referer": "https://m.weibo.cn/"}
+          "Referer": (E.base.m + '/')}
 
     rows = []
     n = 0

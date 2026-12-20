@@ -20,6 +20,7 @@
 - 落库用 (seed_mid, uid, at) 做唯一键——同一个人转两次是两条边，同一页重抓不会重复。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import time
 from src import safe
@@ -59,7 +60,7 @@ def fetch_chain(get_json, mid: str, max_pages: int = MAX_PAGES,
         for attempt in range(2):
             try:
                 r = get_json("%s?id=%s&page=%d"
-                             % ("https://m.weibo.cn/api/statuses/repostTimeline", mid, n)) or {}
+                             % ((E.base.m + '/api/statuses/repostTimeline'), mid, n)) or {}
             except Exception:                               # noqa: BLE001
                 r = {}
             data = r.get("data") or []

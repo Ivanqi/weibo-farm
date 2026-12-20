@@ -18,6 +18,7 @@
 把这三件套抽出来，就是一条可以直接进事实库的条目 —— 不需要人写。
 """
 from __future__ import annotations
+from src.endpoints import E
 
 import json
 import re
@@ -177,7 +178,7 @@ def fetch(client, queries: list[str] | None = None, pages: int = 2,
                     ts=ts,
                     text=RE_NOTE.sub(r"\1", raw).strip()[:400],
                     claim=claim, verdict=verdict, verdict_word=word,
-                    source=src, url=f"https://m.weibo.cn/detail/{pid}",
+                    source=src, url=f'{E.base.m}/detail/{pid}',
                 )
                 n += 1
             time.sleep(pace)
