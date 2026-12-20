@@ -101,8 +101,19 @@ def drain_queue(max_n: int = 12) -> None:
             card = EV.build(store, day=r.get("day"), topic=r.get("topic"),
                             module=r.get("module", "spam"))
             if card.get("ok"):
-                PL.raw(card["kind"], card["subject"], EV.render(card),
-                       card["verdict"], card.get("scale", "")).write(db)
+                module = r.get("module", "spam")
+                bt = card.get("batch") or {}
+                n_bt = len(bt.get("batch_uids") or [])
+                if n_bt:
+                    span = bt.get("span_h")
+                    scale = "%d 号 · %s" % (
+                        n_bt, ("%g 小时" % span) if span else "跨度未知")
+                else:
+                    scale = "%d 帖 / %d 号" % (card.get("n_posts") or 0,
+                                               card.get("n_uids") or 0)
+                PL.raw("subject", "%s（%s）" % (r.get("topic"), module),
+                       EV.render(card), card.get("verdict") or "",
+                       scale).write(db)
                 made += 1
                 CARDS_MADE["n"] = CARDS_MADE.get("n", 0) + 1
             done = True
