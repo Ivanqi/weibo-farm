@@ -67,6 +67,8 @@ import time
 from datetime import datetime, timedelta
 from typing import Any
 
+import yaml
+
 from src.antiban import AccountStore
 from src.client import WeiboClient
 from src.config import load
@@ -91,7 +93,7 @@ LOGS = ROOT / "logs" / "monitor"
 #   早期  逐帖流水，量大，按天滚
 #   水军  按账号/阵型看，跨议题，按天滚
 # 混在一个 rounds.jsonl 里，任何一次回溯都要先按 module 过滤全表。
-MODULES = ("whistle", "rumor", "early", "spam")
+MONITOR_CONFIG = ROOT / "config" / "monitor.yaml"
 KEEP_LOG_DAYS = int(os.environ.get("KEEP_LOG_DAYS", "7"))
 
 _round_file: Path | None = None      # 本轮日志文件
@@ -133,55 +135,42 @@ def open_round_log(round_no: int) -> Path:
 
 
 
-DEFAULT_TOPICS = ["彩礼", "全职妈妈", "留学生", "月经", "宠物动保",
-                  "打拳", "同性恋", "GHG", "全女", "激女", "大女主", "女权主义",
-                  "卫生巾", "隐形家务", "生孩子警告", "隐形弟弟"]
+def _load_monitor_config(path: Path | None = None) -> dict:
+    p = path or MONITOR_CONFIG
+    if not p.exists():
+        raise FileNotFoundError(f"配置文件不存在: {p}")
+    with p.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"配置文件格式错误: {p}")
+    return raw
 
-# 议题 → 实际搜索词。**议题名不必等于搜索词**：
-#   · `宠物动保` 这种说法没人真的写出来，写成一句去搜会返回一堆不相关的
-#   · `打拳` 在微博上搜出来的确实是隐喻用法（实测 15 条里 6 条 ≥100 赞，
-#     头部是「污名化/空降大女主」这类），不会命中搏击视频；`拳师` 更精准
-#     （17 条里 16 条过门槛）
-# 一个议题的所有关键词结果合并进同一个 `topic`，检测看到的是一个议题窗口。
-# 实测一页 15~20 条、过 100 赞的比例：月经 5/15、月经羞耻 13/20、
-# 宠物动保 8/15、虐猫 14/16、流浪狗 10/15、打拳 6/15、拳师 16/17、
-# 同性恋 7/15、性少数 5/15、girls help girls 8/16、ghg 12/17、
-# 全女 2/15、全女班 8/16、激女 9/15、激进女权 10/17、大女主 10/15、大女主剧 7/15、
-# 女权主义 16/17、女权 9/15、厌女 7/15、父权制 6/15。
-TOPIC_KEYWORDS: dict[str, list[str]] = {
-    "月经": ["月经", "月经羞耻"],
-    "宠物动保": ["宠物动保", "虐猫", "流浪狗"],
-    "打拳": ["打拳", "拳师"],
-    "同性恋": ["同性恋", "性少数"],
-    # `GHG` 是议题名（库里/命令行都短），搜索词要带原形和大小写变体：
-    # 实测一页 16 条、8 条过 100 赞；`ghg` 更热（17 条 / 12 条过门槛）。
-    "GHG": ["girls help girls", "ghg", "GirlsHelpGirls"],
-    # `全女` 单独搜只有 2/15 过门槛，加上「全女班」才有实货（8/16）
-    # 「全女」单搜会被综艺/影视内容淹没（实测一页全是「全女班」综艺）。
-    # 改成「全女 + 具体业态」：这类帖才是用户想看的「全女空间到底能不能做成」。
-    # 探测结果（一页）：酒吧 7/16≥100赞（最高 6079）、健身房 8/15（3021）、
-    # 小饭桌 5/15（501）、公寓 4/15、民宿 4/16（2380）、公司 3/15（633）、
-    # 餐厅 3/15（1051）、洗头店 2/4（158）
-    # 第二轮补的 6 个（探测：宿舍 13278 赞/4 条过百、俱乐部 3923、美甲 1367、
-    # 书店 998、青旅 555、咖啡 341）。自习室 33 赞、拳馆 76 赞太弱，没加。
-    "全女": ["全女公司", "全女酒吧", "全女洗头店", "全女健身房",
-             "全女民宿", "全女餐厅", "全女小饭桌", "全女公寓",
-             "全女宿舍", "全女俱乐部", "全女美甲", "全女书店",
-             "全女咖啡", "全女青旅"],
-    "激女": ["激女", "激进女权"],
-    "大女主": ["大女主", "大女主剧"],
-    # `女权主义` 是**立场/理论话语**，和 `打拳`（攻击性话术）是两件事：
-    # 实测一页 17 条、16 条过 100 赞（最高 2.7 万），是这批议题里过门槛率最高的。
-    # `女权` 单独搜会混进「简中女拳」这类攻击内容 —— 那正是狗哨要抓的另一面，保留。
-    "女权主义": ["女权主义", "女权", "厌女", "父权制"],
-    # 四个更具体的新议题（2026-11-18 加）。实测一页过 100 赞的比例：
-    # 卫生巾 7/15、卫生巾税 10/16、隐形家务 9/17、家务劳动 3/15、
-    # 生孩子警告 9/15、隐形弟弟 11/16。
-    "卫生巾": ["卫生巾", "卫生巾税"],
-    "隐形家务": ["隐形家务", "家务劳动"],
-    "生孩子警告": ["生孩子警告"],
-    "隐形弟弟": ["隐形弟弟"],
-}
+
+def _str_list(raw: dict, key: str) -> list[str]:
+    val = raw.get(key)
+    if not isinstance(val, list) or not val:
+        raise ValueError(f"配置项 {key} 必须是非空列表")
+    out: list[str] = []
+    for item in val:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"配置项 {key} 含非法条目: {item!r}")
+        out.append(item.strip())
+    return out
+
+
+_MON_CFG = _load_monitor_config()
+MODULES = tuple(_str_list(_MON_CFG, "modules"))
+DEFAULT_TOPICS = _str_list(_MON_CFG, "default_topics")
+_kw_raw = _MON_CFG.get("topic_keywords")
+if not isinstance(_kw_raw, dict):
+    raise ValueError("配置项 topic_keywords 必须是映射")
+TOPIC_KEYWORDS: dict[str, list[str]] = {}
+for _topic, _kws in _kw_raw.items():
+    if (not isinstance(_topic, str) or not _topic.strip()
+            or not isinstance(_kws, list) or not _kws
+            or not all(isinstance(x, str) and x.strip() for x in _kws)):
+        raise ValueError(f"配置项 topic_keywords[{_topic!r}] 非法")
+    TOPIC_KEYWORDS[_topic.strip()] = [x.strip() for x in _kws]
 
 
 # 每轮跑几个关键词（0 = 全部）。14 个词一次跑完 = 42 次请求，

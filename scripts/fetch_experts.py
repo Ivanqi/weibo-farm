@@ -33,6 +33,8 @@ import sys
 import time
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -56,6 +58,30 @@ DEFAULT_NAMES = [
 PAGES = 6          # 每号 6 页 × 约 10 条 = 约 60 条
 SLEEP = 2.0
 
+ENDPOINTS_FILE = ROOT / "config" / "endpoints.yaml"
+
+
+def _load_endpoints() -> dict:
+    if not ENDPOINTS_FILE.exists():
+        raise FileNotFoundError(f"配置文件不存在: {ENDPOINTS_FILE}")
+    with ENDPOINTS_FILE.open("r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict) or not isinstance(raw.get("weibo"), dict):
+        raise ValueError(f"配置文件格式错误: {ENDPOINTS_FILE}")
+    weibo = raw["weibo"]
+    for key in ("user_search", "profile_info"):
+        ep = weibo.get(key)
+        if not isinstance(ep, dict) or not isinstance(ep.get("url"), str) or not ep["url"].strip():
+            raise ValueError(f"配置项 weibo.{key}.url 缺失或非法: {ENDPOINTS_FILE}")
+        if "referer" in ep and not isinstance(ep["referer"], str):
+            raise ValueError(f"配置项 weibo.{key}.referer 非法: {ENDPOINTS_FILE}")
+    return raw
+
+
+ENDPOINTS = _load_endpoints()
+USER_SEARCH = ENDPOINTS["weibo"]["user_search"]
+PROFILE_INFO = ENDPOINTS["weibo"]["profile_info"]
+
 
 def make_client() -> WeiboClient:
     cfg = load_cfg(ROOT / "config.yaml")
@@ -76,9 +102,9 @@ def uid_of_user(client: WeiboClient, name: str) -> str:
     用 `type=1` 会返回一堆提到这个名字的帖，拿不到号本身。
     """
     j = client.s.get_json(
-        "https://m.weibo.cn/api/container/getIndex",
+        USER_SEARCH["url"],
         params={"containerid": f"100103type=3&q={name}", "page_type": "searchall"},
-        referer="https://m.weibo.cn/",
+        referer=USER_SEARCH.get("referer", ""),
     )
     for card in (j.get("data") or {}).get("cards", []) or []:
         for u in (card.get("card_group") or []):
@@ -97,9 +123,9 @@ def uid_of_user(client: WeiboClient, name: str) -> str:
 
 def info_of(client: WeiboClient, uid: str) -> dict:
     j = client.s.get_json(
-        "https://weibo.com/ajax/profile/info",
+        PROFILE_INFO["url"],
         params={"uid": uid},
-        referer="https://weibo.com/",
+        referer=PROFILE_INFO.get("referer", ""),
     )
     return ((j or {}).get("data") or {}).get("user") or {}
 

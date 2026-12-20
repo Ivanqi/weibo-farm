@@ -21,7 +21,9 @@ data/graphtest/
 .env.local
 *.env.local
 cases/
-config/
+config/*
+!config/monitor.yaml
+!config/endpoints.yaml
 models/
 AGENTS.md
 config.yaml

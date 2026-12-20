@@ -1,0 +1,11 @@
+# 外部接口地址统一配置。改站点/接口地址时改这里，不要在脚本里散落 URL。
+
+weibo:
+  # fetch_experts.py: 按昵称搜用户（containerid=100103type=3&q=...）
+  user_search:
+    url: "https://m.weibo.cn/api/container/getIndex"
+    referer: "https://m.weibo.cn/"
+  # fetch_experts.py: 用户资料
+  profile_info:
+    url: "https://weibo.com/ajax/profile/info"
+    referer: "https://weibo.com/"

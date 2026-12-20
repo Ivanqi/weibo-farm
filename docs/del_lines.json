@@ -11,6 +11,16 @@
     "src/evidence/subject.py",
     "docs/thresholds.md"
    ]
+  },
+  {
+   "at": "2026-12-20T13:23:45+08:00\n",
+   "reason": "monitor 的 MODULES/DEFAULT_TOPICS/TOPIC_KEYWORDS 移至 config/monitor.yaml 并新增精日/美分；fetch_experts 的 URL/referer 移至 config/endpoints.yaml；删除的 50 行是原硬编码表，docs/mongo_schema.md 是自动生成的库统计刷新",
+   "deleted": 366,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/monitor.py",
+    "scripts/fetch_experts.py"
+   ]
   }
  ]
 }
