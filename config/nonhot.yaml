@@ -17,7 +17,7 @@ seen_h: 72
 
 account:
   enabled: true
-  # 每轮取多少个账号（按最久未抓轮换）。账号池在 config/nonhot_accounts.yaml。
+  # 每轮取多少个账号（按最久未抓轮换）。账号池在 MongoDB monitor.nonhot_accounts。
   limit: 23
   # 每个账号抓几页时间线（一页约 10 条）。
   pages: 1

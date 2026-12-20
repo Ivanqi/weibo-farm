@@ -122,14 +122,15 @@ nssm start WeiboMonitor
 | 项 | 值 |
 |---|---|
 | 入口 | `scripts/nonhot_watch.py`（`WF_LANE=nonhot`） |
-| 配置 | `config/nonhot.yaml`（周期/上限/监测词/Hashtag 目标）+ `config/nonhot_accounts.yaml`（85 个白名单账号：初始 23 个 + 采集号关注 62 个） |
-| 来源 | 85 个账号时间线（每轮 23 个，按最久未抓轮转）、6 个监测词、2 个 Hashtag |
+| 配置 | `config/nonhot.yaml`（周期/上限/监测词/Hashtag 目标）；账号池运行时唯一来源是 MongoDB `monitor.nonhot_accounts`（`config/nonhot_accounts.yaml` 只留 23 个初始种子供首次导入） |
+| 来源 | DB 账号池时间线（当前 342 个，每轮 23 个按最久未抓轮转）、6 个监测词、2 个 Hashtag |
 | 周期 | 每轮跑完睡 `interval_s=900` 秒；单轮请求约 31 次，车道配额 0.05（实测不会把 monitor 顶掉） |
 | 落库 | `monitor.posts`（`src=nonhot_account/nonhot_word/nonhot_hashtag`），状态在 `monitor.nonhot_seen`；随后走同一套检测与 `evidence_queue` |
 | 日志 | `data/daemons/nonhot.log`（每轮来源成功数、新帖、检测命中、报警登记） |
 | 停止 | `bash scripts/daemons.sh stop nonhot`（或 `stop all`） |
 
 **为什么单独一个进程**：非热搜采集不需要赶热搜节奏，但需要稳定轮转账号/监测词/Hashtag；
-独立车道（0.05）与独立周期可以观测是否断流，也不会改 monitor 的议题轮转节奏。配置里新增
-账号或词只改 YAML，不改代码；`tests/test_nonhot_watch.py` 与 `scripts/nonhot_watch.py --once --dry`
-可先预演。
+独立车道（0.05）与独立周期可以观测是否断流，也不会改 monitor 的议题轮转节奏。监测词和
+Hashtag 规则改 `config/nonhot.yaml`；账号池直接写 MongoDB（采集号关注用
+`scripts/nonhot_follows.py` 同步，`why=following:<采集号uid>`）。`tests/test_nonhot_watch.py`
+与 `scripts/nonhot_watch.py --once --dry` 可先预演。

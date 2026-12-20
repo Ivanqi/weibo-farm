@@ -35,4 +35,4 @@
 | 测试入口 | `tests/_runner.py` | 只认**无参函数**；fixture 用例会被 SKIP 并计成「通过 0」（R51） |
 | 「这条帖是不是在说这件事」 | `src/evidence/about.py::own_about` | 剥掉 `#…#` 后正文还提不提。首发时序剔除借标签帖、曝光段算「帖子早于上榜」都用它（R54） |
 | 接口地址 / URL 模板 | `src/endpoints.py` → `config/endpoints.yaml`（读取入口 `E`） | **唯一来源**：运行时代码里不写 `http://`/`https://`；用 `E.base.*`、`E.api.*`、`E.templates.*`、`E.paths.*` 等。审计 `scripts/url_audit.py --check`，规则见 R64 |
-| 非热搜定时采集 | `scripts/nonhot_watch.py` + `config/nonhot.yaml` + `config/nonhot_accounts.yaml` | 白名单账号时间线、监测词、Hashtag 三类来源按最久未抓轮转，写 `monitor.posts` 后走原检测/队列流程；轮转状态 `monitor.nonhot_seen`（acct/kw/tag 键），独立车道 `nonhot`（权重 0.05），常驻 `nonhot`；账号池用 `scripts/nonhot_follows.py` 从采集号关注列表追加；规则 R65，配置项与轮转实现全在脚本/配置中，不散落账号名单 |
+| 非热搜定时采集 | `scripts/nonhot_watch.py` + `src/nonhot_pool.py` + `config/nonhot.yaml` | 账号池时间线、监测词、Hashtag 三类来源按最久未抓轮转，写 `monitor.posts` 后走原检测/队列流程；**账号池运行时唯一来源 `monitor.nonhot_accounts`**（`_id/uid/name/why/added_at/updated_at`，当前 342 个），`config/nonhot_accounts.yaml` 仅保留 23 个初始种子供首次 `--import-accounts` 导入；`scripts/nonhot_follows.py` 从采集号 PC 真实关注接口同步（`why=following:<uid>`，只清理同源取关），轮转状态 `monitor.nonhot_seen`（acct/kw/tag 键），独立车道 `nonhot`（权重 0.05），常驻 `nonhot`；规则 R65 |

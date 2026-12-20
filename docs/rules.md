@@ -932,21 +932,25 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 
 **目标**：让不在热搜上的议题仍有固定样本面。新增独立常驻 `scripts/nonhot_watch.py`
 （`WF_LANE=nonhot`，配额 0.05，monitor 0.19→0.17、hot 0.27→0.24，权重合计仍 1.00），
-每 15 分钟轮转三类来源：23 个白名单账号时间线、6 个监测词（按 `topic_seen` 最久未抓优先）、
+每 15 分钟轮转三类来源：账号池时间线（每轮 23 个，按最久未抓轮转）、6 个监测词（按 `topic_seen` 最久未抓优先）、
 2 个 Hashtag（如 `#全女空间#`、`#卫生巾#`）；结果写入 `monitor.posts`，后续走与 monitor
 相同的 `detect_all`、`add_detections`、`evidence_queue` 出卡流程。
 
-**配置唯一来源**：`config/nonhot.yaml`（周期、配额、每类上限、`max_age_h`、监测词、
-Hashtag 目标）与 `config/nonhot_accounts.yaml`（账号 uid/name，初始为 `data/sources.json`
-与 `data/experts/profiles.jsonl` 的 23 个跨领域种子，2026-12-20 起另由
-`scripts/nonhot_follows.py` 同步采集号全部关注；当前 23 + 62 = 85 个）。轮转状态存 `monitor.nonhot_seen`
-（键 `acct:<uid>` / `kw:<词>` / `tag:<议题>:<标签>`）。不允许把账号、监测词或
-Hashtag 列表写回 `scripts/nonhot_watch.py`；配置缺键/坏类型在加载时直接报错。
+**配置与数据来源**：`config/nonhot.yaml` 只放规则（周期、配额、每类上限、`max_age_h`、监测词、
+Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运行时唯一来源是 MongoDB
+`monitor.nonhot_accounts`**（`src/nonhot_pool.py`，字段 `_id/uid/name/why/added_at/updated_at`）。
+`config/nonhot_accounts.yaml` 只保留 23 个初始种子的首次导入用途，常驻进程不读它。
+轮转状态存 `monitor.nonhot_seen`（键 `acct:<uid>` / `kw:<词>` / `tag:<议题>:<标签>`）。
+不允许把账号、监测词或 Hashtag 列表写回 `scripts/nonhot_watch.py`。
 
-**关注账号同步**：`scripts/nonhot_follows.py` 用采集号走 m.weibo.cn 的
-`231051_-_friends_-_{uid}`（`since_id` 翻页）拉全量关注，按 uid 去重**追加**到
-`config/nonhot_accounts.yaml`，保留原注释与既有种子；不自动删除已取关账号。
-`--dry` 只抓取并报告，不写文件。接口被隐藏/返回错误必须抛错，不能当成「关注 0 人」。
+**关注账号同步**：`scripts/nonhot_follows.py` 用采集号走 PC 接口
+`weibo.com/ajax/friendships/friends`（`page` / `next_cursor` 翻页）拉真实关注
+（m.weibo.cn 的 `231051_-_friends_-_{uid}` 是「推荐/好友」，不是「他的关注」，已弃用），
+按 uid 去重写入 `monitor.nonhot_accounts`，`why=following:<采集号uid>`。已有种子号保留原
+`why` 只更新 `name`；只清理同一 `following:<采集号uid>` 来源里已取关的条目，不碰其它来源。
+`--dry` 只抓取并报告，不写数据库；`--no-prune` 保留取关条目。接口被隐藏/返回错误必须抛错，
+不得当成「关注 0 人」。接口声明的 `total_number` 与可见用户数不一致（如 368 vs 321）时报告
+`complete=False`，只写入实际返回的关注。
 
 **实现约束**：
 1. 复用 `scripts/monitor.py` 的 `_do_search`、`_client_of`、`load_accounts`、`detect_all`、
@@ -958,7 +962,8 @@ Hashtag 列表写回 `scripts/nonhot_watch.py`；配置缺键/坏类型在加载
    `nonhot_hashtag`；去重按 mid，不重复入已见帖。
 4. 守护接入 `scripts/daemons.sh`：`start_nonhot`/status/stop/ensure/reload 全链路；
    日志 `data/daemons/nonhot.log`；`bash scripts/daemons.sh ensure --reload` 后应为「最新」。
-5. 验证：`tests/test_nonhot_watch.py`（配置加载、坏配置、映射、轮转、seen、spam 降级）
+5. 验证：`tests/test_nonhot_watch.py`（配置加载、坏配置、映射、轮转、seen、spam 降级）、
+   `tests/test_nonhot_follows.py`（DB 同步、种子保留、只清理同源 following、YAML 迁移）
    与 `tests/test_ratelimit.py`（权重合计 1.00）通过；改完跑 `py_compile`、
    `bash scripts/preflight.sh --full`、`bash scripts/daemons.sh ensure --reload`。
 6. 实跑记录（2026-12-20）：账号 1 个抓 10 帖、监测词 1 个抓 10 帖，均成功入库并进入检测；

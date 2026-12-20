@@ -21,22 +21,21 @@ class _FakeSession:
         return self.pages.pop(0)
 
 
-def _page(users, since_id=""):
-    return {"ok": 1, "data": {
-        "cards": [{"card_group": [{"user": u} for u in users]}],
-        "cardlistInfo": {"since_id": since_id},
-    }}
+def _page(users, total=0, next_cursor=0):
+    return {"ok": 1, "users": users, "total_number": total,
+            "next_cursor": next_cursor}
 
 
 def test_fetch_following_paginates_dedupes_and_stops():
     s = _FakeSession([
-        _page([{"id": 1, "screen_name": "甲"}, {"id": 2, "screen_name": "乙"}], "20"),
-        _page([{"id": 2, "screen_name": "乙"}, {"id": 3, "screen_name": "丙"}], ""),
+        _page([{"id": 1, "screen_name": "甲"}, {"id": 2, "screen_name": "乙"}], 3, 20),
+        _page([{"id": 2, "screen_name": "乙"}, {"id": 3, "screen_name": "丙"}], 3, 0),
     ])
     rows, done = NF.fetch_following(s, "99", log=lambda _: None)
     assert done is True
     assert [r["uid"] for r in rows] == ["1", "2", "3"]
-    assert "since_id=20" in s.urls[1][0]
+    assert "page=2" in s.urls[1][0]
+    assert "/friendships/friends" in s.urls[0][0]
 
 
 def test_following_page_rejects_blocked_response():
@@ -53,45 +52,87 @@ def test_following_page_excludes_host_and_blank_users():
     s = _FakeSession([_page([{"id": 99, "screen_name": "采集号"},
                              {"id": "", "screen_name": "坏行"},
                              {"id": 7, "screen_name": "七"}])])
-    rows, nxt = NF.following_page(s, "99")
+    rows, total, more = NF.following_page(s, "99")
     assert [r["uid"] for r in rows] == ["7"]
     assert rows[0]["name"] == "七"
-    assert nxt == ""
+    assert (total, more) == (0, False)
 
 
-def test_merge_and_append_preserve_existing_comments_and_dedupe():
-    existing = [{"uid": "1", "name": "甲", "why": "seed"}]
-    follows = [
-        {"uid": "1", "name": "甲"},
-        {"uid": "2", "name": "乙"},
-        {"uid": "3", "name": "丙"},
-        {"uid": "3", "name": "丙"},
-    ]
-    new_rows = NF.merge_accounts(existing, follows, "99")
-    assert [r["uid"] for r in new_rows] == ["2", "3"]
-    assert all(r["why"] == "following:99" for r in new_rows)
+class _PoolColl:
+    """最小集合替身：够跑 sync_follows / load_pool。"""
 
-    with tempfile.TemporaryDirectory() as d:
-        p = Path(d) / "accounts.yaml"
-        p.write_text("# 注释要保留\naccounts:\n  - {uid: '1', name: '甲', why: seed}\n",
-                     encoding="utf-8")
-        assert NF.append_accounts(p, new_rows, "99") == 2
-        text = p.read_text(encoding="utf-8")
-        assert "# 注释要保留" in text
-        raw = yaml.safe_load(text)
-        assert [a["uid"] for a in raw["accounts"]] == ["1", "2", "3"]
-        assert raw["accounts"][1]["why"] == "following:99"
+    def __init__(self, docs=None):
+        self.docs = {str(d.get("_id")): dict(d) for d in (docs or [])}
+        self.ops = []
 
+    def find(self, query):
+        return [dict(v) for v in self.docs.values()]
 
-def test_append_accounts_noop_and_wrong_shape():
-    with tempfile.TemporaryDirectory() as d:
-        p = Path(d) / "accounts.yaml"
-        p.write_text("accounts:\n  - {uid: '1', name: x}\n", encoding="utf-8")
-        assert NF.append_accounts(p, [], "99") == 0
-        p.write_text("accounts: []\nother: 1\n", encoding="utf-8")
-        try:
-            NF.append_accounts(p, [{"uid": "2", "name": "y", "why": "z"}], "99")
-        except ValueError as e:
-            assert "accounts" in str(e)
+    def find_one(self, query):
+        return dict(self.docs[str(query.get("_id"))]) if str(query.get("_id")) in self.docs else None
+
+    def update_one(self, query, update, upsert=False):
+        self.ops.append((query, update, upsert))
+        uid = str(query.get("_id"))
+        if uid in self.docs:
+            self.docs[uid].update(update.get("$set", {}))
+        elif upsert:
+            d = {"_id": uid}
+            d.update(update.get("$setOnInsert", {}))
+            d.update(update.get("$set", {}))
+            self.docs[uid] = d
         else:
-            raise AssertionError("unexpected top-level keys must raise")
+            raise AssertionError("update_one without match")
+
+    def delete_one(self, query):
+        self.docs.pop(str(query.get("_id")), None)
+
+
+class _PoolDB:
+    def __init__(self, docs=None):
+        self.db = {"nonhot_accounts": _PoolColl(docs)}
+
+
+def test_sync_follows_writes_db_preserves_seed_and_prunes_only_following():
+    db = _PoolDB([
+        {"_id": "1", "uid": "1", "name": "甲", "why": "sources"},
+        {"_id": "2", "uid": "2", "name": "乙", "why": "following:99"},
+        {"_id": "3", "uid": "3", "name": "丙", "why": "following:99"},
+        {"_id": "4", "uid": "4", "name": "丁", "why": "following:77"},
+    ])
+    st = NF.NP.sync_follows(db, "99", [
+        {"uid": "1", "name": "甲新"},
+        {"uid": "2", "name": "乙"},
+        {"uid": "5", "name": "戊"},
+        {"uid": "5", "name": "戊重复"},
+        {"uid": "", "name": "空"},
+    ])
+    assert st["added"] == 1 and st["updated"] == 1
+    assert st["removed"] == 1 and st["unchanged"] == 1
+    pool = {r["uid"]: r for r in NF.NP.load_pool(db)}
+    assert set(pool) == {"1", "2", "4", "5"}
+    assert pool["1"]["why"] == "sources" and pool["1"]["name"] == "甲新"
+    assert pool["5"]["why"] == "following:99"
+    assert pool["4"]["why"] == "following:77"
+
+    st2 = NF.NP.sync_follows(db, "99", [{"uid": "2", "name": "乙"}],
+                             prune=False)
+    assert st2["removed"] == 0
+    assert "5" in {r["uid"] for r in NF.NP.load_pool(db)}
+
+
+def test_import_yaml_migrates_seed_and_skips_old_following():
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "accounts.yaml"
+        p.write_text(
+            "accounts:\n"
+            "  - {uid: '1', name: '甲', why: sources}\n"
+            "  - {uid: '2', name: '乙', why: 'following:99'}\n",
+            encoding="utf-8",
+        )
+        db = _PoolDB()
+        st = NF.NP.import_yaml(db, p, skip_why_prefix="following:")
+        assert st["added"] == 1
+        rows = NF.NP.load_pool(db)
+        assert [r["uid"] for r in rows] == ["1"]
+        assert rows[0]["why"] == "sources"

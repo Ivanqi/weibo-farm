@@ -128,6 +128,7 @@ templates:
   user_second_profile_m: "https://m.weibo.cn/api/container/getIndex?containerid=230413{uid}&page={page}"
   attitudes_list_m: "https://m.weibo.cn/api/attitudes/attitudesList?uid={uid}&page={page}"
   friends_container_m: "https://m.weibo.cn/api/container/getIndex?containerid=231051_-_friends_-_{uid}"
+  following_container_m: "https://m.weibo.cn/api/container/getIndex?containerid=231051_-_followers_-_{uid}"
   friends_page_w: "https://weibo.com/ajax/friendships/friends?uid={uid}&page={page}"
   profile_info_w: "https://weibo.com/ajax/profile/info?uid={uid}"
   profile_info_w_raw: "https://weibo.com/ajax/profile/info?uid=%s"

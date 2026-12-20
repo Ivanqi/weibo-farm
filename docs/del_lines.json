@@ -69,6 +69,18 @@
     "docs/concepts.md",
     "tests/test_nonhot_watch.py"
    ]
+  },
+  {
+   "at": "2026-12-20T15:51:53+08:00\n",
+   "reason": "非热搜账号池迁到 MongoDB（src/nonhot_pool.py + monitor.nonhot_accounts）：重写 nonhot_follows/nonhot_watch 与测试，删除 YAML 运行时路径与旧 following 62 条；mongo_schema 文档随 schema 刷新",
+   "deleted": 490,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/nonhot_follows.py",
+    "tests/test_nonhot_follows.py",
+    "scripts/nonhot_watch.py",
+    "docs/rules.md"
+   ]
   }
  ]
 }

@@ -22,8 +22,9 @@ class _FakeColl:
 
 
 class _FakeDB:
-    def __init__(self, docs=None):
-        self.db = {"nonhot_seen": _FakeColl(docs)}
+    def __init__(self, docs=None, accounts=None):
+        self.db = {"nonhot_seen": _FakeColl(docs),
+                   "nonhot_accounts": _FakeColl(accounts)}
 
 
 def test_load_default_config_and_accounts():
@@ -32,10 +33,15 @@ def test_load_default_config_and_accounts():
     assert cfg["account"]["limit"] >= 1
     assert cfg["watchword"]["sort"] in ("realtime", "hot")
     assert cfg["hashtag"]["targets"], "hashtag 目标不应为空"
-    accts = NW.load_accounts()
-    assert len(accts) >= 23, len(accts)
+    db = _FakeDB(accounts=[
+        {"_id": "2", "name": "乙", "why": "sources"},
+        {"_id": "1", "name": "甲", "why": "following:9"},
+        {"_id": "1", "name": "重复", "why": "manual"},
+    ])
+    accts = NW.load_accounts(db)
+    assert [a["uid"] for a in accts] == ["1", "2"]
+    assert accts[0]["name"] == "甲"
     assert len({a["uid"] for a in accts}) == len(accts)
-    assert any(a["name"] == "韩路" for a in accts)
 
 
 def test_load_config_rejects_bad_target_and_sort():

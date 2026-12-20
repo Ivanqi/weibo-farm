@@ -43,6 +43,7 @@ import yaml
 
 from src import safe
 from src import watchwords as WW
+from src import nonhot_pool as NP
 from src.config import load as load_cfg
 from src.endpoints import E
 from src.fetchgate import FetchGate
@@ -51,7 +52,8 @@ import scripts.monitor as MON
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG_PATH = ROOT / "config" / "nonhot.yaml"
-ACCOUNTS_PATH = ROOT / "config" / "nonhot_accounts.yaml"
+# 仅首次迁移用；运行中的账号池唯一来源是 MongoDB monitor.nonhot_accounts。
+SEED_ACCOUNTS_PATH = ROOT / "config" / "nonhot_accounts.yaml"
 SEEN_COLL = "nonhot_seen"
 PRINT = Callable[[str], None]
 
@@ -167,26 +169,9 @@ def load_config(path: str | Path = CFG_PATH) -> dict:
     return cfg_data
 
 
-def load_accounts(path: str | Path = ACCOUNTS_PATH) -> list[dict]:
-    """读账号池；uid 去重，空 uid 直接忽略。"""
-    raw = _load_yaml(Path(path))
-    rows = raw.get("accounts") if "accounts" in raw else raw
-    if rows is None:
-        return []
-    if not isinstance(rows, list):
-        raise ValueError("nonhot_accounts.yaml 的 accounts 必须是列表")
-    out: list[dict] = []
-    seen: set[str] = set()
-    for i, r in enumerate(rows):
-        if not isinstance(r, dict):
-            raise ValueError(f"accounts[{i}] 必须是映射")
-        uid = str(r.get("uid") or "").strip()
-        if not uid or uid in seen:
-            continue
-        seen.add(uid)
-        out.append({"uid": uid, "name": str(r.get("name") or "").strip(),
-                    "why": str(r.get("why") or "").strip()})
-    return out
+def load_accounts(db) -> list[dict]:
+    """从数据库读账号池（唯一来源 monitor.nonhot_accounts）；读失败不吞成空池。"""
+    return NP.load_pool(db)
 
 
 # ---------------------------------------------------------------- 行与话题
@@ -580,7 +565,7 @@ async def run_round(db: MongoStore, cfg_data: dict | None = None,
     """跑一轮或预演。返回 stats；预演不联网、不写库。"""
     cfg_data = cfg_data or load_config()
     cfg = cfg or load_cfg()
-    accounts = load_accounts() if accounts is None else accounts
+    accounts = load_accounts(db) if accounts is None else accounts
     only = only or {"account", "watchword", "hashtag"}
 
     ac_cfg, ww_cfg, ht_cfg = (cfg_data["account"], cfg_data["watchword"],
@@ -720,7 +705,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--once", action="store_true", help="只跑一轮后退出")
     ap.add_argument("--dry", action="store_true", help="只看轮转计划，不联网")
     ap.add_argument("--config", default=str(CFG_PATH))
-    ap.add_argument("--accounts-file", default=str(ACCOUNTS_PATH))
+    ap.add_argument("--import-accounts", nargs="?", const=str(SEED_ACCOUNTS_PATH), default="",
+                    help="把旧版 YAML 账号种子导入数据库（不带路径时读 config/nonhot_accounts.yaml；仅迁移用）")
     ap.add_argument("--interval", type=int, default=0)
     ap.add_argument("--limit-accounts", type=int, default=-1)
     ap.add_argument("--limit-watchwords", type=int, default=-1)
@@ -732,7 +718,6 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         cfg_data = load_config(a.config)
-        accounts = load_accounts(a.accounts_file)
     except Exception as e:  # noqa: BLE001
         print(f"配置错误：{type(e).__name__}: {e}")
         return 2
@@ -756,13 +741,17 @@ def main(argv: list[str] | None = None) -> int:
     db = _open_db()
     try:
         cfg = load_cfg()
+        if a.import_accounts:
+            st = NP.import_yaml(db, a.import_accounts)
+            print(f"导入账号池：新增 {st['added']} · 更新 {st['updated']} · "
+                  f"已有 {st['unchanged']}", flush=True)
         if a.dry:
-            asyncio.run(run_round(db, cfg_data, cfg, accounts, print,
+            asyncio.run(run_round(db, cfg_data, cfg, None, print,
                                   dry=True, only=only))
             return 0
         while True:
             try:
-                stats = asyncio.run(run_round(db, cfg_data, cfg, accounts,
+                stats = asyncio.run(run_round(db, cfg_data, cfg, None,
                                               print, only=only))
                 if a.once:
                     # 所有启用的来源都失败了才返回非零；0 条新帖但请求成功不是失败。

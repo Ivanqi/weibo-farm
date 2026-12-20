@@ -148,6 +148,15 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "last_at": "上一次成功抓取的 unix 时间；nonhot_watch 按它做最久未抓优先",
         "rounds": "累计成功抓取轮数（每成功一轮 +1）",
     },
+    ("monitor", "nonhot_accounts"): {
+        "_id": "账号 uid（字符串，同时是文档主键）",
+        "uid": "账号 uid（与 _id 相同）",
+        "name": "微博显示名（同步时更新）",
+        "why": "来源：sources / experts / following:<采集号uid> / manual；"
+               "nonhot_follows 只清理 following:<该采集号> 来源里已取关的条目",
+        "added_at": "首次入库的 unix 时间",
+        "updated_at": "最近一次同步或改名的 unix 时间",
+    },
     ("rumor", "*"): {
         "term": "断言抽取口径（post=整帖前段 / sentence=句级断言）。2026-11-24 起默认 "
                 "sentence：整帖前 60 字有 86.5% 是长文开头（科普/攻略/事件总结），"
