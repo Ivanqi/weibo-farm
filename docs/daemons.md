@@ -1,0 +1,118 @@
+# 常驻进程怎么管（为什么不是 supervisor）
+
+## 现状：三层
+
+| 层 | 做什么 | 在哪 |
+|---|---|---|
+| 1. 进程本身 | `nohup` 脱离会话跑，写 pidfile 到 `data/daemons/*.pid` | `scripts/daemons.sh start` |
+| 2. 兜底拉起 | 幂等检查六个常驻，缺的就补 | `scripts/daemons.sh ensure` |
+| 3. 系统级定时 | **每 10 分钟**跑一次 `ensure`（等于 autorestart） | Windows 计划任务 `WeiboFarmDaemons` |
+
+六个常驻：`monitor` / `cascade_watch` / `hot_watch` / `hot_stream` / `event_sweep` / `deep_threads`。
+
+## 为什么不用 supervisor / systemd
+
+这套代码跑在 Windows + Git Bash 上，`systemd` 不存在；`supervisord` 依赖 Python 2/3 的
+daemon 化，在 Git Bash 下拿到的 PID 是 MSYS 的，跟 Windows 任务管理器里那个不是一回事
+（踩过：`taskkill //PID <MSYS pid>` 杀不掉，必须用 `ps -ef` 第 5 列）。
+
+所以选了「pidfile + 计划任务」这条最土的路线，理由是**可观测**：
+`bash scripts/daemons.sh status` 一眼能看出谁在跑、跑的是不是最新代码、请求配额多少。
+
+## 走过的三个坑（都在代码注释里）
+
+1. **进程挂在 harness job 下**会被会话重启一起带走（2026-11-21 断过 8 小时 40 分）→ 改 `nohup`。
+2. **`setsid` 在 Git Bash 里不存在** → 只能用 `nohup`，别改回去。
+3. **`stop` 写停止文件、`start` 要清掉它**，否则新循环启动第一眼看到停止文件就退出
+   （`restart hot` 之后表现为「刚启就停」）。
+
+## 计划任务怎么注册（一次性，需管理员）
+
+```bash
+BASH="C:/Program Files/Git/bin/bash.exe"
+schtasks //Create //TN "WeiboFarmDaemons" \
+  //TR "\"$BASH\" -lc \"/d/代码/talk/weibo-farm/scripts/ensure_daemons.sh\"" \
+  //SC MINUTE //MO 10 //F
+schtasks //Query //TN "WeiboFarmDaemons" //FO LIST
+```
+powershell:admin 版本（**会弹黑窗**，见下节改用 VBS 启动器）
+```bash
+schtasks.exe --% /Create /TN "WeiboFarmDaemons" /TR "\"C:\Program Files\Git\bin\bash.exe\" -lc \"/d/代码/talk/weibo-farm/scripts/ensure_daemons.sh\"" /SC MINUTE /MO 10 /F
+```
+
+### 弹黑窗怎么办（2026-12-01）
+
+`bash.exe` 是控制台程序，计划任务在交互会话里起它，Windows 就分配一个可见的控制台窗口；
+`daemons.sh` 里每个 `nohup ... &` 再拉起一个常驻进程，于是**一次 ensure 连闪好几个黑窗**。
+
+两条别踩的坑：
+
+1. **`python x.py > /dev/null 2>&1 &` 不解决窗口问题** —— 它丢的是 stdout/stderr，
+   窗口是 `CreateProcess` 时分配的控制台，跟输出流无关。
+2. **而且会毁日志**：本仓库的常驻进程本来就各自重定向（`nohup "$PY" ... >> "$LOG" 2>&1`），
+   在后面再追一个 `> /dev/null`，按 shell「后者胜」的规则会把日志覆盖掉
+   （`cmd >> log 2>&1 > /dev/null` 时 stdout 进 /dev/null，只剩 stderr 进 log）。
+
+**正确做法**：用 `scripts/ensure_daemons.vbs`（`WScript.Shell.Run(cmd, 0, False)`，0 = 隐藏窗口）：
+
+```bash
+schtasks.exe --% /Create /TN "WeiboFarmDaemons" /TR "wscript.exe //B //Nologo \"D:\代码\talk\weibo-farm\scripts\ensure_daemons.vbs\"" /SC MINUTE /MO 10 /F
+```
+
+日志一分不少：`ensure_daemons.sh` 把整段输出追加进 `data/daemons/supervisor.log`，
+各常驻进程仍写自己的 `data/daemons/<名字>.log`。
+
+**同日查出的隐藏原因**：`alive_patrol` 原来用 `kill -0` 判断，而 patrol 用 `DETACHED_PROCESS`
+起、`kill -0` 看不见它 → 每 10 分钟都当它死了再起一个，实测堆到 **11 个 patrol 同时跑**，
+每个都去重启常驻，窗口一茬接一茬。判断已改成 `tasklist //FI "PID eq <pid>"`（与哪个 shell 起无关）。
+
+`ONLOGON` 触发器需要管理员权限（实测 `Access is denied`），所以开机自启目前靠
+「登录后 10 分钟内第一次触发」兜住；要立刻生效就手动跑一次
+`bash scripts/ensure_daemons.sh`。
+
+## 什么时候该换 NSSM
+
+现在的方案在「崩溃后最多 10 分钟才拉起」和「拿不到退出码」这两点上不如真 supervisor。
+如果要满足下面任一条，就装 [NSSM](https://nssm.cc/) 把它注册成 Windows 服务：
+
+- 要求崩溃后**秒级**重启；
+- 要求开机未登录也跑（服务 vs 计划任务的交互式会话）；
+- 要按退出码做不同处置。
+
+NSSM 注册示例（每个常驻一个服务）：
+
+```
+nssm install WeiboMonitor "C:\Program Files\Git\bin\bash.exe" -lc "cd /d/代码/talk/weibo-farm && exec \"$PY\" -u scripts/monitor.py --interval 60 --pages 2"
+nssm set WeiboMonitor AppStdout D:\代码\talk\weibo-farm\data\daemons\monitor.log
+nssm set WeiboMonitor AppExit Default Restart
+nssm start WeiboMonitor
+```
+
+注意 `$PY` 是 `scripts/env.sh` 里定义的，NSSM 里要写绝对路径
+（`C:/Users/dell/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/python/python.exe`）。
+
+---
+
+## 词条卡常驻（words）——2026-11-26
+
+「热点覆盖」这件事从 `cards_watch` 里独立出来，单独一个进程。
+
+| 项 | 值 |
+|---|---|
+| 入口 | `scripts/words_watch.py`（每轮 fork 一次 `scripts.evidence_words`） |
+| 参数 | `--hours 12 --limit 3 --reg --reg-budget 12`，单轮 `timeout 1700` |
+| 周期 | 一轮跑完睡 **1800 秒**（实测一轮 4~7 分钟，受 card 车道 0.10 qps 限速） |
+| 日志 | `data/daemons/words.log`（每轮：候选词 → 每个词的帖数/小号/大V/零赞/打榜/同稿 → 出卡数 → 耗时） |
+| 心跳 | `monitor.heartbeat` 的 `words`，`items_out` = 本轮出卡数；`bash mongo.sh sched` 可见 |
+| 停止 | `bash scripts/daemons.sh stop words`（杀 python + 留 `.words_stop` 兜底） |
+
+**为什么单独一个进程**：议题卡跟报警走（15 分钟一轮、几十秒出完），词条卡要抓 3 个词的
+转发链/评论/主页（40~80 请求一个词）。放同一个循环里，词条卡那 15 分钟会把议题卡顶成
+30 分钟一轮；而且 card 车道是一个桶，两边同时跑时 20 个令牌要等 811 秒（实测）。
+
+**日志只写一份**：`_setup_log()` 在 `sys.stdout.isatty()` 为真时才加 StreamHandler——
+常驻模式下 bash 已把 stdout 重定向到同一个文件，再加一个 handler 每行会出现两遍
+（2026-11-26 首跑踩到）。
+
+**它不做什么**：不判协同（那是 `matrix_scan` 与 `det_spam` 的事），只负责「哪些热搜词值得看、
+帖子结构长什么样」，出的是 `buzz-*.md` 卡片，结论只有三档：粉丝团控评／商业投放迹象／未发现协同。

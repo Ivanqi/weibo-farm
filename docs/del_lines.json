@@ -1,0 +1,16 @@
+{
+ "allow": [
+  {
+   "at": "2026-12-15T20:06:57+08:00\n",
+   "reason": "软水军从 spam 卡迁到 claim 卡：删除 det_spam/subject/story_scan 的 soft 判据与旧测试，改由 src/claim_soft.py + scripts/claim_watch.py 出 claim 卡（用户 m92606）",
+   "deleted": 330,
+   "files": [
+    "src/det_spam.py",
+    "scripts/story_scan.py",
+    "tests/test_soft_spam.py",
+    "src/evidence/subject.py",
+    "docs/thresholds.md"
+   ]
+  }
+ ]
+}

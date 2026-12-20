@@ -22,7 +22,6 @@ data/graphtest/
 *.env.local
 cases/
 config/
-docs/
 models/
 AGENTS.md
 config.yaml
