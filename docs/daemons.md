@@ -134,3 +134,19 @@ nssm start WeiboMonitor
 Hashtag 规则改 `config/nonhot.yaml`；账号池直接写 MongoDB（采集号关注用
 `scripts/nonhot_follows.py` 同步，`why=following:<采集号uid>`）。`tests/test_nonhot_watch.py`
 与 `scripts/nonhot_watch.py --once --dry` 可先预演。
+
+## 热词说法线索常驻（hotclaim）——2026-12-21
+
+| 项 | 值 |
+|---|---|
+| 入口 | `scripts/hot_claim_watch.py --loop`（只读库，不发网络请求，不占 `WF_LANE`） |
+| 配置 | `config/hot_claim.yaml`（周期/回看窗口/每轮词数/最小帖号数/最大样本/是否写库/停止标记） |
+| 做什么 | 从 `hot_items` + `hot_posts` + `posts` 找热词及低相似邻近词的纠正帖、身份组合分歧、事实字段分歧、对抗性说法对；输出待核线索卡与全热词覆盖审计 |
+| 周期 | 默认 `interval_s=900`，每轮最多 12 个热词、回看 24 小时 |
+| 落库/落盘 | `monitor.hot_claim_leads`（每词一条，含 dropped）、`monitor.hot_claim_runs`（每轮统计）、`monitor.hot_claim_coverage`（每词覆盖行）；报告 `article/claim_leads/<day>/<热词>.md` 与 `_coverage.md` |
+| 日志 | `data/daemons/hotclaim.log`（选词、lead/dropped 原因计数、覆盖汇总） |
+| 停止 | `bash scripts/daemons.sh stop hotclaim`（或 `stop all`） |
+
+**边界**：`lead` 只表示「值得人工核查」，不是谣言结论；不改 `RUMOR_ALARM`，不把热帖批量写进
+`monitor.posts.topic`。覆盖审计会明确区分 `no_hot_posts / uncovered / covered / claim_lead`，
+不能把查询失败写成 0 覆盖。先预演：`"$PY" -u -m scripts.hot_claim_watch --dry --word "36岁文科状元被妈妈催婚"`。

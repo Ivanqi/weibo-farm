@@ -1,0 +1,30 @@
+# 热词说法线索（claim lead）巡检配置。
+# 只读库内 hot_items / hot_posts / posts / verdicts，不发网络请求。
+# 这是「待核线索」分诊，不是谣言判定；不要把 lead 当真假结论。
+
+# 常驻每轮间隔（秒）。
+interval_s: 900
+
+# 热榜回看窗口（小时）；只分析该窗口内出现的热词。
+since_hours: 24
+
+# 每轮最多分析多少个热词（按最好名次、快照数排序）。
+top: 12
+
+# 形成「非纠正类线索」所需的最小帖子数 / 账号数。
+# 纠正帖单独出现也保留（需要人工核对它否定的是哪一句）。
+min_posts: 3
+min_uids: 2
+
+# 每个热词最多取多少条帖子（含词族邻居与 posts 同 topic）。
+max_rows: 400
+
+# 对抗对最多输出多少组。
+max_pairs: 3
+
+# 常驻是否写报告与 MongoDB。true = 写 article/claim_leads/<day>/ 与
+# monitor.hot_claim_leads / monitor.hot_claim_runs / monitor.hot_claim_coverage。
+write: true
+
+# 常驻停止标记（删除该文件后下一轮退出；daemons.sh 使用）。
+stop_file: data/.hotclaim_stop

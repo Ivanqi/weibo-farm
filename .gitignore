@@ -26,6 +26,7 @@ config/*
 !config/endpoints.yaml
 !config/nonhot.yaml
 !config/nonhot_accounts.yaml
+!config/hot_claim.yaml
 models/
 AGENTS.md
 config.yaml

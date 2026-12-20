@@ -81,6 +81,15 @@
     "scripts/nonhot_watch.py",
     "docs/rules.md"
    ]
+  },
+  {
+   "at": "2026-12-20T18:28:51+08:00\n",
+   "reason": "mongo_schema --check 重新生成 docs/mongo_schema.md（新增 hot_claim 三集合后集合排序与库水位变化，-366/+812 为生成器重写），daemons.sh 接入 hotclaim 时替换全停名单与状态行删 5 行；均属本次热词线索改动",
+   "deleted": 371,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/daemons.sh"
+   ]
   }
  ]
 }

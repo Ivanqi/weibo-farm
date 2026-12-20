@@ -968,3 +968,34 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    `bash scripts/preflight.sh --full`、`bash scripts/daemons.sh ensure --reload`。
 6. 实跑记录（2026-12-20）：账号 1 个抓 10 帖、监测词 1 个抓 10 帖，均成功入库并进入检测；
    本轮无 alarm，属正常（报警需达到 spam/whistle 判据）。
+
+## R66 热词说法线索（claim lead）：热榜词独立分诊，不冒充谣言结论（2026-12-21）
+
+**目标**：热搜词里的具体说法（如「36岁文科状元被妈妈催婚」）不再因为未命中固定监测议题就
+整条漏掉。新增只读库的 `scripts/hot_claim_watch.py` 与 `src/hot_claims.py`：
+从 `hot_items`/`hot_posts`/`posts` 聚合同一热词及低相似邻近词的帖，产出**待核线索**
+（纠正/否认/同名线索、身份组合分歧、事实字段分歧、严格/弱对抗性说法对），写
+`article/claim_leads/<day>/` 与 `monitor.hot_claim_leads`，并做全热词覆盖审计
+（`monitor.hot_claim_runs` / `monitor.hot_claim_coverage`）。`lead` 只表示「值得人工核查」，
+不是谣言或真假判定；不改变 `RUMOR_ALARM` 的停用状态，也不给热帖批量写 `posts.topic`。
+
+**实现约束**：
+1. **入口与配置**：常驻命令 `python -u -m scripts.hot_claim_watch --loop`，规则只在
+   `config/hot_claim.yaml`（周期、回看窗口、每轮词数、最小帖/号数、最大样本/对数、是否写库、
+   停止标记）；配置缺键/越界/坏类型在加载时抛错。默认 `interval_s=900`、`top=12`、
+   `since_hours=24`，常驻不联网、不占 `WF_LANE`，因此不改 `src/ratelimit.py` 权重。
+2. **身份消歧**：身份组合与字段分歧只处理 `is_identity_text` 命中的帖或纠正帖，避免普通
+   新闻里的年份/省份差异制造假线索；热词邻居只能用低相似、非同名扩展词，避免无关人物串入。
+3. **复用单一实现**：说法聚类与对抗对复用 `src/claims.py::cluster`、`src/rebut.py::pairs`/
+   `pairs_loose`；时间统一用 `src/times.py`；链接用 `src/endpoints.py`，运行时代码不得写
+   `http(s)://` 字面量（R64）。
+4. **空结果可区分**：`status/lead/drop_reason` 必写（`no_posts/few_posts/few_uids/
+   no_conflict_evidence`）；`hot_claim_watch` 每轮日志打印热词总数、选中数、lead/dropped
+   原因计数、覆盖汇总；查询失败直接抛错并打印，不写成空覆盖。`--dry` 不落库不写报告。
+5. **schema 与测试**：新集合 `hot_claim_leads/hot_claim_runs/hot_claim_coverage` 已在
+   `scripts/mongo_schema.py` 登记字段；`tests/test_hot_claims.py` 覆盖身份语境/字段分歧/
+   纠正/对抗对/覆盖率，`tests/test_hot_claim_watch.py` 覆盖配置校验与 slug。
+6. **守护与验证**：`scripts/daemons.sh` 已接入 `hotclaim`（日志 `data/daemons/hotclaim.log`）；
+   改完跑 `py_compile`、相关测试、`bash scripts/preflight.sh --full`、`smoke_cards`、
+   清理临时 `_probe_*` 后提交，并执行 `bash scripts/daemons.sh ensure --reload`；常驻应显示
+   「最新」。`hotclaim` 只做线索与覆盖，不替代 `claim_watch` 的正式 claim 卡，也不自动发布。

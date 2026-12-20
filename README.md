@@ -90,6 +90,7 @@
 
 - **议题搜索**：18 个长期议题（彩礼、全职妈妈、留学生、月经、宠物动保、打拳、同性恋、GHG、全女、激女、大女主、女权主义、卫生巾、隐形家务、生孩子警告、隐形弟弟、精日、美分），综合与实时两个通道。
 - **热榜通道**：`hot_watch` 约每 5 分钟拍快照（主榜 + 科技/生活/体育/同城分类榜）；词条搜索写入 `hot_posts`；`hot_stream` 对前 12 词做连续采样。
+- **热词说法线索**：`hot_claim_watch`（只读库、每 15 分钟）从 `hot_items`/`hot_posts`/`posts` 找热词及低相似邻近词的纠正帖、身份组合/事实字段分歧、对抗性说法对，产出**待核线索卡**与全热词覆盖审计；写 `article/claim_leads/<day>/` 和 `monitor.hot_claim_leads/hot_claim_runs/hot_claim_coverage`。`lead` 不是谣言结论，规则见 `config/hot_claim.yaml` 与 R66。
 - **非热搜补充通道**：`nonhot_watch`（WF_LANE=nonhot）按 15 分钟周期轮转账号池时间线（运行时唯一来源是 MongoDB `monitor.nonhot_accounts`，当前 342 个；每轮 23 个按最久未抓轮转）、6 个监测词和 2 个 Hashtag；落库 `posts` 后走与 monitor 相同的检测和出卡队列。规则配置在 `config/nonhot.yaml`，`config/nonhot_accounts.yaml` 只保留 23 个初始种子供首次导入。
 - **事件通道**：`event_sweep` 抓取事故灾害类实时词，给旧素材复用与截图转述补充样本面。
 - **转发链与评论**：`deep_threads` 深挖热点原帖转发；评论按需采样；`story_scan` 从单条链接出发，用全文接口 + 搜索补全同故事帖。
@@ -98,7 +99,7 @@
 
 ### 2.2 存储层
 
-- **MongoDB**：`monitor` 主库存 `posts`、`hot_posts`、`hot_items`、`hot_signal`、`post_stats`、`opinion`、`heartbeat`、`card_outcomes`、`publish_log` 等；`rumor.<day>` 同时存 `module=rumor`（说法簇检测）与 `module=early`（单帖早期线索）；`spam.<day>` 存 spam 判定行；`monitor.nonhot_accounts` 存非热搜账号池（342 个，含 `why=following:<采集号uid>` 来源），`monitor.nonhot_seen` 记账号/监测词/Hashtag 的轮转时间。
+- **MongoDB**：`monitor` 主库存 `posts`、`hot_posts`、`hot_items`、`hot_signal`、`post_stats`、`opinion`、`heartbeat`、`card_outcomes`、`publish_log` 等；`rumor.<day>` 同时存 `module=rumor`（说法簇检测）与 `module=early`（单帖早期线索）；`spam.<day>` 存 spam 判定行；`monitor.nonhot_accounts` 存非热搜账号池（342 个，含 `why=following:<采集号uid>` 来源），`monitor.nonhot_seen` 记账号/监测词/Hashtag 的轮转时间；`monitor.hot_claim_leads/hot_claim_runs/hot_claim_coverage` 存热词待核线索、每轮统计与覆盖审计。
 - **文件层**：`data/` 存凭证、配额状态、心跳日志、核验缓存、发布锁和临时产物；`article/evidence/<day>/` 存卡片与 `index.md`；`article/_img/` 存待发布的卡片图片；`models/` 存模型权重；`docs/` 存方法论、阈值、规则和复盘。
 - **语义约束**：缺失值不等于 0（R7）；事件时间统一走 `src/times.py::pub_ts`，抓取时间用 `seen_ts`；同概念只保留一处实现（R4/R47）。
 
@@ -137,7 +138,7 @@
 ### 2.6 运维与风控层
 
 - `scripts/daemons.sh`：Windows + Git Bash 下的常驻进程管理（pidfile、nohup、ensure、reload、状态与代码版本检查）；计划任务每 10 分钟兜底。
-- 常驻/周期任务覆盖 monitor、nonhot_watch、cascade_watch、hot_watch/hot_stream、event_sweep、deep_threads、comments、cards_watch、words_watch、policy、cprobe、patrol 等。
+- 常驻/周期任务覆盖 monitor、nonhot_watch、hot_claim_watch、cascade_watch、hot_watch/hot_stream、event_sweep、deep_threads、comments、cards_watch、words_watch、policy、cprobe、patrol 等。
 - `monitor.heartbeat` 记录每轮业务流转、items_out 和异常；`src/safe.py` 记录被吞异常并接入 `skip_triage`；`src/filelock.py` 保护账号与发布等共享状态。
 - `scripts/preflight.sh`：提交前的固定出口检查——全仓语法、字段登记、今日卡片核验、常驻代码版本、异常指纹、重复实现、产出量级、删行数、族行一致性、全量测试（`--full`）。
 
@@ -154,6 +155,7 @@
 | 水军判定 | 批次、复读、共转簇、阵型、名单核验、跨帖号 | `src/det_spam.py`、`src/cohort.py`、`scripts/reunit_scan.py` |
 | 软水军线索 | 个人外观大号跨号同稿长文，跨月同文指纹 | `src/claim_soft.py`、`scripts/claim_watch.py` |
 | 谣言/早期线索 | 说法簇扩散、单帖待核指称、已核事实对撞 | `src/det_rumor.py`、`src/det_early.py`、`src/early.py` |
+| 热词说法线索 | 热榜词纠正帖、身份/字段分歧、对抗性说法对与全热词覆盖审计（只出待核线索） | `src/hot_claims.py`、`scripts/hot_claim_watch.py`、`config/hot_claim.yaml` |
 | 说法聚合与扩散 | 4-gram 聚类、跨天说法轨迹、转发边表、分层覆盖 | `src/claims.py`、`src/diffusion.py`、`scripts/claim_card.py` |
 | 级联动力学 | 高频采样 + Hawkes 参数拟合 + 未来转发预测 | `scripts/cascade_watch.py`、`src/hawkes.py`、`src/cascade.py` |
 | 舆情时序异常 | 按抓取时间分桶，稳健 z 与断档/补采识别 | `scripts/trend.py`、`src/opinion.py` |
@@ -290,6 +292,10 @@ bash mongo.sh trend --days 1
 # 说法卡三来源（soft / rumor / early）
 "$PY" -m scripts.claim_watch --day 20261220 --limit 4 --write
 
+# 热词待核线索与覆盖审计（只读库，不联网）
+"$PY" -u -m scripts.hot_claim_watch --dry --word "36岁文科状元被妈妈催婚"
+"$PY" -u -m scripts.hot_claim_watch --day 20261221 --top 12 --write
+
 # 非热搜故事：单条链接进入 claim 卡
 "$PY" -m scripts.story_scan --url "https://weibo.com/<uid>/<mid>"
 
@@ -330,9 +336,9 @@ weibo-farm/
 │   ├── evidence/             证据卡渲染器、pipeline、词表、模板
 │   ├── mongo_store.py / times.py / safe.py    存储与基础语义
 │   └── *_clf.py / *_model.py 本地模型推理封装
-├── config/                   monitor.yaml / nonhot.yaml / endpoints.yaml 等配置
+├── config/                   monitor.yaml / nonhot.yaml / hot_claim.yaml / endpoints.yaml 等配置
 ├── scripts/
-│   ├── monitor.py / nonhot_watch.py / nonhot_follows.py / hot_watch.py / cascade_watch.py / event_sweep.py
+│   ├── monitor.py / nonhot_watch.py / nonhot_follows.py / hot_claim_watch.py / hot_watch.py / cascade_watch.py / event_sweep.py
 │   ├── cards_watch.py / claim_watch.py / words_watch.py
 │   ├── evidence.py / evidence_buzz.py / claim_card.py
 │   ├── spam_publish.py / post_slot.py / md_image.py
