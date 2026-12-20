@@ -9,47 +9,47 @@
 | 库 | 集合 | 条数 | 类型 | 说明 |
 |---|---|---:|---|---|
 | monitor | campaigns | 190 | 普通 | 战役台账：`(靶子, 叙事簇)` 跨天累积。账号是消耗品、战役才是资产 —— 对方每年换一批号，但「打谁、讲哪版」换不掉。`src/campaign.py` 写，`scripts/campaign_watch.py` 与 monitor 第 ⑤ 段共用 `scan_ledger()`。 |
-| monitor | card_cursors | 609 | 普通 | 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01） |
+| monitor | card_cursors | 612 | 普通 | 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01） |
 | monitor | card_outcomes | 1 | 普通 | （未登记） |
 | monitor | card_recheck_queue | 0 | 普通 | （未登记） |
-| monitor | cardid_cards | 400 | 普通 | （未登记） |
+| monitor | cardid_cards | 403 | 普通 | （未登记） |
 | monitor | cascade_slots | 1706 | 普通 | （未登记） |
-| monitor | causal_fams | 5030 | 普通 | 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求） |
-| monitor | comment_probe | 7325 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
-| monitor | comments | 255521 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
+| monitor | causal_fams | 5047 | 普通 | 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求） |
+| monitor | comment_probe | 7351 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
+| monitor | comments | 256031 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
 | monitor | counters | 1 | 普通 | 全局自增计数（run id 之类）。 |
 | monitor | cursors | 400 | 普通 | 每议题的增量游标（跑到第几轮、上次看到的 mid/页码）。 |
 | monitor | debunk_items | 66 | 普通 | 官方辟谣条目：由 scripts.debunk_scan 从 #联合辟谣# 日汇总拆出，用于和热搜说法配对 |
-| monitor | demog_cache | 75609 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
+| monitor | demog_cache | 75762 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
 | monitor | diffusion_edges | 3092 | 普通 | （未登记） |
 | monitor | dup_vet | 869 | 普通 | 同稿核验留痕：每个议题每轮的同稿组 + 主页核验结论（matrix/batch/ambient/copy） |
-| monitor | event_ids | 3099 | 普通 | 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10） |
+| monitor | event_ids | 3106 | 普通 | 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10） |
 | monitor | events | 144 | 普通 | 事件档：一条事件 = 一批词条的集合（2026-12-05 建） |
-| monitor | evidence_cards | 1113 | 普通 | （未登记） |
+| monitor | evidence_cards | 1116 | 普通 | （未登记） |
 | monitor | evidence_queue | 0 | 普通 | 证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢） |
 | monitor | family_pool | 116 | 普通 | （未登记） |
 | monitor | heartbeat | 14 | 普通 | **心跳台账**：每个常驻任务一行（`_id` = 任务名），每轮结束覆盖写。存在的理由：`at` 一直新鲜**不等于**在干活 —— 抓取函数抛 NameError 空转两天、Cookie 失效空转 14.8 天，两次都是「活着但零产出」。所以判异常有两条：太旧，或连续 N 轮 `items_out == 0`。`src/heartbeat.py` 写，`bash scripts/sched.sh status` 看。 |
-| monitor | hot_items | 437644 | 普通 | 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。 |
-| monitor | hot_posts | 726330 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
-| monitor | hot_signal | 120701 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
+| monitor | hot_items | 437819 | 普通 | 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。 |
+| monitor | hot_posts | 726850 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
+| monitor | hot_signal | 120749 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
 | monitor | login_check | 82 | 普通 | 登录态体检台账：每查一次写一行（`ok/age_days/left_days`）。Cookie 失效不报错、只静默停摆，靠这张表提前发现。`scripts/login_check.py` 写。 |
-| monitor | mood_hist | 1043 | 普通 | 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08） |
-| monitor | obs | 10302 | 时序 | **时序集合**。议题级指标每轮一条，不去重 —— 这是「议题怎么长起来的」的原料。 |
+| monitor | mood_hist | 1050 | 普通 | 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08） |
+| monitor | obs | 10303 | 时序 | **时序集合**。议题级指标每轮一条，不去重 —— 这是「议题怎么长起来的」的原料。 |
 | monitor | opinion | 8370 | 时序 | **时序集合**。舆情桶序列：每 30 分钟一格的「新增帖数/新号/褒贬占比」外加和自身基线的偏离（z）。`scripts/opinion_series.py` 写。和 `obs` 的区别：obs 是一轮的横截面（400 条窗口，只增不减），opinion 是一格时间窗的新增（可增可减）。 |
-| monitor | pics | 16456 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
+| monitor | pics | 16461 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
 | monitor | policy | 382 | 普通 | 政策原文语料：国务院政策文件库（sousuo.www.gov.cn/zhengcelibrary_gw）按标题/正文检索到的文件条目。用途是给「官方到底说没说、怎么说的」提供可直接引用的一手文本，替代过去从微博政务号转述里读口径的做法（2026-12-07 建）。 |
 | monitor | policy_runs | 8 | 普通 | 政策增量常驻的**运行记录**（2026-12-12 建）：每天一行，`_id` 是东八区日期。存在的理由是「空与失败必须可区分」——政策库只覆盖国务院层面，`--hot` 命中 0 个词是常态，这时 `policy.fetched_at` 不会变，拿它当探针会把「跑了但今天没有新政」误报成停摆。所以另记这份运行记录，`sched` 的 policy 探针查它的 `at`（36 小时没有 = 真的没跑）。 |
-| monitor | post_stats | 107951 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
-| monitor | posts | 178770 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
+| monitor | post_stats | 107975 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
+| monitor | posts | 179103 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
 | monitor | publish_log | 11 | 普通 | （未登记） |
 | monitor | publish_outcomes | 1 | 普通 | （未登记） |
 | monitor | rounds | 45167 | 普通 | 每轮每议题的结论流水（议题级），**不覆盖** —— 要看趋势就得留每一轮。 |
-| monitor | runs | 2546 | 普通 | 每轮运行的元信息：抓多少、检多少、命中多少、耗时、限速闸门状态。 |
-| monitor | seeds | 4749 | 普通 | 拉过转发链的种子帖，带冷却时间（同一个种子 6 小时内不重复拉）。 |
+| monitor | runs | 2547 | 普通 | 每轮运行的元信息：抓多少、检多少、命中多少、耗时、限速闸门状态。 |
+| monitor | seeds | 4758 | 普通 | 拉过转发链的种子帖，带冷却时间（同一个种子 6 小时内不重复拉）。 |
 | monitor | talk_queue | 25 | 普通 | （未登记） |
 | monitor | topic_seen | 400 | 普通 | （未登记） |
 | monitor | users | 956 | 普通 | 账号维表（慢变维）：uid → 最近一次核验到的粉丝数/微博数/发帖节奏/档位。事实表 `posts` 里那份 `followers` 是采集时的快照，缺 24%；判据要判断「这个号是不是低粉新号」时应以维表为准。`src/vetting.py` 的 `apply_vet` 与 `scripts/backfill_followers.py` 写。 |
-| monitor | verdicts | 279321 | 普通 | 逐帖检测结果，一条帖×一条判据一行，**可覆盖**（同一帖同一判据重跑会更新而不是追加）。`save_verdict` 写。 |
+| monitor | verdicts | 279333 | 普通 | 逐帖检测结果，一条帖×一条判据一行，**可覆盖**（同一帖同一判据重跑会更新而不是追加）。`save_verdict` 写。 |
 | monitor | watched | 7310 | 普通 | 关注队列：哪些帖要定期回访攒热度点。热帖和检测命中的帖自动进。 |
 | monitor | watchwords | 518 | 普通 | （未登记） |
 | whistle | 20261116 | 1017 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
@@ -86,6 +86,7 @@
 | whistle | 20261217 | 25895 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
 | whistle | 20261218 | 27435 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
 | whistle | 20261219 | 22594 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
+| whistle | 20261220 | 188 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
 | rumor | 20261116 | 347 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261117 | 1081 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261118 | 596 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
@@ -120,6 +121,7 @@
 | rumor | 20261217 | 8749 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261218 | 9261 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261219 | 7638 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
+| rumor | 20261220 | 63 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | cursors | 0 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | obs | 0 | 时序 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | opinion | 0 | 时序 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
@@ -162,6 +164,7 @@
 | spam | 20261217 | 704 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | 20261218 | 696 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | 20261219 | 640 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
+| spam | 20261220 | 2 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | cursors | 0 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | obs | 0 | 时序 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | opinion | 0 | 时序 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
@@ -231,7 +234,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01）
 
-共 609 条，抽样 300 条统计字段。
+共 612 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -285,7 +288,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 400 条，抽样 300 条统计字段。
+共 403 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -317,7 +320,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求）
 
-共 5030 条，抽样 300 条统计字段。
+共 5047 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -335,7 +338,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用
 
-共 7325 条，抽样 300 条统计字段。
+共 7351 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -380,7 +383,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料）
 
-共 255521 条，抽样 300 条统计字段。
+共 256031 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -404,7 +407,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `n` | int | 1/1 | 自增计数器的当前值（`start_run()` 每轮 +1）。 | 2546 |
+| `n` | int | 1/1 | 自增计数器的当前值（`start_run()` 每轮 +1）。 | 2547 |
 
 ## monitor.cursors
 
@@ -440,7 +443,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。
 
-共 75609 条，抽样 300 条统计字段。
+共 75762 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -499,7 +502,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10）
 
-共 3099 条，抽样 300 条统计字段。
+共 3106 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -569,7 +572,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 1113 条，抽样 300 条统计字段。
+共 1116 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1707,21 +1710,21 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `at` | float | 14/14 | 最后一次心跳的 unix 时间。**只有它新鲜不算正常**，还要看 `items_out`。 | 1797742174.128026 |
-| `code_md5` | str | 14/14 | 写心跳时 `src/*.py` + `scripts/*.py` 的 name+mtime 摘要。和 `daemons.sh` 的「代码」列对不上，就说明这个常驻在跑旧代码。 | ec8e5ea5 |
+| `at` | float | 14/14 | 最后一次心跳的 unix 时间。**只有它新鲜不算正常**，还要看 `items_out`。 | 1797743140.2852561 |
+| `code_md5` | str | 14/14 | 写心跳时 `src/*.py` + `scripts/*.py` 的 name+mtime 摘要。和 `daemons.sh` 的「代码」列对不上，就说明这个常驻在跑旧代码。 | 6e02d2c6 |
 | `err` | NoneType | 14/14 | 这一轮的异常摘要（出错才写）。 |  |
 | `extra` | object | 10/14 | 各任务自己的附加字段（monitor 写 `checked/failed/vet/hit`）。 | {'failed': 3} |
-| `history` | array | 14/14 | 最近 `KEEP=20` 轮的历史（`[{at, items_out, ok}]`），用来判断「是偶发还是持续」。 | {'at': 1797665031.5359263, 'items_… |
-| `items_out` | int\|NoneType | 8/14 | **这一轮产出了多少条**（monitor 是抓到的帖数、hot_watch 是快照条数）。连续 `zero_streak` 轮为 0 → 判异常，这是抓「活着但空转」的唯一依据。 | 172 |
+| `history` | array | 14/14 | 最近 `KEEP=20` 轮的历史（`[{at, items_out, ok}]`），用来判断「是偶发还是持续」。 | {'at': 1797666155.4078584, 'items_… |
+| `items_out` | int\|NoneType | 8/14 | **这一轮产出了多少条**（monitor 是抓到的帖数、hot_watch 是快照条数）。连续 `zero_streak` 轮为 0 → 判异常，这是抓「活着但空转」的唯一依据。 | 175 |
 | `ok` | bool | 14/14 | 这一轮业务是否正常结束（异常时 `err` 有原因）。 | True |
-| `pid` | int | 14/14 | 进程 pid。**注意 PID 复用**：pid 相同不代表同一个进程，还要看 `started_at`。 | 32700 |
-| `prev_items_out` | int\|NoneType | 8/14 | 上一轮的产出量，方便一眼看出「从 40 掉到 0」。 | 60 |
+| `pid` | int | 14/14 | 进程 pid。**注意 PID 复用**：pid 相同不代表同一个进程，还要看 `started_at`。 | 25964 |
+| `prev_items_out` | int\|NoneType | 8/14 | 上一轮的产出量，方便一眼看出「从 40 掉到 0」。 | 172 |
 | `quota_wait_s` | NoneType | 14/14 | 这一轮花在等配额上的秒数 —— 变慢时先看它。 |  |
-| `round_no` | int | 14/14 | 第几轮（进程内计数；进程重启会归零）。 | 2051 |
+| `round_no` | int | 14/14 | 第几轮（进程内计数；进程重启会归零）。 | 2052 |
 | `started_at` | float | 14/14 | 进程启动时刻（unix），和 pid 一起用来识别「是不是同一个进程」。 | 1795615157.6380544 |
 | `took_s` | NoneType\|float | 11/14 | 这一轮耗时（秒）。 |  |
 | `zero_streak` | int | 14/14 | 连续零产出的轮数。达到判据里的 `zero_rounds` 就报警。 | 0 |
-| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 961 |
+| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 781 |
 | `extra.cands` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 3 |
 | `extra.claims` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | True |
 | `extra.dcard` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
@@ -1743,7 +1746,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `extra.vet` | bool | 1/14 | 这一轮核验了多少个账号主页。 | False |
 | `extra.waiting` | str | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 下一次 12-20 23:10 |
 | `extra.words` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
-| `history[].at` | float | 13/14 | 那一轮的心跳时刻。 | 1797665031.5359263 |
+| `history[].at` | float | 13/14 | 那一轮的心跳时刻。 | 1797666155.4078584 |
 | `history[].items_out` | int\|NoneType | 10/14 | 那一轮的产出量。 | 180 |
 | `history[].ok` | bool | 13/14 | 那一轮是否正常结束。 | True |
 
@@ -1751,7 +1754,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。
 
-共 437644 条，抽样 300 条统计字段。
+共 437819 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1765,7 +1768,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。
 
-共 726330 条，抽样 300 条统计字段。
+共 726850 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1787,7 +1790,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）
 
-共 120701 条，抽样 300 条统计字段。
+共 120749 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1830,7 +1833,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08）
 
-共 1043 条，抽样 300 条统计字段。
+共 1050 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1847,7 +1850,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 **时序集合**。议题级指标每轮一条，不去重 —— 这是「议题怎么长起来的」的原料。
 
-共 10302 条，抽样 300 条统计字段。
+共 10303 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1987,7 +1990,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张
 
-共 16456 条，抽样 300 条统计字段。
+共 16461 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2053,7 +2056,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。
 
-共 107951 条，抽样 300 条统计字段。
+共 107975 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2087,7 +2090,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。
 
-共 178770 条，抽样 300 条统计字段。
+共 179103 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2274,7 +2277,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 每轮运行的元信息：抓多少、检多少、命中多少、耗时、限速闸门状态。
 
-共 2546 条，抽样 300 条统计字段。
+共 2547 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2308,7 +2311,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 拉过转发链的种子帖，带冷却时间（同一个种子 6 小时内不重复拉）。
 
-共 4749 条，抽样 300 条统计字段。
+共 4758 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2383,7 +2386,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 逐帖检测结果，一条帖×一条判据一行，**可覆盖**（同一帖同一判据重跑会更新而不是追加）。`save_verdict` 写。
 
-共 279321 条，抽样 300 条统计字段。
+共 279333 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -5878,6 +5881,101 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.evidence.target[].mid` | str | 4/300 | 证据帖 mid。 | 5377442308687410 |
 | `detail.evidence.target[].text` | str | 4/300 | 证据帖正文（前若干字）。 | 库迪门店回应女生向服务员泼咖啡 西南交大向服务员泼咖啡女生已道歉 网… |
 
+## whistle.20261220
+
+狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。**
+
+共 188 条，抽样 188 条统计字段。
+
+| 字段 | 类型 | 覆盖率 | 含义 | 示例 |
+|---|---|---|---|---|
+| `_det_day` | str | 188/188 | 检测日 `YYYYMMDD`（和集合名一致，便于跨集合查）。 | 20261220 |
+| `_key` | str | 188/188 | 判据指纹：同一帖同一判据同内容只留一行（upsert）。 | d95c1f72bbe541e2080d7cbf5eb972741b… |
+| `at` | float | 188/188 | 写入时刻 unix 时间戳。 | 1797743263.5044029 |
+| `at_iso` | str | 188/188 | 写入时刻可读形式。 | 2026-12-20 13:07:43 |
+| `code` | str | 188/188 | 结构化判词（与 spam 同一机制）；`verdict` 是文案，会被改写，`code` 不变 |  |
+| `comments` | int | 75/188 | 评论数快照。 | 19 |
+| `detail` | object | 188/188 | 判据明细（结构随 module 变，见下面各 module 的子字段）。 | {'n': 400, 'n_ok': 301, 'target_sh… |
+| `hit` | bool | 188/188 | 这条是否命中。**只留命中会分不清「没检测出」和「检测器挂了」，所以全量也存。** | False |
+| `likes` | int | 75/188 | 点赞数快照。 | 1970 |
+| `mid` | str | 188/188 | 帖 mid。**跨帖结论行是 `__topic__议题名`**（如 `__topic__女司机`），不是真帖。 | __topic__GHG |
+| `module` | str | 188/188 | 哪条判据写的这一行。同一集合里混着多条判据，按它过滤。 | whistle |
+| `name` | str | 186/188 | 发帖人昵称。 | 她的亿万种可能 |
+| `reposts` | int | 75/188 | 抓这条帖时的转发数快照。 | 157 |
+| `score` | float | 188/188 | 该判据的分数。量纲随判据变，别跨判据比。 | 0.0 |
+| `src` | str | 186/188 | 帖的来源（keyword/repost）。 | keyword |
+| `text` | str | 186/188 | 帖正文快照，**纯文本、不截断**（写库时剥 HTML）。带进来是为了能直接翻阅，不用回 posts 再查。 | 原来“girls help girls”的思想在中国早就出现了！ |
+| `text_raw` | str | 138/188 | 剥 HTML 之前的原文，**只在真的被改动时才有这个字段**（2026-12-07 起写入）。没有它就只能就地重洗且不可回滚，见 `scripts/backfill_text.py`。 | 原来“girls help girls”的思想在中国早就出现了！  |
+| `text_truncated` | bool | 186/188 | **这条正文是微博给的截断版**（长文只给前一段）。取全文：`bash mongo.sh fulltext <mid> --save`。 | False |
+| `topic` | str | 188/188 | 议题名。 | GHG |
+| `uid` | str | 186/188 | 发帖人 uid。 | 7632633363 |
+| `verdict` | str | 188/188 | 结论文字。 | 正常议题 |
+| `when` | str | 186/188 | 原帖时间原始串。 | Wed Jul 08 13:35:17 +0800 2026 |
+| `when_iso` | str | 188/188 | 原帖时间归一形式（旧记录可能为空）。 |  |
+| `when_ts` | float | 188/188 | 原帖时间戳（0 = 解析失败）。 | 0.0 |
+| `detail.abstract` | int | 1/188 | 命中「抽象」的帖数（不去重）。 | 12 |
+| `detail.abstract_hit` | bool | 1/188 | 抽象率是否过「升级线」0.45（只在 2/3 且过线时把结论升级为狗哨）。 | False |
+| `detail.abstract_ratio` | float | 2/188 | 抽象率，**去重口径**：同一条说法被多个号复制只算一次。 | -1.0 |
+| `detail.abstract_ratio_raw` | float | 1/188 | 抽象率，不去重口径（按帖算）。两个口径差越大，复读越多。 | 0.057 |
+| `detail.abstract_upgrade` | bool | 1/188 | 这次是否靠抽象率从 2/3 升到 3/3。 | False |
+| `detail.chars` | int | 62/188 | 正文长度（early/谣言判据用它挡太短的帖）。 | 33 |
+| `detail.entities` | array | 1/188 | 实体链接结果：[[实体, 贬, 褒], ...] 最多 10 个。按提及次数排序 —— 完整表在 `attitude` 逐帖行的 `detail.items` 里。 | ['女权媒体', 22, 0] |
+| `detail.evidence` | object | 1/188 | 证据：`target`/`presup` 两类，每条带 mid + 抽到的实体 + 正文，能点回原文。 | {'target': [{'mid': '5377442308687… |
+| `detail.evidence_n` | object | 1/188 | 证据条数：`target`/`presup` 各多少（含没存下正文的那部分）。 | {'target': 86, 'presup': 152} |
+| `detail.headline` | str | 1/188 | 一句话结论（警报里显示的就是它）。 | GHG：正常议题 · 分数 0/3 · 靶子 女权媒体、女老师、开河… |
+| `detail.hit_mids` | object | 1/188 | 命中的帖 mid，按判据分开：`target`/`presup`。**完整列表**，不受证据条数上限影响。 | {'target': ['5377442308687410', '5… |
+| `detail.items` | array | 62/188 | 逐帖判据的实体级明细（attitude）：[{e=实体, p=褒贬, s=分数, o=对象}]。 | {'e': 'girls help girls', 'p': 'po… |
+| `detail.kinds` | array\|object | 62/188 | 标记类型分布：乐子人/抽象/反讽句式/情绪爆点/纯梗短帖/纯情绪。 |  |
+| `detail.mean_score` | float | 1/188 | 窗口内模型概率的均分（连续分数，比比率稳定）。 | 0.291 |
+| `detail.min_likes` | int | 1/188 | 抽象判据的点赞门槛（词表命中要达此赞数才算 hit） | 100 |
+| `detail.model_thr` | float | 1/188 | 模型判定阈值（训练时在留出议题上扫出来的，默认 0.30）。 | 0.2 |
+| `detail.model_used` | bool | 1/188 | 这一轮模型是否可用。false 时只剩词表口径。 | True |
+| `detail.n` | int | 2/188 | 进检测的帖数（议题结论行）。 | 400 |
+| `detail.n_lex_only` | int | 1/188 | 词表命中但未过点赞门槛的帖数 | 95 |
+| `detail.n_model_only` | int | 1/188 | 只有模型判抽象、词表没命中的条数（词表漏掉的那部分）。 | 12 |
+| `detail.n_ok` | int | 1/188 | **可判**帖数（剥掉转发空文、太短的之后）。分母要用它，别用 n。 | 301 |
+| `detail.n_short` | int | 1/188 | 帖子太短（剥掉 @ 和转发链后不足判据门槛）而被跳过的条数。它不是 0 的时候，`n_ok` 才有意义 —— 分母不是 `n`。 | 188 |
+| `detail.n_uniq` | int | 1/188 | 去重后剩几种说法。 | 175 |
+| `detail.neg_ratio` | float | 1/188 | 褒贬单向度：负面占比。 | 0.551 |
+| `detail.notes` | array | 1/188 | 判据自己的备注（模块不可用、抽取出错等）。 |  |
+| `detail.post_mids` | array | 1/188 | **这次判断实际用到的帖**（mid 数组，按传入顺序）。复核一条结论时靠它把原帖逐条捞出来 —— 没有它，「判过但没命中」的帖在库里查不到痕迹。 | 5378013543532138 |
+| `detail.presup_share` | float | 1/188 | 预设集中度：最多人共享的那个预设所占比例。 | 1.0 |
+| `detail.samples` | array | 1/188 | 抽象分最高的帖（≤10 条），带 mid 可点回原文。 |  |
+| `detail.scores` | array | 1/188 | 逐帖明细（`--ablate` 时才有）：每条的 mid/分数/命中/类型，用来人工复核「这个结论是怎么来的」。 | {'mid': '5378013543532138', 'score… |
+| `detail.shot_n` | int | 1/188 | 截图帖条数； | 0 |
+| `detail.shot_pic_n` | int | 1/188 | 带图帖条数（分母）。图没抓到就为 0，不是「没有二手转述」； | 0 |
+| `detail.shot_share` | float | 1/188 | 截图帖（图内文字≥40 字）占带图帖的比例 —— 二手转述的强度； | 0.0 |
+| `detail.target_n_hit` | int | 1/188 | 有靶子的帖数（分母 target_n 是可判帖数）。2026-11-29 起 whistle 的 share 用 n_hit/n 而不是 focus() 的 top3/全部实体提及；MIN_HIT_POSTS=15 挡小样本。 | 86 |
+| `detail.target_share` | float | 1/188 | 靶子集中度 top3 占比。**-1 = 测不了**（帖太少或靶子抽不出来），不是 0。 | 0.286 |
+| `detail.targets` | array | 1/188 | [(靶子, 次数)]，最多 5 个。 | ['女权媒体', 19] |
+| `detail.thr` | float | 63/188 | 逐帖判据的阈值（presup/irony/attitude 用）。 | 0.5 |
+| `detail.top_neg` | array | 1/188 | [(实体, 贬次数, 褒次数)]，最多 8 个（负向优先）。 | ['女权媒体', 22, 0] |
+| `detail.top_presup` | array | 1/188 | [(预设词, 次数)]，最多 5 个。 | ['性别', 33] |
+| `detail.weird_ratio` | float | 1/188 | 奇葩率，去重口径。 | 0.011 |
+| `detail.evidence.presup` | array | 1/188 | 预设证据数组：[{mid, ents, text}]。 | {'mid': '5378013543532138', 'ents'… |
+| `detail.evidence.target` | array | 1/188 | 靶子证据数组：[{mid, ents, text}]。 | {'mid': '5377442308687410', 'ents'… |
+| `detail.evidence_n.presup` | int | 1/188 | 预设证据条数。 | 152 |
+| `detail.evidence_n.target` | int | 1/188 | 靶子证据条数。 | 86 |
+| `detail.hit_mids.presup` | array | 1/188 | 判为有预设的帖 mid。 | 5378013543532138 |
+| `detail.hit_mids.target` | array | 1/188 | 抽到靶子的帖 mid。 | 5377442308687410 |
+| `detail.items[].e` | str | 47/188 | 实体。 | girls help girls |
+| `detail.items[].o` | str | 47/188 | 指向的对象（有的判据没有）。 | 早就出现了 |
+| `detail.items[].p` | str | 47/188 | 褒贬极性（pos/neg）。 | pos |
+| `detail.items[].s` | float | 47/188 | 该实体的判定分数。 | 0.38 |
+| `detail.kinds.模型` | int | 1/188 | 只有模型判抽象、词表没命中的那部分（词表漏检）。 | 12 |
+| `detail.scores[].hit` | bool | 1/188 | 这条帖是否命中。 | False |
+| `detail.scores[].kinds` | array | 1/188 | 命中的类型（词表/模型给出的标签）。 | 闸门 |
+| `detail.scores[].lex` | bool | 1/188 | 逐帖评分元素字段（prob/hit/kinds/lex…），结构见 abstract 段 | True |
+| `detail.scores[].mid` | str | 1/188 | 帖 id。 | 5378013543532138 |
+| `detail.scores[].ocr_score` | NoneType | 1/188 | 截图通道的分数（有 OCR 文本时才有）。 |  |
+| `detail.scores[].score` | float | 1/188 | 这条帖的分数。 | 0.345 |
+| `detail.evidence.presup[].ents` | bool | 1/188 | 这条帖里抽到的预设。 | True |
+| `detail.evidence.presup[].mid` | str | 1/188 | 证据帖 mid。 | 5378013543532138 |
+| `detail.evidence.presup[].text` | str | 1/188 | 证据帖正文。 | 领域转发区有些人特别可爱喜欢拿黄腔说事还可以上升到女性主义girls… |
+| `detail.evidence.target[].ents` | array | 1/188 | 这条帖里抽到的靶子。 | 田园母们 |
+| `detail.evidence.target[].mid` | str | 1/188 | 证据帖 mid。 | 5377442308687410 |
+| `detail.evidence.target[].text` | str | 1/188 | 证据帖正文（前若干字）。 | 库迪门店回应女生向服务员泼咖啡 西南交大向服务员泼咖啡女生已道歉 网… |
+
 ## rumor.20261116
 
 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。
@@ -7831,6 +7929,68 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.gate.n_dropped` | int | 9/300 | 被分类器挡掉的句数； | 62 |
 | `detail.gate.n_kept` | int | 9/300 | 实际进聚类的句数； | 30 |
 | `detail.gate.n_refill` | int | 9/300 | 过闸后不足下限、按下限补回的句数（>0 说明结论权重应打折）； | 0 |
+
+## rumor.20261220
+
+谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。
+
+共 63 条，抽样 63 条统计字段。
+
+| 字段 | 类型 | 覆盖率 | 含义 | 示例 |
+|---|---|---|---|---|
+| `_det_day` | str | 63/63 | 检测日 `YYYYMMDD`（和集合名一致，便于跨集合查）。 | 20261220 |
+| `_key` | str | 63/63 | 判据指纹：同一帖同一判据同内容只留一行（upsert）。 | 1723ffc9ef5f32ee4ec1a1dfa0d0043a6d… |
+| `at` | float | 63/63 | 写入时刻 unix 时间戳。 | 1797743263.5044029 |
+| `at_iso` | str | 63/63 | 写入时刻可读形式。 | 2026-12-20 13:07:43 |
+| `code` | str | 63/63 | 结构化判词（与 spam 同一机制）；`verdict` 是文案，会被改写，`code` 不变 |  |
+| `comments` | int | 25/63 | 评论数快照。 | 19 |
+| `detail` | object | 63/63 | 判据明细（结构随 module 变，见下面各 module 的子字段）。 | {'score': 0.25, 'verdict': '单一来源',… |
+| `hit` | bool | 63/63 | 这条是否命中。**只留命中会分不清「没检测出」和「检测器挂了」，所以全量也存。** | False |
+| `likes` | int | 25/63 | 点赞数快照。 | 1970 |
+| `mid` | str | 63/63 | 帖 mid。**跨帖结论行是 `__topic__议题名`**（如 `__topic__女司机`），不是真帖。 | __topic__GHG |
+| `module` | str | 63/63 | 哪条判据写的这一行。同一集合里混着多条判据，按它过滤。 | rumor |
+| `name` | str | 62/63 | 发帖人昵称。 | 她的亿万种可能 |
+| `reposts` | int | 25/63 | 抓这条帖时的转发数快照。 | 157 |
+| `score` | float | 63/63 | 该判据的分数。量纲随判据变，别跨判据比。 | 0.25 |
+| `src` | str | 62/63 | 帖的来源（keyword/repost）。 | keyword |
+| `text` | str | 62/63 | 帖正文快照，**纯文本、不截断**（写库时剥 HTML）。带进来是为了能直接翻阅，不用回 posts 再查。 | 原来“girls help girls”的思想在中国早就出现了！ |
+| `text_raw` | str | 46/63 | 剥 HTML 之前的原文，**只在真的被改动时才有这个字段**（2026-12-07 起写入）。没有它就只能就地重洗且不可回滚，见 `scripts/backfill_text.py`。 | 原来“girls help girls”的思想在中国早就出现了！  |
+| `text_truncated` | bool | 62/63 | **这条正文是微博给的截断版**（长文只给前一段）。取全文：`bash mongo.sh fulltext <mid> --save`。 | False |
+| `topic` | str | 63/63 | 议题名。 | GHG |
+| `uid` | str | 62/63 | 发帖人 uid。 | 7632633363 |
+| `verdict` | str | 63/63 | 结论文字。 | 单一来源 |
+| `when` | str | 62/63 | 原帖时间原始串。 | Wed Jul 08 13:35:17 +0800 2026 |
+| `when_iso` | str | 63/63 | 原帖时间归一形式（旧记录可能为空）。 |  |
+| `when_ts` | float | 63/63 | 原帖时间戳（0 = 解析失败）。 | 0.0 |
+| `detail.clusters` | array | 1/63 | 断言簇数组（每个簇一个对象）。 | {'claim': '实际上这个新闻应该是，一女教师将8岁女童，打到… |
+| `detail.facts` | array | 62/63 | 事实库命中情况（factbase 未接，基本为空）。 |  |
+| `detail.gate` | object | 1/63 | 句级断言分类器的过闸统计（rumor 线）：{n_considered, n_kept, n_dropped, n_refill, floor}； | {'n_considered': 95, 'n_kept': 30,… |
+| `detail.n_claims` | int | 1/63 | 抽出的断言数。 | 6 |
+| `detail.n_posts` | int | 1/63 | 窗口内帖数。 | 399 |
+| `detail.referents` | array | 62/63 | 指代消解结果（基本为空）。 |  |
+| `detail.score` | float | 1/63 | 该判据的分数。 | 0.25 |
+| `detail.shot_n` | int | 1/63 | 截图帖条数； | 0 |
+| `detail.shot_pic_n` | int | 1/63 | 带图帖条数（分母）。图没抓到就为 0，不是「没有二手转述」； | 0 |
+| `detail.shot_share` | float | 1/63 | 截图帖（图内文字≥40 字）占带图帖的比例 —— 二手转述的强度； | 0.0 |
+| `detail.skip` | str | 62/63 | 为什么没测（`不是断言`/`太短`/`低风险`）—— 逐帖流水里最常见的字段。 | 不是断言 |
+| `detail.stance` | str | 62/63 | 立场判定（基本为空）。 |  |
+| `detail.todo` | array | 62/63 | 待人工核验的项。 |  |
+| `detail.verdict` | str | 1/63 | 结论文字。 | 单一来源 |
+| `detail.why` | str | 62/63 | 同上，另一批记录用的键名。 | 不是断言 |
+| `detail.clusters[].center` | float | 1/63 | 簇代表句 | 1.0 |
+| `detail.clusters[].claim` | str | 1/63 | 断言原文。 | 实际上这个新闻应该是，一女教师将8岁女童，打到下肢抽搐。 |
+| `detail.clusters[].cohesion` | float | 1/63 | 簇内文本相似度。 | 1.0 |
+| `detail.clusters[].hedge` | int | 1/63 | 模糊限定词数（「据说」「听说」）。 | 0 |
+| `detail.clusters[].material` | int | 1/63 | 是否带材料（图/视频/链接）。 | 0 |
+| `detail.clusters[].mids` | array | 1/63 | 簇内帖 mid 列表 | 5365793120062473 |
+| `detail.clusters[].posts` | int | 1/63 | 同一断言出现在多少条帖上。 | 19 |
+| `detail.clusters[].score` | float | 1/63 | 该簇的谣言分。 | 0.25 |
+| `detail.clusters[].spread` | int | 1/63 | 跨多少账号。 | 2 |
+| `detail.gate.floor` | int | 1/63 | 每议题过闸下限（env RUMOR_CLAIM_FLOOR，默认 8）； | 8 |
+| `detail.gate.n_considered` | int | 1/63 | 切出多少句候选（关闸时等于 n_kept）； | 95 |
+| `detail.gate.n_dropped` | int | 1/63 | 被分类器挡掉的句数； | 65 |
+| `detail.gate.n_kept` | int | 1/63 | 实际进聚类的句数； | 30 |
+| `detail.gate.n_refill` | int | 1/63 | 过闸后不足下限、按下限补回的句数（>0 说明结论权重应打折）； | 0 |
 
 ## rumor.cursors
 
@@ -12120,6 +12280,86 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.near_cases[].dup_groups[].org_share` | float | 16/300 | 近邻同稿组机构号占比 | 0.0 |
 | `detail.batch.near_cases[].dup_groups[].text` | str | 16/300 | 该同稿团的共同正文（前 50 字）。 | 网剧第一凤女超话期待赵昭仪大女主时安夏[爱你][爱你][爱你] |
 | `detail.batch.near_cases[].dup_groups[].uids` | array | 16/300 | 该同稿团的账号 uid。 | 7487736943 |
+
+## spam.20261220
+
+水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。
+
+共 2 条，抽样 2 条统计字段。
+
+| 字段 | 类型 | 覆盖率 | 含义 | 示例 |
+|---|---|---|---|---|
+| `_det_day` | str | 2/2 | 检测日 `YYYYMMDD`（和集合名一致，便于跨集合查）。 | 20261220 |
+| `_key` | str | 2/2 | 判据指纹：同一帖同一判据同内容只留一行（upsert）。 | c3a9b14cc78bc2db4e35edbb254b1648e6… |
+| `at` | float | 2/2 | 写入时刻 unix 时间戳。 | 1797743263.5044029 |
+| `at_iso` | str | 2/2 | 写入时刻可读形式。 | 2026-12-20 13:07:43 |
+| `code` | str | 2/2 | 结构化判词（`sync.formation`/`sync.batch`/`sync.move`/`sync.repeater`/`no.stale`/`no.thin`/`no.comparable`/`no.noise`/`no.offtopic`/`no.signal`）。`verdict` 是给人看的文案，会改措辞；`code` 给程序用，不改（2026-12-06） | no.comparable |
+| `detail` | object | 2/2 | 判据明细（结构随 module 变，见下面各 module 的子字段）。 | {'score': -1.0, 'alarm': False, 's… |
+| `hit` | bool | 2/2 | 这条是否命中。**只留命中会分不清「没检测出」和「检测器挂了」，所以全量也存。** | False |
+| `mid` | str | 2/2 | 帖 mid。**跨帖结论行是 `__topic__议题名`**（如 `__topic__女司机`），不是真帖。 | __topic__GHG |
+| `module` | str | 2/2 | 哪条判据写的这一行。同一集合里混着多条判据，按它过滤。 | spam |
+| `score` | float | 2/2 | 该判据的分数。量纲随判据变，别跨判据比。 | -1.0 |
+| `topic` | str | 2/2 | 议题名。 | GHG |
+| `verdict` | str | 2/2 | 结论文字。 | 没有可比对象 |
+| `when_iso` | str | 2/2 | 原帖时间归一形式（旧记录可能为空）。 |  |
+| `when_ts` | float | 2/2 | 原帖时间戳（0 = 解析失败）。 | 0.0 |
+| `detail.alarm` | bool | 1/2 | 要不要推给人看（决策），与 `hit`（有证据，事实）分开。规则：≥2 条独立信号，或单信号属硬证据（阵型 ≥0.55 / 跨帖号占比 ≥0.15 / 连号段 / 搬运号核验）。 | False |
+| `detail.anchor` | object | 1/2 | **这条判定指的是哪一件事**。空 {} = 没有共同锚点，卡里只能写单点证据。 | {} |
+| `detail.batch` | object | 1/2 | 批次投放判据（水军线）：在 30 分钟桶上找「同一批号被同时唤起」的痕迹。 | {'hit': False, 'hit_by': '', 'verd… |
+| `detail.bots` | object | 1/2 | 已知搬运号对号结果：窗口里有多少帖是名单里的号发的 | {} |
+| `detail.coordination` | object | 1/2 | 协同转发分析结果（`coordination()` 的输出）。 | {'n_seeds': 0, 'n_nodes': 0, 'clus… |
+| `detail.dense_thr` | float | 1/2 | 高度商业化阈值（≥ 判『推广话术密集』） | 0.6 |
+| `detail.formations` | array | 1/2 | 识别出的阵型数组（空 = 没凑出阵型）。 |  |
+| `detail.kinds` | object | 1/2 | 标记类型分布：乐子人/抽象/反讽句式/情绪爆点/纯梗短帖/纯情绪。 | {'动作': 16, '品牌': 16, '零赞': 16} |
+| `detail.min_posts` | int | 1/2 | 最少帖数（不足只写『样本不足』） | 8 |
+| `detail.n` | int | 1/2 | 进检测的帖数（议题结论行）。 | 400 |
+| `detail.n_posts` | int | 1/2 | 窗口内帖数。 | 72 |
+| `detail.n_promo` | int | 1/2 | 推广形态帖数（单帖 ≥3 分算，见 src/promo.py::per_post） | 16 |
+| `detail.n_uids` | int | 1/2 | 窗口内账号数。 | 70 |
+| `detail.note` | str | 1/2 | 口径提醒（软广判不出，需账号侧齐发证据） | 软广（只发品牌名+情绪、无动作词）判不出；需账号侧齐发证据 |
+| `detail.ratio` | float | 1/2 | 推广形态帖占比（0~1）：命中至少 3 个信号（动作/品牌/零赞/标签墙）的帖数 ÷ 样本帖数。 | 0.04 |
+| `detail.repeaters` | array | 1/2 | 重复账号数组（同一个人在多个议题里反复出现）。 |  |
+| `detail.sample_mids` | array | 1/2 | 判定当时实际用到的帖（mid 列表，上限 SPAM_MAX_SAMPLE_MIDS=400，按发布时间取最早）。卡面按这些 mid 精确取回，不再按话题重查——两边才是同一份样本；老行没有这个键，卡面回落到重取并注明。 | 5377223721752762 |
+| `detail.samples` | array | 1/2 | 抽象分最高的帖（≤10 条），带 mid 可点回原文。 | {'mid': '5376532202916890', 'score… |
+| `detail.score` | float | 1/2 | 该判据的分数。 | -1.0 |
+| `detail.signals` | array | 1/2 | 命中的独立信号名数组：formation / repeater / cluster / odd / cross / batch。 |  |
+| `detail.thr` | float | 1/2 | 推广占比阈值（≥ 判『有推广痕迹』） | 0.35 |
+| `detail.verdict` | str | 1/2 | 结论文字。 | 没有可比对象 |
+| `detail.batch.batch_names` | array | 1/2 | 连号段里的账号昵称。 |  |
+| `detail.batch.batch_uids` | array | 1/2 | 连号段里的账号 uid。 |  |
+| `detail.batch.bucket_at` | int | 1/2 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
+| `detail.batch.coverage` | float | 1/2 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
+| `detail.batch.dispatch_groups` | array | 1/2 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dup_accounts` | int | 1/2 | 跨号同稿涉及的账号数。 | 0 |
+| `detail.batch.dup_groups` | array | 1/2 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
+| `detail.batch.dup_share` | float | 1/2 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
+| `detail.batch.hit` | bool | 1/2 | 本地判据是否命中（连号段 ≥3 个号，或跨号同稿 ≥3 个号）。 | False |
+| `detail.batch.hit_by` | str | 1/2 | 哪条证据命中：`uid_segment`（uid 连号段）/ `dup_text`（跨号同稿）。 |  |
+| `detail.batch.kinds` | object | 1/2 | 桶内账号结构分布（media/low/none/mid 各自的个数）。 | {} |
+| `detail.batch.long_span` | bool | 1/2 | 跨度是否超过 BATCH_SPAN_MAX_H（6 小时）→ 判定改成「同批号长期搬运」； | False |
+| `detail.batch.n_hit_buckets` | int | 1/2 | 窗口内命中桶的个数。 | 0 |
+| `detail.batch.n_near` | int | 1/2 | near-miss 桶数：没到门槛但「像」（连号或同稿只差一点）。 | 0 |
+| `detail.batch.near_cases` | array | 1/2 | near-miss 明细：[{bucket_at, coverage, dup_accounts, dup_groups, strength}]。 |  |
+| `detail.batch.segments` | array | 1/2 | 连号段列表：[{start, end, n}]。 |  |
+| `detail.batch.span_h` | NoneType | 1/2 | 这批号发帖的**发布时间**跨度（小时）。抓取时间是我们的采样节奏，发布时刻才是事件本身； |  |
+| `detail.batch.span_unknown` | bool | 1/2 | 是否算不出跨度（缺 when）。算不出就不能说「一次齐发」； | False |
+| `detail.batch.verdict` | str | 1/2 | 本地结论文字（固定字符串，数字都在下面的字段里）。 |  |
+| `detail.batch.vet` | object | 1/2 | 主页核验小结：{n, kinds, bots, n_bots, n_media, normal, hit}。 | {} |
+| `detail.batch.vet_hit` | bool | 1/2 | **主页核验**（src/vetting.py）是否确认里面有自动化搬运号。同稿只是线索；核验出 media_bot 才算证据，monitor 据此把结论升级成「自动化搬运矩阵」。 | False |
+| `detail.coordination.clusters` | array | 1/2 | 疑似协同簇列表（标签传播社区 + 低粉 + 跨多帖同时出现）。 |  |
+| `detail.coordination.cross` | array | 1/2 | 跨帖号：在 ≥2 条原帖下都出现过的账号（不要求彼此认识）。 |  |
+| `detail.coordination.cross_low_n` | int | 1/2 | 其中粉丝 <100 的个数。2026-11-23 起要 ≥4 个且占原帖数 ≥15% 才判「疑似跨帖号协同」（原口径 ≥3 在 17% 的议题轮次上都命中）。 | 0 |
+| `detail.coordination.cross_n` | int | 1/2 | 跨帖号总数（不筛粉丝）。 | 0 |
+| `detail.coordination.n_nodes` | int | 1/2 | 参与共转图的账号数。 | 0 |
+| `detail.coordination.n_seeds` | int | 1/2 | 图里用到的原帖（seed）数。 | 0 |
+| `detail.coordination.odd_accounts` | array | 1/2 | 异常号：粉少但跨多条原帖转发。 |  |
+| `detail.kinds.动作` | int | 1/2 | 按信号类型分的帖数（动作 / 品牌 / 零赞 / 标签墙）。 | 16 |
+| `detail.kinds.品牌` | int | 1/2 | 按信号类型分的帖数（动作 / 品牌 / 零赞 / 标签墙）。 | 16 |
+| `detail.kinds.零赞` | int | 1/2 | 按信号类型分的帖数（动作 / 品牌 / 零赞 / 标签墙）。 | 16 |
+| `detail.samples[].mid` | str | 1/2 | 样例帖 mid。 | 5376532202916890 |
+| `detail.samples[].score` | int | 1/2 | 该帖抽象分（模型分与词表分取大）。 | 4 |
+| `detail.samples[].tags` | array | 1/2 | 该帖命中的信号列表（动作 / 品牌 / 零赞 / 标签墙）。 | 动作:链接 |
+| `detail.samples[].text` | str | 1/2 | 前 80 字。 | [笑cry]被家狗双担拉进坤坤的抢票群发现这是纯抢票群🌚🙏完全gir… |
 
 ## spam.cursors
 
