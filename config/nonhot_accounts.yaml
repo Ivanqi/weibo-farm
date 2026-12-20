@@ -1,0 +1,33 @@
+# 非热搜定时采集的账号池（scripts/nonhot_watch.py）
+#
+# 初始名单来自 data/sources.json（12 个）与 data/experts/profiles.jsonl（11 个）：
+# 跨领域活跃号，作为非热搜采样的种子池。字段只要求 uid；name/why 用于日志与排查。
+# 追加账号时复制一行改 uid；无需改代码。轮转选择按 monitor.nonhot_seen 的 last_at，
+# 所以池子越大，单个账号被回访的频率越低（在 limit 不变时）。
+
+accounts:
+  # --- data/sources.json（关注源）---
+  - {uid: "5935873209", name: "一个憨憨fd", why: "sources"}
+  - {uid: "3733882815", name: "好看又可爱687", why: "sources"}
+  - {uid: "6301288881", name: "小黄鱼好香", why: "sources"}
+  - {uid: "8257330120", name: "腼腆纸鹤在看房", why: "sources"}
+  - {uid: "3756323372", name: "LU星鹿", why: "sources"}
+  - {uid: "3809702951", name: "貓吃瑜-", why: "sources"}
+  - {uid: "7932518970", name: "错荒荒荒", why: "sources"}
+  - {uid: "6600502732", name: "月奴会记得", why: "sources"}
+  - {uid: "7847132215", name: "求天降横财砸醒我的人生", why: "sources"}
+  - {uid: "5954821499", name: "LP_bubble气泡-", why: "sources"}
+  - {uid: "6373105193", name: "中华之鹰01", why: "sources"}
+  - {uid: "3163693955", name: "唐哲同学", why: "sources"}
+  # --- data/experts/profiles.jsonl（跨领域达人）---
+  - {uid: "2910918031", name: "38号车评中心", why: "experts"}
+  - {uid: "1808449333", name: "天文在线", why: "experts"}
+  - {uid: "1728715190", name: "庄时利和", why: "experts"}
+  - {uid: "5158759582", name: "鹰眼Defence", why: "experts"}
+  - {uid: "1750270991", name: "陈震同学", why: "experts"}
+  - {uid: "1649586835", name: "Steed的围脖", why: "experts"}
+  - {uid: "2423757750", name: "白衣山猫", why: "experts"}
+  - {uid: "1224941885", name: "杨文战律师", why: "experts"}
+  - {uid: "1403915120", name: "科罗廖夫", why: "experts"}
+  - {uid: "1952501791", name: "法山叔", why: "experts"}
+  - {uid: "1192966660", name: "韩路", why: "experts"}

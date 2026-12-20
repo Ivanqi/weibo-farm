@@ -5,10 +5,10 @@
 | 层 | 做什么 | 在哪 |
 |---|---|---|
 | 1. 进程本身 | `nohup` 脱离会话跑，写 pidfile 到 `data/daemons/*.pid` | `scripts/daemons.sh start` |
-| 2. 兜底拉起 | 幂等检查六个常驻，缺的就补 | `scripts/daemons.sh ensure` |
+| 2. 兜底拉起 | 幂等检查各常驻，缺的就补 | `scripts/daemons.sh ensure` |
 | 3. 系统级定时 | **每 10 分钟**跑一次 `ensure`（等于 autorestart） | Windows 计划任务 `WeiboFarmDaemons` |
 
-六个常驻：`monitor` / `cascade_watch` / `hot_watch` / `hot_stream` / `event_sweep` / `deep_threads`。
+现有常驻：`monitor` / `nonhot_watch` / `cascade_watch` / `hot_watch` / `hot_stream` / `event_sweep` / `deep_threads`（以及 cards/words/policy/cprobe 等，以 `daemons.sh status` 为准）。
 
 ## 为什么不用 supervisor / systemd
 
@@ -116,3 +116,20 @@ nssm start WeiboMonitor
 
 **它不做什么**：不判协同（那是 `matrix_scan` 与 `det_spam` 的事），只负责「哪些热搜词值得看、
 帖子结构长什么样」，出的是 `buzz-*.md` 卡片，结论只有三档：粉丝团控评／商业投放迹象／未发现协同。
+
+## 非热搜采集常驻（nonhot）——2026-12-20
+
+| 项 | 值 |
+|---|---|
+| 入口 | `scripts/nonhot_watch.py`（`WF_LANE=nonhot`） |
+| 配置 | `config/nonhot.yaml`（周期/上限/监测词/Hashtag 目标）+ `config/nonhot_accounts.yaml`（23 个白名单账号） |
+| 来源 | 23 个账号时间线（1 页/轮 23 个轮回，按最久未抓轮转）、6 个监测词、2 个 Hashtag |
+| 周期 | 每轮跑完睡 `interval_s=900` 秒；单轮请求约 31 次，车道配额 0.05（实测不会把 monitor 顶掉） |
+| 落库 | `monitor.posts`（`src=nonhot_account/nonhot_word/nonhot_hashtag`），状态在 `monitor.nonhot_seen`；随后走同一套检测与 `evidence_queue` |
+| 日志 | `data/daemons/nonhot.log`（每轮来源成功数、新帖、检测命中、报警登记） |
+| 停止 | `bash scripts/daemons.sh stop nonhot`（或 `stop all`） |
+
+**为什么单独一个进程**：非热搜采集不需要赶热搜节奏，但需要稳定轮转账号/监测词/Hashtag；
+独立车道（0.05）与独立周期可以观测是否断流，也不会改 monitor 的议题轮转节奏。配置里新增
+账号或词只改 YAML，不改代码；`tests/test_nonhot_watch.py` 与 `scripts/nonhot_watch.py --once --dry`
+可先预演。

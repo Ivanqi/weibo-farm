@@ -33,6 +33,18 @@
     "src/rumor.py",
     "src/evidence/demog.py"
    ]
+  },
+  {
+   "at": "2026-12-20T14:32:10+08:00\n",
+   "reason": "mongo_schema --check 自动重写 docs/mongo_schema.md：新增 monitor.nonhot_seen 与 posts.src 的字段登记，删除旧重复说明（269 行）",
+   "deleted": 279,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/daemons.sh",
+    "docs/daemons.md",
+    "src/ratelimit.py",
+    "scripts/mongo_schema.py"
+   ]
   }
  ]
 }

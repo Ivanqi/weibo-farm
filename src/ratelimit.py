@@ -67,13 +67,19 @@ LOCK_STALE_S = 5.0
 # 让出的配额：cascade 0.20→0.11（2026-11-27 起改「窄而深」：只跟 8 条，
 # 一轮 8 个请求 / 2 分钟，等于 0.067 qps 的需求），monitor / hot / act / other 不动。
 # 采集侧配比 hot 0.26 : monitor 0.17 仍是 60 : 40。
+# 2026-12-20：非热搜采集单开 ``nonhot`` 车道。白名单时间线 + 监测词轮转 +
+# Hashtag 搜索不能只在热搜榜后面排队；从 monitor 0.19→0.17、hot 0.27→0.24
+# 各让出一部分，新增 nonhot 0.05。总和仍 1.00，总配额不变。
 WEIGHTS = {
-    "monitor": float(os.environ.get("WF_W_MONITOR", "0.19")),
+    "monitor": float(os.environ.get("WF_W_MONITOR", "0.17")),
     # cascade 只做「采样」不做「预测」（Hawkes 三次实证都输给线性外推：
     # MAE 1.542 vs 0.720、Spearman 0.608 vs 0.709、n 在 0.69~1.00 漂），
     # 权重 0.11 → 0.05，省下的 0.06 给 monitor —— 缺的是采集覆盖，不是模型。
     "cascade": float(os.environ.get("WF_W_CASCADE", "0.05")),
-    "hot": float(os.environ.get("WF_W_HOT", "0.27")),
+    "hot": float(os.environ.get("WF_W_HOT", "0.24")),
+    # 非热搜定时采集（scripts/nonhot_watch）：只做白名单/监测词/Hashtag，
+    # 让没上热搜、没有关键词的话题也能持续有样本。
+    "nonhot": float(os.environ.get("WF_W_NONHOT", "0.05")),
     # 2026-12-10：实体层采集（scripts.entity_stream）。它原来继承 hot 车道，
     # 与抓帖/哨点抢同一个桶 → 一轮 300 秒只有 36 个请求，实体永远排到超时。
     # 单开一条窄车道（0.05 → 0.02 qps），让它慢慢排，不拖死 hot。

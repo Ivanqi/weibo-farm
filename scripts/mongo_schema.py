@@ -137,6 +137,17 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "topic": "议题名",
         "last_at": "上一次被判定的 unix 时间（`pick_topics` 按它做最久未判优先）",
     },
+    ("monitor", "nonhot_seen"): {
+        "_id": "轮转键：`acct:<uid>` / `kw:<词>` / `tag:<议题>:<标签>`",
+        "kind": "来源类型：acct / kw / tag",
+        "uid": "账号轮转时的 uid（kind=acct）",
+        "name": "账号显示名（kind=acct）",
+        "word": "监测词（kind=kw）",
+        "topic": "Hashtag 对应议题（kind=tag）",
+        "tag": "话题标签，不含 #（kind=tag）",
+        "last_at": "上一次成功抓取的 unix 时间；nonhot_watch 按它做最久未抓优先",
+        "rounds": "累计成功抓取轮数（每成功一轮 +1）",
+    },
     ("rumor", "*"): {
         "term": "断言抽取口径（post=整帖前段 / sentence=句级断言）。2026-11-24 起默认 "
                 "sentence：整帖前 60 字有 86.5% 是长文开头（科普/攻略/事件总结），"
@@ -430,7 +441,8 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "likes": "点赞数（同上）。**采集门槛用的就是它**（`SEARCH_MIN_LIKES`，默认 100）。",
         "fetched_at": "抓取时刻 unix 时间戳。增量判断（`known_mids`）看的是它，不是 when。",
         "fetched_iso": "抓取时刻的可读形式。",
-        "src": "来源：`keyword`=关键字搜索，`repost`=转发链，`comment`=评论区。",
+        "src": "来源：`keyword`=关键字搜索，`repost`=转发链，`comment`=评论区，"
+               "`nonhot_account`=白名单账号时间线，`nonhot_word`=监测词搜索，`nonhot_hashtag`=话题标签搜索。",
         "seed": "如果是转发链带进来的，这里是种子帖的 mid。",
         "verified_type": "作者认证类型（-1/0=无认证，1=个人，2=企业，3=媒体，7=政府，220=达人）。"
                          "**采不到时字段不存在**，不要当 0 读。",

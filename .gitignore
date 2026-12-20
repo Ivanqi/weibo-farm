@@ -24,6 +24,8 @@ cases/
 config/*
 !config/monitor.yaml
 !config/endpoints.yaml
+!config/nonhot.yaml
+!config/nonhot_accounts.yaml
 models/
 AGENTS.md
 config.yaml

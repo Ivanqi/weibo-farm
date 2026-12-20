@@ -927,3 +927,33 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 验证记录（2026-12-20）：`src/` 与 `scripts/` 的可执行 URL 字面量迁移前为
 125 个文件 / 258 行，迁移后 `url_audit --check` 为 0 个文件 / 0 行；核心模块
 导入检查通过，`compileall` 通过。
+
+## R65 非热搜定时采集：白名单账号 + 监测词轮转 + Hashtag（2026-12-20）
+
+**目标**：让不在热搜上的议题仍有固定样本面。新增独立常驻 `scripts/nonhot_watch.py`
+（`WF_LANE=nonhot`，配额 0.05，monitor 0.19→0.17、hot 0.27→0.24，权重合计仍 1.00），
+每 15 分钟轮转三类来源：23 个白名单账号时间线、6 个监测词（按 `topic_seen` 最久未抓优先）、
+2 个 Hashtag（如 `#全女空间#`、`#卫生巾#`）；结果写入 `monitor.posts`，后续走与 monitor
+相同的 `detect_all`、`add_detections`、`evidence_queue` 出卡流程。
+
+**配置唯一来源**：`config/nonhot.yaml`（周期、配额、每类上限、`max_age_h`、监测词、
+Hashtag 目标）与 `config/nonhot_accounts.yaml`（账号 uid/name，来自 `data/sources.json`
+与 `data/experts/profiles.jsonl` 的跨领域种子）。轮转状态存 `monitor.nonhot_seen`
+（键 `acct:<uid>` / `kw:<词>` / `tag:<议题>:<标签>`）。不允许把 23 个账号、监测词或
+Hashtag 列表写回 `scripts/nonhot_watch.py`；配置缺键/坏类型在加载时直接报错。
+
+**实现约束**：
+1. 复用 `scripts/monitor.py` 的 `_do_search`、`_client_of`、`load_accounts`、`detect_all`、
+   `_is_alarm`、`keywords_of`；Hashtag 用 `E.api.m_container_get`，containerid
+   `231522type=1&t=10&q=#<标签>#`，不新增硬编码 URL。
+2. 账号时间线成功拉取才标记 seen；失败保留给下一轮；抓到的行按关键词匹配议题，
+   未匹配议题的行 `topic=""`、仍走帖级检测（不丢样本）。
+3. 监测词/账号帖的 `src` 分别记 `nonhot_word` / `nonhot_account`，Hashtag 记
+   `nonhot_hashtag`；去重按 mid，不重复入已见帖。
+4. 守护接入 `scripts/daemons.sh`：`start_nonhot`/status/stop/ensure/reload 全链路；
+   日志 `data/daemons/nonhot.log`；`bash scripts/daemons.sh ensure --reload` 后应为「最新」。
+5. 验证：`tests/test_nonhot_watch.py`（配置加载、坏配置、映射、轮转、seen、spam 降级）
+   与 `tests/test_ratelimit.py`（权重合计 1.00）通过；改完跑 `py_compile`、
+   `bash scripts/preflight.sh --full`、`bash scripts/daemons.sh ensure --reload`。
+6. 实跑记录（2026-12-20）：账号 1 个抓 10 帖、监测词 1 个抓 10 帖，均成功入库并进入检测；
+   本轮无 alarm，属正常（报警需达到 spam/whistle 判据）。

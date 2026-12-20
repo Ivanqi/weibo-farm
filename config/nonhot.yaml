@@ -1,0 +1,68 @@
+# 非热搜定时采集（scripts/nonhot_watch.py）
+#
+# 三条来源：白名单账号时间线、监测词（watchwords）搜索、Hashtag 搜索。
+# 与 monitor 的热搜词条/固定议题采集互补；走独立 WF_LANE=nonhot 配额。
+# 改这里不需要改代码；频率/每轮条数都可调。
+
+# 两轮之间睡多久（秒）。单轮耗时另算，实际周期 = 单轮 + interval_s。
+interval_s: 900
+
+# 非热搜车道可用配额（qps）。它是 src/ratelimit.py 各车道总和 0.40 中的内部分配；
+# 0.20 只限制本脚本自己的 FetchGate，真正上限还受 WF_LANE=nonhot 的 0.05 权重约束。
+max_qps: 0.20
+min_gap: 2.0
+
+# 新帖去重窗口（小时）：db.known_mids 看 fetched_at，与内容新鲜度无关。
+seen_h: 72
+
+account:
+  enabled: true
+  # 每轮取多少个账号（按最久未抓轮换）。账号池在 config/nonhot_accounts.yaml。
+  limit: 23
+  # 每个账号抓几页时间线（一页约 10 条）。
+  pages: 1
+  # 只收发布时间在这么多小时内的帖；0 表示不按时间过滤。
+  max_age_h: 72
+
+watchword:
+  enabled: true
+  # 每轮取多少个监测词/哨点（按最久未抓轮换；来源 src/watchwords.py）。
+  limit: 6
+  pages: 1
+  sort: realtime
+  max_age_h: 72
+
+hashtag:
+  enabled: true
+  # 每轮取多少个 Hashtag 目标。
+  limit: 2
+  pages: 1
+  max_age_h: 72
+  # 议题 → 话题标签（不含 #）。命中后按对应议题落库，便于事件说法/水军检测复用。
+  targets:
+    - topic: 留学生
+      tag: 在美留学生
+    - topic: 留学生
+      tag: 留学生
+    - topic: 卫生巾
+      tag: 卫生巾
+    - topic: 彩礼
+      tag: 彩礼
+    - topic: 打拳
+      tag: 打拳
+    - topic: 同性恋
+      tag: 同性恋
+    - topic: 宠物动保
+      tag: 流浪狗
+    - topic: 宠物动保
+      tag: 虐猫
+    - topic: 月经
+      tag: 月经羞耻
+    - topic: 精日
+      tag: 精日
+    - topic: 美分
+      tag: 美分
+    - topic: 全女
+      tag: 全女空间
+    - topic: 大女主
+      tag: 大女主
