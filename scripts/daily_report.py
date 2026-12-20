@@ -73,7 +73,9 @@ def _evidence_line() -> str:
     # 2026-12-02 起卡片按卡型分子目录（`buzz/` `claim/` `spam/` `other/`），
     # 这里还用 `d.glob("*.md")` 就永远数到 0 —— 12-07 的日报因此写「证据卡 0 张，
     # ⚠ 今日一张都没有」，而当天实际有 7 张 buzz 卡。用 rglob（与 rebuild_index 同口径）。
-    cards = sorted([p for p in d.rglob("*.md") if p.name != "index.md"]) if d.exists() else []
+    from src.evidence.card import is_claim_lead_report
+    cards = sorted([p for p in d.rglob("*.md")
+                    if p.name != "index.md" and not is_claim_lead_report(p)]) if d.exists() else []
     n = len(cards)
     last = time.strftime("%H:%M", time.localtime(cards[-1].stat().st_mtime)) if cards else "-"
     fails, err = 0, ""

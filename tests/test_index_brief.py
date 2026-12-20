@@ -123,6 +123,28 @@ def test_rebuild_index_groups_same_event_family():
         td.cleanup()
 
 
+def test_rebuild_index_skips_claim_lead_reports():
+    """claim 下的 lead-* 热词线索不是正式卡（2026-12-21 归到 claim 目录）。"""
+    old = C.EVID
+    td = tempfile.TemporaryDirectory()
+    try:
+        root = Path(td.name)
+        d = root / "20261221"
+        (d / "buzz").mkdir(parents=True)
+        (d / "buzz" / "buzz-甲.md").write_text(_BUZZ, encoding="utf-8")
+        (d / "claim").mkdir()
+        (d / "claim" / "lead-甲.md").write_text("# 热词线索\n", encoding="utf-8")
+        (d / "claim" / "lead-coverage.md").write_text("# 覆盖\n", encoding="utf-8")
+        C.EVID = root
+        idx = C.rebuild_index("20261221").read_text(encoding="utf-8")
+        assert "lead-甲.md" not in idx
+        assert "lead-coverage.md" not in idx
+        assert "buzz-甲.md" in idx
+    finally:
+        C.EVID = old
+        td.cleanup()
+
+
 def test_rebuild_index_has_new_columns():
     old = C.EVID
     td = tempfile.TemporaryDirectory()

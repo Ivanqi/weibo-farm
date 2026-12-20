@@ -46,3 +46,18 @@ def test_load_config_rejects_wrong_write_type():
 def test_safe_slug_keeps_unicode_and_trims():
     assert HW.safe_slug("36岁文科状元 被妈妈催婚?") == "36岁文科状元_被妈妈催婚"
     assert HW.safe_slug("   ") == "hot_word"
+
+
+def test_out_dir_is_claim_under_evidence():
+    p = HW.out_dir("20261221")
+    assert p == HW.ROOT / "article" / "evidence" / "20261221" / "claim"
+
+
+def test_claim_lead_reports_are_not_card_scan_targets():
+    from src.evidence.card import is_claim_lead_report
+    d = HW.out_dir("20261221")
+    assert is_claim_lead_report(d / "lead-36岁文科状元.md")
+    assert is_claim_lead_report(d / "lead-coverage.md")
+    assert not is_claim_lead_report(d / "claim-说法扩散-打拳.md")
+    assert not is_claim_lead_report(d.parent / "buzz" / "lead-错目录.md")
+

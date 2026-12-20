@@ -143,7 +143,7 @@ Hashtag 规则改 `config/nonhot.yaml`；账号池直接写 MongoDB（采集号�
 | 配置 | `config/hot_claim.yaml`（周期/回看窗口/每轮词数/最小帖号数/最大样本/是否写库/停止标记） |
 | 做什么 | 从 `hot_items` + `hot_posts` + `posts` 找热词及低相似邻近词的纠正帖、身份组合分歧、事实字段分歧、对抗性说法对；输出待核线索卡与全热词覆盖审计 |
 | 周期 | 默认 `interval_s=900`，每轮最多 12 个热词、回看 24 小时 |
-| 落库/落盘 | `monitor.hot_claim_leads`（每词一条，含 dropped）、`monitor.hot_claim_runs`（每轮统计）、`monitor.hot_claim_coverage`（每词覆盖行）；报告 `article/claim_leads/<day>/<热词>.md` 与 `_coverage.md` |
+| 落库/落盘 | `monitor.hot_claim_leads`（每词一条，含 dropped）、`monitor.hot_claim_runs`（每轮统计）、`monitor.hot_claim_coverage`（每词覆盖行）；报告 `article/evidence/<day>/claim/lead-<热词>.md` 与 `lead-coverage.md`（`lead-*.md` 不算正式证据卡，通用卡索引/体检会跳过） |
 | 日志 | `data/daemons/hotclaim.log`（选词、lead/dropped 原因计数、覆盖汇总） |
 | 停止 | `bash scripts/daemons.sh stop hotclaim`（或 `stop all`） |
 

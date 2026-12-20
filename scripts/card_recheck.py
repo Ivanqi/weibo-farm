@@ -184,8 +184,10 @@ def main() -> int:
         return one(Path(a.path), a.dry)
     if a.day:
         base = ROOT / "article" / "evidence" / a.day
+        from src.evidence.card import is_claim_lead_report
         cards = sorted(p for p in base.rglob("*.md")
-                       if ".recheck" not in p.name and p.name != "index.md")
+                       if ".recheck" not in p.name and p.name != "index.md"
+                       and not is_claim_lead_report(p))
         stale, fresh, none = 0, 0, 0
         for p in cards:
             args = parse_args_mark(p.read_text(encoding="utf-8"))

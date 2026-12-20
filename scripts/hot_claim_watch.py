@@ -5,8 +5,8 @@
     "$PY" -u scripts.hot_claim_watch --day 20261221 --write --word 36岁文科状元被妈妈催婚
 
 只读库（`hot_items` / `hot_posts` / `posts`），不发网络请求；`--write` 写：
-- `article/claim_leads/<day>/<热词>.md`（每条 lead）
-- `article/claim_leads/<day>/_coverage.md`（本轮覆盖与丢弃原因）
+- `article/evidence/<day>/claim/lead-<热词>.md`（每条 lead）
+- `article/evidence/<day>/claim/lead-coverage.md`（本轮覆盖与丢弃原因）
 - `monitor.hot_claim_leads`（每个选中词一条，含 dropped）
 - `monitor.hot_claim_runs`（每轮统计一条）
 
@@ -82,7 +82,7 @@ def safe_slug(s: str, n: int = 60) -> str:
 
 
 def out_dir(day: str) -> Path:
-    return ROOT / "article" / "claim_leads" / str(day)
+    return ROOT / "article" / "evidence" / str(day) / "claim"
 
 
 def run(db, day: str = "", since_hours: float = 24.0, top: int = 12,
@@ -122,7 +122,8 @@ def run(db, day: str = "", since_hours: float = 24.0, top: int = 12,
         doc["day"] = day
         doc["generated_at"] = now
         if write and doc.get("lead"):
-            rel = Path("article") / "claim_leads" / day / (safe_slug(q) + ".md")
+            rel = (Path("article") / "evidence" / day / "claim" /
+                   ("lead-" + safe_slug(q) + ".md"))
             path = ROOT / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(HC.render_lead(doc), encoding="utf-8")
@@ -170,7 +171,7 @@ def run(db, day: str = "", since_hours: float = 24.0, top: int = 12,
 
     if write:
         dpath.mkdir(parents=True, exist_ok=True)
-        cov = dpath / "_coverage.md"
+        cov = dpath / "lead-coverage.md"
         cov.write_text(HC.render_coverage(day, docs, stats, coverage),
                        encoding="utf-8")
         run_doc = {

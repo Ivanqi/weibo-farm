@@ -135,8 +135,10 @@ def main() -> int:
     base = ROOT / "article" / "evidence"
     if a.day:
         base = base / a.day
+    from src.evidence.card import is_claim_lead_report
     cards = sorted(p for p in base.rglob("*.md")
-                   if ".recheck" not in p.name and p.name != "index.md")
+                   if ".recheck" not in p.name and p.name != "index.md"
+                   and not is_claim_lead_report(p))
     total_hits, dirty = 0, 0
     for p in cards:
         hits, notes = scan(p, fix=a.fix)

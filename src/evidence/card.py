@@ -49,6 +49,16 @@ def subdir_of(kind: str) -> str:
     return SUBDIR.get(kind, "other")
 
 
+def is_claim_lead_report(path) -> bool:
+    """热词线索报告（claim/lead-*.md，含 lead-coverage.md）不是正式证据卡。
+
+    2026-12-21 用户要求把热词线索归到 claim 目录；它们没有 ev/rv/对象/结论头，
+    不能让通用卡索引、体检、复核和日报把它们当正式证据卡统计。
+    """
+    p = Path(path)
+    return p.parent.name == "claim" and p.name.startswith("lead-") and p.suffix == ".md"
+
+
 
 def _find_case(name: str):
     """案卷模型：同一个对象（文件名相同）跨天也只有一份卡。
@@ -821,7 +831,7 @@ def rebuild_index(day: str | None = None) -> Path:
         # `scripts/card_recheck.py` 写的旁路稿，**不是卡**：不排除它们，
         # 索引里会多出同名的影子卡（读者会以为是两张不同的证据）。
         if (f.name == "index.md" or f.name.endswith(".recheck.md")
-                or f.name.endswith(".light.md")):
+                or f.name.endswith(".light.md") or is_claim_lead_report(f)):
             continue
         _rel = f.relative_to(out).as_posix()
         text = f.read_text(encoding="utf-8", errors="replace")

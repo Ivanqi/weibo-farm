@@ -43,12 +43,14 @@ def _dirs(root: Path, days: int = 0) -> list[Path]:
 
 def scan(root: Path | None = None, days: int = 0) -> dict:
     """跑全部检查，返回结构化结果（不打印、不退出，方便测试）。"""
+    from src.evidence.card import is_claim_lead_report
     root = Path(root or EVID)
     rep = {"by_ev": defaultdict(list), "dup": [], "no_ev": [], "index_bad": [],
            "repeat_bad": [], "n_files": 0}
 
     for d in _dirs(root, days):
-        files = sorted(p for p in d.rglob("*.md") if p.name != "index.md")
+        files = sorted(p for p in d.rglob("*.md")
+                       if p.name != "index.md" and not is_claim_lead_report(p))
         rep["n_files"] += len(files)
         for p in files:
             text = p.read_text(encoding="utf-8", errors="replace")
@@ -144,13 +146,13 @@ def fix(root: Path | None = None, days: int = 0) -> list[str]:
     不保证跨天合并 —— 老卡没留下证据 key，靠标记假装合并会造出假复现。
     """
     import hashlib
-    from src.evidence.card import rebuild_index
+    from src.evidence.card import is_claim_lead_report, rebuild_index
 
     root = Path(root or EVID)
     done = []
     for d in _dirs(root, days):
         for p in sorted(d.rglob("*.md")):
-            if p.name == "index.md":
+            if p.name == "index.md" or is_claim_lead_report(p):
                 continue
             text = p.read_text(encoding="utf-8", errors="replace")
             if RE_EV.search(text):

@@ -22,7 +22,7 @@ max_rows: 400
 # 对抗对最多输出多少组。
 max_pairs: 3
 
-# 常驻是否写报告与 MongoDB。true = 写 article/claim_leads/<day>/ 与
+# 常驻是否写报告与 MongoDB。true = 写 article/evidence/<day>/claim/lead-*.md 与
 # monitor.hot_claim_leads / monitor.hot_claim_runs / monitor.hot_claim_coverage。
 write: true
 

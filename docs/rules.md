@@ -975,7 +975,8 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
 整条漏掉。新增只读库的 `scripts/hot_claim_watch.py` 与 `src/hot_claims.py`：
 从 `hot_items`/`hot_posts`/`posts` 聚合同一热词及低相似邻近词的帖，产出**待核线索**
 （纠正/否认/同名线索、身份组合分歧、事实字段分歧、严格/弱对抗性说法对），写
-`article/claim_leads/<day>/` 与 `monitor.hot_claim_leads`，并做全热词覆盖审计
+`article/evidence/<day>/claim/lead-*.md`（另写 `lead-coverage.md`）与
+`monitor.hot_claim_leads`，并做全热词覆盖审计
 （`monitor.hot_claim_runs` / `monitor.hot_claim_coverage`）。`lead` 只表示「值得人工核查」，
 不是谣言或真假判定；不改变 `RUMOR_ALARM` 的停用状态，也不给热帖批量写 `posts.topic`。
 
@@ -994,7 +995,10 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    原因计数、覆盖汇总；查询失败直接抛错并打印，不写成空覆盖。`--dry` 不落库不写报告。
 5. **schema 与测试**：新集合 `hot_claim_leads/hot_claim_runs/hot_claim_coverage` 已在
    `scripts/mongo_schema.py` 登记字段；`tests/test_hot_claims.py` 覆盖身份语境/字段分歧/
-   纠正/对抗对/覆盖率，`tests/test_hot_claim_watch.py` 覆盖配置校验与 slug。
+   纠正/对抗对/覆盖率，`tests/test_hot_claim_watch.py` 覆盖配置校验、slug 与 claim 目录命名；
+   `lead-*.md` 属于 claim 类待核线索而非正式证据卡，通用卡索引/体检/复核/日报必须通过
+   `src/evidence/card.py::is_claim_lead_report` 排除，避免把没有 ev/rv/结论头的线索报告
+   当正式卡统计。
 6. **守护与验证**：`scripts/daemons.sh` 已接入 `hotclaim`（日志 `data/daemons/hotclaim.log`）；
    改完跑 `py_compile`、相关测试、`bash scripts/preflight.sh --full`、`smoke_cards`、
    清理临时 `_probe_*` 后提交，并执行 `bash scripts/daemons.sh ensure --reload`；常驻应显示

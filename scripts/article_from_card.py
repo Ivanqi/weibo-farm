@@ -312,11 +312,12 @@ def render(d: dict) -> str:
 
 def find_card(kind: str, subject: str, days: int = 3) -> Path | None:
     """按类型 + 对象在最近几天的卡目录里找。"""
+    from src.evidence.card import is_claim_lead_report
     base = ROOT / "article" / "evidence"
     cands = sorted([p for p in base.glob("*/") if p.name.isdigit()], reverse=True)[:days]
     for d in cands:
         for p in d.rglob("*.md"):
-            if p.name.lower() == "index.md":
+            if p.name.lower() == "index.md" or is_claim_lead_report(p):
                 continue
             if subject and subject not in p.stem:
                 continue

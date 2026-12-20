@@ -154,9 +154,10 @@ def main() -> int:
     paths = [Path(x) for x in a.path]
     if a.day:
         base = ROOT / "article" / "evidence" / a.day
+        from src.evidence.card import is_claim_lead_report
         paths += sorted(p for p in base.rglob("*.md")
                         if ".recheck" not in p.name and ".light" not in p.name
-                        and p.name != "index.md")
+                        and p.name != "index.md" and not is_claim_lead_report(p))
     if not paths:
         print("没给 --path / --day，也没给 --drain；用 --show 看队列")
         return 2
