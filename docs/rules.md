@@ -937,10 +937,16 @@ R4 写的是「一个概念一处实现」，但没有检查机制，于是时�
 相同的 `detect_all`、`add_detections`、`evidence_queue` 出卡流程。
 
 **配置唯一来源**：`config/nonhot.yaml`（周期、配额、每类上限、`max_age_h`、监测词、
-Hashtag 目标）与 `config/nonhot_accounts.yaml`（账号 uid/name，来自 `data/sources.json`
-与 `data/experts/profiles.jsonl` 的跨领域种子）。轮转状态存 `monitor.nonhot_seen`
-（键 `acct:<uid>` / `kw:<词>` / `tag:<议题>:<标签>`）。不允许把 23 个账号、监测词或
+Hashtag 目标）与 `config/nonhot_accounts.yaml`（账号 uid/name，初始为 `data/sources.json`
+与 `data/experts/profiles.jsonl` 的 23 个跨领域种子，2026-12-20 起另由
+`scripts/nonhot_follows.py` 同步采集号全部关注；当前 23 + 62 = 85 个）。轮转状态存 `monitor.nonhot_seen`
+（键 `acct:<uid>` / `kw:<词>` / `tag:<议题>:<标签>`）。不允许把账号、监测词或
 Hashtag 列表写回 `scripts/nonhot_watch.py`；配置缺键/坏类型在加载时直接报错。
+
+**关注账号同步**：`scripts/nonhot_follows.py` 用采集号走 m.weibo.cn 的
+`231051_-_friends_-_{uid}`（`since_id` 翻页）拉全量关注，按 uid 去重**追加**到
+`config/nonhot_accounts.yaml`，保留原注释与既有种子；不自动删除已取关账号。
+`--dry` 只抓取并报告，不写文件。接口被隐藏/返回错误必须抛错，不能当成「关注 0 人」。
 
 **实现约束**：
 1. 复用 `scripts/monitor.py` 的 `_do_search`、`_client_of`、`load_accounts`、`detect_all`、

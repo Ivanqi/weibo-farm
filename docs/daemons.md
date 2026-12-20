@@ -122,8 +122,8 @@ nssm start WeiboMonitor
 | 项 | 值 |
 |---|---|
 | 入口 | `scripts/nonhot_watch.py`（`WF_LANE=nonhot`） |
-| 配置 | `config/nonhot.yaml`（周期/上限/监测词/Hashtag 目标）+ `config/nonhot_accounts.yaml`（23 个白名单账号） |
-| 来源 | 23 个账号时间线（1 页/轮 23 个轮回，按最久未抓轮转）、6 个监测词、2 个 Hashtag |
+| 配置 | `config/nonhot.yaml`（周期/上限/监测词/Hashtag 目标）+ `config/nonhot_accounts.yaml`（85 个白名单账号：初始 23 个 + 采集号关注 62 个） |
+| 来源 | 85 个账号时间线（每轮 23 个，按最久未抓轮转）、6 个监测词、2 个 Hashtag |
 | 周期 | 每轮跑完睡 `interval_s=900` 秒；单轮请求约 31 次，车道配额 0.05（实测不会把 monitor 顶掉） |
 | 落库 | `monitor.posts`（`src=nonhot_account/nonhot_word/nonhot_hashtag`），状态在 `monitor.nonhot_seen`；随后走同一套检测与 `evidence_queue` |
 | 日志 | `data/daemons/nonhot.log`（每轮来源成功数、新帖、检测命中、报警登记） |

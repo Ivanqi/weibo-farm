@@ -90,7 +90,7 @@
 
 - **议题搜索**：18 个长期议题（彩礼、全职妈妈、留学生、月经、宠物动保、打拳、同性恋、GHG、全女、激女、大女主、女权主义、卫生巾、隐形家务、生孩子警告、隐形弟弟、精日、美分），综合与实时两个通道。
 - **热榜通道**：`hot_watch` 约每 5 分钟拍快照（主榜 + 科技/生活/体育/同城分类榜）；词条搜索写入 `hot_posts`；`hot_stream` 对前 12 词做连续采样。
-- **非热搜补充通道**：`nonhot_watch`（WF_LANE=nonhot）按 15 分钟周期轮转 23 个白名单账号时间线、6 个监测词和 2 个 Hashtag；落库 `posts` 后走与 monitor 相同的检测和出卡队列。配置在 `config/nonhot.yaml` 与 `config/nonhot_accounts.yaml`。
+- **非热搜补充通道**：`nonhot_watch`（WF_LANE=nonhot）按 15 分钟周期轮转白名单账号时间线（初始 23 个种子，已通过 `nonhot_follows.py` 追加采集号全部关注，共 85 个）、6 个监测词和 2 个 Hashtag；落库 `posts` 后走与 monitor 相同的检测和出卡队列。配置在 `config/nonhot.yaml` 与 `config/nonhot_accounts.yaml`。
 - **事件通道**：`event_sweep` 抓取事故灾害类实时词，给旧素材复用与截图转述补充样本面。
 - **转发链与评论**：`deep_threads` 深挖热点原帖转发；评论按需采样；`story_scan` 从单条链接出发，用全文接口 + 搜索补全同故事帖。
 - **级联采样**：`cascade_watch` 对热帖高频采转发/评论/赞，支撑 Hawkes 拟合与级联预测。
@@ -281,6 +281,8 @@ bash scripts/daemons.sh status # 常驻进程与代码版本
 "$PY" -u scripts/monitor.py --interval 60 --pages 2
 "$PY" -u scripts/hot_watch.py --once
 "$PY" -u -m scripts.nonhot_watch --once --dry   # 非热搜：白名单账号/监测词/Hashtag 预演
+"$PY" -u -m scripts.nonhot_follows --dry        # 预演：把采集号全部关注同步进账号池
+"$PY" -u -m scripts.nonhot_follows              # 抓取全量关注并追加到 nonhot_accounts.yaml
 bash mongo.sh trend --days 1
 "$PY" -m scripts.evidence --days 1 --latest 3
 
@@ -329,7 +331,7 @@ weibo-farm/
 │   └── *_clf.py / *_model.py 本地模型推理封装
 ├── config/                   monitor.yaml / nonhot.yaml / endpoints.yaml 等配置
 ├── scripts/
-│   ├── monitor.py / nonhot_watch.py / hot_watch.py / cascade_watch.py / event_sweep.py
+│   ├── monitor.py / nonhot_watch.py / nonhot_follows.py / hot_watch.py / cascade_watch.py / event_sweep.py
 │   ├── cards_watch.py / claim_watch.py / words_watch.py
 │   ├── evidence.py / evidence_buzz.py / claim_card.py
 │   ├── spam_publish.py / post_slot.py / md_image.py

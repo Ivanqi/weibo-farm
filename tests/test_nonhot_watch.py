@@ -33,7 +33,7 @@ def test_load_default_config_and_accounts():
     assert cfg["watchword"]["sort"] in ("realtime", "hot")
     assert cfg["hashtag"]["targets"], "hashtag 目标不应为空"
     accts = NW.load_accounts()
-    assert len(accts) == 23, len(accts)
+    assert len(accts) >= 23, len(accts)
     assert len({a["uid"] for a in accts}) == len(accts)
     assert any(a["name"] == "韩路" for a in accts)
 

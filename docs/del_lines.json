@@ -45,6 +45,30 @@
     "src/ratelimit.py",
     "scripts/mongo_schema.py"
    ]
+  },
+  {
+   "at": "2026-12-20T15:19:07+08:00\n",
+   "reason": "mongo_schema --check 刷新 docs/mongo_schema.md 的集合计数（数据库行数变化），不是手工删段",
+   "deleted": 263,
+   "files": [
+    "docs/mongo_schema.md",
+    "docs/rules.md",
+    "docs/daemons.md",
+    "docs/concepts.md",
+    "tests/test_nonhot_watch.py"
+   ]
+  },
+  {
+   "at": "2026-12-20T15:19:07+08:00\n",
+   "reason": "mongo_schema --check 刷新 docs/mongo_schema.md 的集合计数（数据库行数变化），随本次关注同步一起提交",
+   "deleted": 265,
+   "files": [
+    "docs/mongo_schema.md",
+    "docs/rules.md",
+    "docs/daemons.md",
+    "docs/concepts.md",
+    "tests/test_nonhot_watch.py"
+   ]
   }
  ]
 }

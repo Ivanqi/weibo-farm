@@ -1,9 +1,11 @@
 # 非热搜定时采集的账号池（scripts/nonhot_watch.py）
 #
-# 初始名单来自 data/sources.json（12 个）与 data/experts/profiles.jsonl（11 个）：
-# 跨领域活跃号，作为非热搜采样的种子池。字段只要求 uid；name/why 用于日志与排查。
-# 追加账号时复制一行改 uid；无需改代码。轮转选择按 monitor.nonhot_seen 的 last_at，
-# 所以池子越大，单个账号被回访的频率越低（在 limit 不变时）。
+# 初始 23 个种子来自 data/sources.json（12 个）与 data/experts/profiles.jsonl（11 个）。
+# 2026-12-20 起 scripts/nonhot_follows.py 会把采集号（1894260514）的全部关注追加到
+# 这里（当前 +62，共 85 个）。字段只要求 uid；name/why 用于日志与排查。
+# 追加账号时复制一行改 uid，或重跑 scripts/nonhot_follows.py；无需改代码。
+# 轮转选择按 monitor.nonhot_seen 的 last_at，所以池子越大，单个账号被回访的
+# 频率越低（在 limit 不变时）。
 
 accounts:
   # --- data/sources.json（关注源）---
@@ -31,3 +33,67 @@ accounts:
   - {uid: "1403915120", name: "科罗廖夫", why: "experts"}
   - {uid: "1952501791", name: "法山叔", why: "experts"}
   - {uid: "1192966660", name: "韩路", why: "experts"}
+
+  # --- 采集号 1894260514 的关注列表（scripts/nonhot_follows.py 同步）---
+  - {uid: "1074791770", name: "wangping0472", why: "following:1894260514"}
+  - {uid: "7348081047", name: "惑丶盛夏流年", why: "following:1894260514"}
+  - {uid: "6435464657", name: "好好养猪一号选手", why: "following:1894260514"}
+  - {uid: "2658037780", name: "我是Hanaaa", why: "following:1894260514"}
+  - {uid: "3995938140", name: "小妖女VS老妖女aa", why: "following:1894260514"}
+  - {uid: "5068408912", name: "真心Q取你的真", why: "following:1894260514"}
+  - {uid: "3837267962", name: "whyzhao来", why: "following:1894260514"}
+  - {uid: "3880504085", name: "林林林cry蔓", why: "following:1894260514"}
+  - {uid: "2912785095", name: "木之辛与木之其", why: "following:1894260514"}
+  - {uid: "3541003430", name: "风挥泼墨", why: "following:1894260514"}
+  - {uid: "2945866990", name: "卷青色", why: "following:1894260514"}
+  - {uid: "3025196411", name: "一个人看天空-学生时代", why: "following:1894260514"}
+  - {uid: "3538550431", name: "Candy-浩", why: "following:1894260514"}
+  - {uid: "3206843595", name: "LI_如丽", why: "following:1894260514"}
+  - {uid: "3531391613", name: "oolcg", why: "following:1894260514"}
+  - {uid: "1855522642", name: "弹性肚腩", why: "following:1894260514"}
+  - {uid: "2493844031", name: "小云纲", why: "following:1894260514"}
+  - {uid: "3121788005", name: "Ling玲1314", why: "following:1894260514"}
+  - {uid: "2042107975", name: "别闹了陈先生", why: "following:1894260514"}
+  - {uid: "1913244300", name: "__-祖祥", why: "following:1894260514"}
+  - {uid: "2680983293", name: "淑敏5-7", why: "following:1894260514"}
+  - {uid: "3120734557", name: "大食懒-噗噗", why: "following:1894260514"}
+  - {uid: "2730879450", name: "筱麥系Wheat", why: "following:1894260514"}
+  - {uid: "1658285494", name: "你就是橘子啊", why: "following:1894260514"}
+  - {uid: "3365708180", name: "ice夜幕", why: "following:1894260514"}
+  - {uid: "2828215417", name: "一只叫猫橙的兔子", why: "following:1894260514"}
+  - {uid: "2489277881", name: "Barnett祺", why: "following:1894260514"}
+  - {uid: "2793787472", name: "86333704_a87512", why: "following:1894260514"}
+  - {uid: "1959763837", name: "枫夜story", why: "following:1894260514"}
+  - {uid: "3173840483", name: "手机用户3173840483_664", why: "following:1894260514"}
+  - {uid: "2980193312", name: "淡定则从容", why: "following:1894260514"}
+  - {uid: "2582443774", name: "T9叶审进", why: "following:1894260514"}
+  - {uid: "3044949005", name: "梁解_的_梦魇", why: "following:1894260514"}
+  - {uid: "1528005122", name: "氶敃丶", why: "following:1894260514"}
+  - {uid: "3071968523", name: "THE丶Next丨明眸彡", why: "following:1894260514"}
+  - {uid: "2568161070", name: "christy-盈", why: "following:1894260514"}
+  - {uid: "1911673505", name: "柠檬杯干杯", why: "following:1894260514"}
+  - {uid: "2180577901", name: "咸蛋超人Siana", why: "following:1894260514"}
+  - {uid: "1842844612", name: "_sun_逆光", why: "following:1894260514"}
+  - {uid: "2443032604", name: "shining-M娜", why: "following:1894260514"}
+  - {uid: "2598432632", name: "河澈", why: "following:1894260514"}
+  - {uid: "2428048747", name: "T9_典", why: "following:1894260514"}
+  - {uid: "1827602260", name: "壹九零三A", why: "following:1894260514"}
+  - {uid: "1884860044", name: "猫挺先生", why: "following:1894260514"}
+  - {uid: "1837138260", name: "_吃土宝宝_", why: "following:1894260514"}
+  - {uid: "2190023230", name: "差不多先森o", why: "following:1894260514"}
+  - {uid: "2233959491", name: "书友69968553", why: "following:1894260514"}
+  - {uid: "2194582002", name: "占江史诚", why: "following:1894260514"}
+  - {uid: "2119865804", name: "宁波业之峰诺华装饰有限公司", why: "following:1894260514"}
+  - {uid: "2139930821", name: "一个人跳的舞", why: "following:1894260514"}
+  - {uid: "2121591612", name: "black高谊bumblebee", why: "following:1894260514"}
+  - {uid: "1894755444", name: "顾梦想", why: "following:1894260514"}
+  - {uid: "1877216070", name: "Freyaics", why: "following:1894260514"}
+  - {uid: "1949513151", name: "shitin-li_745", why: "following:1894260514"}
+  - {uid: "1913551245", name: "蓟丰_fu6", why: "following:1894260514"}
+  - {uid: "1857300524", name: "9ine陈力", why: "following:1894260514"}
+  - {uid: "7348595071", name: "副丶不如离去", why: "following:1894260514"}
+  - {uid: "6768525660", name: "你七-ux", why: "following:1894260514"}
+  - {uid: "6503623584", name: "La_Bonitars", why: "following:1894260514"}
+  - {uid: "6448387163", name: "关于小言哥Lizzy", why: "following:1894260514"}
+  - {uid: "3898110678", name: "用户3898110678", why: "following:1894260514"}
+  - {uid: "7348752836", name: "用户7348752836", why: "following:1894260514"}
