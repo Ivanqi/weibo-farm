@@ -9,42 +9,42 @@
 | 库 | 集合 | 条数 | 类型 | 说明 |
 |---|---|---:|---|---|
 | monitor | campaigns | 190 | 普通 | 战役台账：`(靶子, 叙事簇)` 跨天累积。账号是消耗品、战役才是资产 —— 对方每年换一批号，但「打谁、讲哪版」换不掉。`src/campaign.py` 写，`scripts/campaign_watch.py` 与 monitor 第 ⑤ 段共用 `scan_ledger()`。 |
-| monitor | card_cursors | 614 | 普通 | 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01） |
+| monitor | card_cursors | 618 | 普通 | 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01） |
 | monitor | card_outcomes | 1 | 普通 | （未登记） |
 | monitor | card_recheck_queue | 0 | 普通 | （未登记） |
-| monitor | cardid_cards | 405 | 普通 | （未登记） |
-| monitor | cascade_slots | 1707 | 普通 | （未登记） |
-| monitor | causal_fams | 5059 | 普通 | 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求） |
-| monitor | comment_probe | 7382 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
-| monitor | comments | 257148 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
+| monitor | cardid_cards | 409 | 普通 | （未登记） |
+| monitor | cascade_slots | 1709 | 普通 | （未登记） |
+| monitor | causal_fams | 5073 | 普通 | 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求） |
+| monitor | comment_probe | 7403 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
+| monitor | comments | 257676 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
 | monitor | counters | 1 | 普通 | 全局自增计数（run id 之类）。 |
 | monitor | cursors | 400 | 普通 | 每议题的增量游标（跑到第几轮、上次看到的 mid/页码）。 |
 | monitor | debunk_items | 66 | 普通 | 官方辟谣条目：由 scripts.debunk_scan 从 #联合辟谣# 日汇总拆出，用于和热搜说法配对 |
-| monitor | demog_cache | 75994 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
+| monitor | demog_cache | 76113 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
 | monitor | diffusion_edges | 3109 | 普通 | （未登记） |
 | monitor | dup_vet | 869 | 普通 | 同稿核验留痕：每个议题每轮的同稿组 + 主页核验结论（matrix/batch/ambient/copy） |
-| monitor | event_ids | 3113 | 普通 | 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10） |
+| monitor | event_ids | 3123 | 普通 | 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10） |
 | monitor | events | 144 | 普通 | 事件档：一条事件 = 一批词条的集合（2026-12-05 建） |
-| monitor | evidence_cards | 1120 | 普通 | （未登记） |
+| monitor | evidence_cards | 1124 | 普通 | （未登记） |
 | monitor | evidence_queue | 3 | 普通 | 证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢） |
 | monitor | family_pool | 116 | 普通 | （未登记） |
 | monitor | heartbeat | 14 | 普通 | **心跳台账**：每个常驻任务一行（`_id` = 任务名），每轮结束覆盖写。存在的理由：`at` 一直新鲜**不等于**在干活 —— 抓取函数抛 NameError 空转两天、Cookie 失效空转 14.8 天，两次都是「活着但零产出」。所以判异常有两条：太旧，或连续 N 轮 `items_out == 0`。`src/heartbeat.py` 写，`bash scripts/sched.sh status` 看。 |
-| monitor | hot_items | 438358 | 普通 | 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。 |
-| monitor | hot_posts | 728067 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
-| monitor | hot_signal | 120890 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
+| monitor | hot_items | 438538 | 普通 | 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。 |
+| monitor | hot_posts | 728464 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
+| monitor | hot_signal | 120930 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
 | monitor | login_check | 82 | 普通 | 登录态体检台账：每查一次写一行（`ok/age_days/left_days`）。Cookie 失效不报错、只静默停摆，靠这张表提前发现。`scripts/login_check.py` 写。 |
-| monitor | mood_hist | 1057 | 普通 | 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08） |
+| monitor | mood_hist | 1063 | 普通 | 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08） |
 | monitor | obs | 10315 | 时序 | **时序集合**。议题级指标每轮一条，不去重 —— 这是「议题怎么长起来的」的原料。 |
 | monitor | opinion | 8384 | 时序 | **时序集合**。舆情桶序列：每 30 分钟一格的「新增帖数/新号/褒贬占比」外加和自身基线的偏离（z）。`scripts/opinion_series.py` 写。和 `obs` 的区别：obs 是一轮的横截面（400 条窗口，只增不减），opinion 是一格时间窗的新增（可增可减）。 |
-| monitor | pics | 16475 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
+| monitor | pics | 16492 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
 | monitor | policy | 382 | 普通 | 政策原文语料：国务院政策文件库（sousuo.www.gov.cn/zhengcelibrary_gw）按标题/正文检索到的文件条目。用途是给「官方到底说没说、怎么说的」提供可直接引用的一手文本，替代过去从微博政务号转述里读口径的做法（2026-12-07 建）。 |
 | monitor | policy_runs | 8 | 普通 | 政策增量常驻的**运行记录**（2026-12-12 建）：每天一行，`_id` 是东八区日期。存在的理由是「空与失败必须可区分」——政策库只覆盖国务院层面，`--hot` 命中 0 个词是常态，这时 `policy.fetched_at` 不会变，拿它当探针会把「跑了但今天没有新政」误报成停摆。所以另记这份运行记录，`sched` 的 policy 探针查它的 `at`（36 小时没有 = 真的没跑）。 |
-| monitor | post_stats | 108036 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
-| monitor | posts | 179398 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
+| monitor | post_stats | 108048 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
+| monitor | posts | 179632 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
 | monitor | publish_log | 12 | 普通 | （未登记） |
 | monitor | publish_outcomes | 1 | 普通 | （未登记） |
 | monitor | rounds | 45227 | 普通 | 每轮每议题的结论流水（议题级），**不覆盖** —— 要看趋势就得留每一轮。 |
-| monitor | runs | 2549 | 普通 | 每轮运行的元信息：抓多少、检多少、命中多少、耗时、限速闸门状态。 |
+| monitor | runs | 2550 | 普通 | 每轮运行的元信息：抓多少、检多少、命中多少、耗时、限速闸门状态。 |
 | monitor | seeds | 4762 | 普通 | 拉过转发链的种子帖，带冷却时间（同一个种子 6 小时内不重复拉）。 |
 | monitor | talk_queue | 25 | 普通 | （未登记） |
 | monitor | topic_seen | 400 | 普通 | （未登记） |
@@ -234,7 +234,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01）
 
-共 614 条，抽样 300 条统计字段。
+共 618 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -288,7 +288,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 405 条，抽样 300 条统计字段。
+共 409 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -307,7 +307,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 1707 条，抽样 300 条统计字段。
+共 1709 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -320,7 +320,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求）
 
-共 5059 条，抽样 300 条统计字段。
+共 5073 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -338,7 +338,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用
 
-共 7382 条，抽样 300 条统计字段。
+共 7403 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -383,7 +383,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料）
 
-共 257148 条，抽样 300 条统计字段。
+共 257676 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -407,7 +407,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `n` | int | 1/1 | 自增计数器的当前值（`start_run()` 每轮 +1）。 | 2549 |
+| `n` | int | 1/1 | 自增计数器的当前值（`start_run()` 每轮 +1）。 | 2550 |
 
 ## monitor.cursors
 
@@ -443,7 +443,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。
 
-共 75994 条，抽样 300 条统计字段。
+共 76113 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -502,7 +502,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10）
 
-共 3113 条，抽样 300 条统计字段。
+共 3123 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -572,7 +572,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 1120 条，抽样 300 条统计字段。
+共 1124 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1716,27 +1716,27 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `at` | float | 14/14 | 最后一次心跳的 unix 时间。**只有它新鲜不算正常**，还要看 `items_out`。 | 1797746277.8489954 |
-| `code_md5` | str | 14/14 | 写心跳时 `src/*.py` + `scripts/*.py` 的 name+mtime 摘要。和 `daemons.sh` 的「代码」列对不上，就说明这个常驻在跑旧代码。 | 42f65ca8 |
+| `at` | float | 14/14 | 最后一次心跳的 unix 时间。**只有它新鲜不算正常**，还要看 `items_out`。 | 1797747199.422652 |
+| `code_md5` | str | 14/14 | 写心跳时 `src/*.py` + `scripts/*.py` 的 name+mtime 摘要。和 `daemons.sh` 的「代码」列对不上，就说明这个常驻在跑旧代码。 | 6637daad |
 | `err` | NoneType | 14/14 | 这一轮的异常摘要（出错才写）。 |  |
 | `extra` | object | 10/14 | 各任务自己的附加字段（monitor 写 `checked/failed/vet/hit`）。 | {'failed': 3} |
-| `history` | array | 14/14 | 最近 `KEEP=20` 轮的历史（`[{at, items_out, ok}]`），用来判断「是偶发还是持续」。 | {'at': 1797669280.4736059, 'items_… |
+| `history` | array | 14/14 | 最近 `KEEP=20` 轮的历史（`[{at, items_out, ok}]`），用来判断「是偶发还是持续」。 | {'at': 1797670236.8881803, 'items_… |
 | `items_out` | int\|NoneType | 8/14 | **这一轮产出了多少条**（monitor 是抓到的帖数、hot_watch 是快照条数）。连续 `zero_streak` 轮为 0 → 判异常，这是抓「活着但空转」的唯一依据。 | 180 |
 | `ok` | bool | 14/14 | 这一轮业务是否正常结束（异常时 `err` 有原因）。 | True |
-| `pid` | int | 14/14 | 进程 pid。**注意 PID 复用**：pid 相同不代表同一个进程，还要看 `started_at`。 | 13464 |
+| `pid` | int | 14/14 | 进程 pid。**注意 PID 复用**：pid 相同不代表同一个进程，还要看 `started_at`。 | 19828 |
 | `prev_items_out` | int\|NoneType | 8/14 | 上一轮的产出量，方便一眼看出「从 40 掉到 0」。 | 180 |
 | `quota_wait_s` | NoneType | 14/14 | 这一轮花在等配额上的秒数 —— 变慢时先看它。 |  |
-| `round_no` | int | 14/14 | 第几轮（进程内计数；进程重启会归零）。 | 2055 |
+| `round_no` | int | 14/14 | 第几轮（进程内计数；进程重启会归零）。 | 2056 |
 | `started_at` | float | 14/14 | 进程启动时刻（unix），和 pid 一起用来识别「是不是同一个进程」。 | 1795615157.6380544 |
 | `took_s` | NoneType\|float | 11/14 | 这一轮耗时（秒）。 |  |
 | `zero_streak` | int | 14/14 | 连续零产出的轮数。达到判据里的 `zero_rounds` 就报警。 | 0 |
-| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 240 |
+| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 420 |
 | `extra.cands` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 3 |
 | `extra.claims` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | True |
 | `extra.dcard` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
 | `extra.every` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 1800 |
 | `extra.failed` | int | 2/14 | 这一轮失败的请求数。 | 3 |
-| `extra.groups` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 0 |
+| `extra.groups` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 2 |
 | `extra.hours` | float | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 12.0 |
 | `extra.limit` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 3 |
 | `extra.mature` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
@@ -1746,21 +1746,21 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `extra.phase` | str | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | round |
 | `extra.posts` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 12 |
 | `extra.snap` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 0 |
-| `extra.still_bad` | array | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） |  |
+| `extra.still_bad` | array | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | monitor |
 | `extra.stream` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 0 |
 | `extra.uids` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
 | `extra.vet` | bool | 1/14 | 这一轮核验了多少个账号主页。 | False |
 | `extra.waiting` | str | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 下一次 12-20 23:10 |
 | `extra.words` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
-| `history[].at` | float | 13/14 | 那一轮的心跳时刻。 | 1797669280.4736059 |
-| `history[].items_out` | int\|NoneType | 10/14 | 那一轮的产出量。 | 180 |
+| `history[].at` | float | 13/14 | 那一轮的心跳时刻。 | 1797670236.8881803 |
+| `history[].items_out` | int\|NoneType | 10/14 | 那一轮的产出量。 | 177 |
 | `history[].ok` | bool | 13/14 | 那一轮是否正常结束。 | True |
 
 ## monitor.hot_items
 
 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。
 
-共 438358 条，抽样 300 条统计字段。
+共 438538 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1774,7 +1774,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。
 
-共 728067 条，抽样 300 条统计字段。
+共 728464 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1796,7 +1796,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）
 
-共 120890 条，抽样 300 条统计字段。
+共 120930 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1839,7 +1839,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08）
 
-共 1057 条，抽样 300 条统计字段。
+共 1063 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1996,7 +1996,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张
 
-共 16475 条，抽样 300 条统计字段。
+共 16492 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2062,7 +2062,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。
 
-共 108036 条，抽样 300 条统计字段。
+共 108048 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2096,7 +2096,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。
 
-共 179398 条，抽样 300 条统计字段。
+共 179632 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2283,7 +2283,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 每轮运行的元信息：抓多少、检多少、命中多少、耗时、限速闸门状态。
 
-共 2549 条，抽样 300 条统计字段。
+共 2550 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
