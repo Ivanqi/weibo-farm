@@ -102,6 +102,16 @@
     "docs/rules.md",
     "docs/concepts.md"
    ]
+  },
+  {
+   "at": "2026-12-21T01:50:11+08:00\n",
+   "reason": "early_watch 早期雷达落地：新增 early 配置/脚本/测试与文档，daemon 接入 early；docs/mongo_schema.md 由 mongo_schema --check 自动刷新（173 集合），并扩展 claim 报告跳过逻辑（early-*.md）",
+   "deleted": 475,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/daemons.sh",
+    "src/evidence/card.py"
+   ]
   }
  ]
 }

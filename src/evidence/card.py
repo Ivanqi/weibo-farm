@@ -50,13 +50,15 @@ def subdir_of(kind: str) -> str:
 
 
 def is_claim_lead_report(path) -> bool:
-    """热词线索报告（claim/lead-*.md，含 lead-coverage.md）不是正式证据卡。
+    """热词/早期线索报告（claim/lead-*.md、early-*.md）不是正式证据卡。
 
     2026-12-21 用户要求把热词线索归到 claim 目录；它们没有 ev/rv/对象/结论头，
-    不能让通用卡索引、体检、复核和日报把它们当正式证据卡统计。
+    不能让通用卡索引、体检、复核和日报把它们当正式证据卡统计。早期雷达的
+    early-*.md 是同一类待核线索报告，同样跳过。
     """
     p = Path(path)
-    return p.parent.name == "claim" and p.name.startswith("lead-") and p.suffix == ".md"
+    return (p.parent.name == "claim" and p.suffix == ".md" and
+            (p.name.startswith("lead-") or p.name.startswith("early-")))
 
 
 

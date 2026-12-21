@@ -1003,3 +1003,36 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    改完跑 `py_compile`、相关测试、`bash scripts/preflight.sh --full`、`smoke_cards`、
    清理临时 `_probe_*` 后提交，并执行 `bash scripts/daemons.sh ensure --reload`；常驻应显示
    「最新」。`hotclaim` 只做线索与覆盖，不替代 `claim_watch` 的正式 claim 卡，也不自动发布。
+
+## R67 早期待核雷达（early_watch）：先看早期信号，不下结论（2026-12-21）
+
+**目标**：`hot_claim_watch` 依赖热榜或已入库的纠正/对抗材料，通常只能在说法已经热起来之后
+才出待核线索。新增只读库的 `scripts/early_watch.py`，从非热搜采集池中找「窗口内开始出现、
+背景里少见、尚未进入热榜/监测词」的新词，只输出排序信号和人工核查入口。它不联网、不占
+`WF_LANE`、不改 `RUMOR_ALARM`，也不把候选词写进 `posts.topic`。
+
+**实现约束**：
+1. **数据范围与基线**：只读 `monitor.posts` 中 `src` 为 `nonhot_account/nonhot_word/nonhot_hashtag`
+   的帖（按 `fetched_at` 取窗口与背景，按 mid 去重保留最早抓取）；与 `monitor.watchwords`、
+   `src.entities` 已知议题以及近 24h `hot_items/hot_posts` 词做排除。词候选用 `src.cand.candidates`
+   的词性/命名实体过滤，复用 `src.entities.novel`，同批帖重叠 ≥80% 的词聚簇。不能把原始 n-gram
+   当候选直接告警（实测满是「建造的体/部的星舰」碎片）。
+2. **规则集中**：`config/early_watch.yaml` 管周期、窗口/背景、最小帖/号数、新颖度、最大样本/候选、
+   `daily_k`、`alert_score_min`、`shadow|alert`、是否写库、停止标记；缺键/越界/坏类型加载即抛错。
+   默认 `mode=shadow`（只写候选、不写报告），切 `alert` 才按每日名额写
+   `article/evidence/<day>/claim/early-<term>.md` 和 `monitor.early_alerts`。
+3. **分数不是概率**：`score = novelty × min(uids,20) × (1 + min(n,20)/20)`；日志必须打印窗口/
+   背景帖数、词数/novel 数、过滤 `on_board/term_filter` 计数、簇数和最高分；每个未告警候选打印
+   `shadow/below_threshold/already/cap` 原因。空窗口照实记为 0，不能伪装成“没有风险”。
+   阈值与 24h 零分布/基线一起写进 `docs/thresholds.md`（R5）；改阈值先重跑基线。
+4. **不抢 claim 的职责**：early 报告只说“早期待核线索、不是谣言判定”，不要求自动判真假；
+   告警按代表词去重、每日最多 `daily_k` 条；报告的 `early-*.md` 与 `lead-*.md` 都通过
+   `src/evidence/card.py::is_claim_lead_report` 排除在正式证据卡索引之外。与
+   `hot_claim_watch`/正式 claim 的联动只记来源词与样本，不复制一套说法聚类。
+5. **字段与测试**：新集合 `monitor.early_candidates`、`monitor.early_alerts`、`monitor.early_runs`
+   在 `scripts/mongo_schema.py` 登记；`tests/test_early_watch.py` 覆盖配置校验、窗口去重、
+   已监测/已上榜排除、shadow 写候选、每日名额与去重、报告措辞、claim/early 报告跳过卡索引。
+6. **守护与回归**：`scripts/daemons.sh` 接入 `early`（日志 `data/daemons/early.log`，停止标记
+   `data/.earlywatch_stop`）；改完跑 `py_compile`、相关测试、`bash scripts/preflight.sh --full`、
+   `smoke_cards`、`url_audit --check`，提交后执行 `bash scripts/daemons.sh ensure --reload` 并确认
+   `early` 状态「最新」。

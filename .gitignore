@@ -27,6 +27,7 @@ config/*
 !config/nonhot.yaml
 !config/nonhot_accounts.yaml
 !config/hot_claim.yaml
+!config/early_watch.yaml
 models/
 AGENTS.md
 config.yaml

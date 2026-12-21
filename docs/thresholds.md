@@ -579,4 +579,28 @@ section 文案含「线索，不是判定」 / 相关词条命中内容相近且
 **固定动作**：判据改完跑 `tests._runner` 与 `preflight --full`；claim 卡可用
 `scripts.claim_watch --day <YYYYMMDD> --write` 按天重生成；`scripts/story_scan` 按需跑，不进常驻循环。
 
+### 早期待核雷达（2026-12-21，`scripts/early_watch.py`）
+
+**对象与分数**：只读 `monitor.posts` 的 `src in (nonhot_account, nonhot_word, nonhot_hashtag)`；
+默认窗口 3600s、背景 21600s，按 `fetched_at` 取帖、按 mid 去重。候选词经
+`src.cand.candidates` + `src.entities.novel`（min_uids=3、min_posts=3、novelty≥0.70），
+排除 `watchwords`、`src.entities` 已知议题和近 24h `hot_items/hot_posts` 词；
+同批帖重叠 ≥80% 聚簇。排序分 `score = novelty × min(uids,20) × (1 + min(n,20)/20)`，
+**不是概率**，只用于排序与每日名额。
+
+**当前阈值**：`config/early_watch.yaml::alert_score_min = 8.0`，`daily_k = 3`，`mode = shadow`。
+选择理由（先行基线，不是大样本定标）：2026-12-21 01:00 CST 起对最近 24h 抽 8 个相隔 3h 的
+窗口，每窗默认参数（1h 窗 / 6h 背景）跑 `discover`：
+- 窗口帖合计 955；每窗簇数 `[3, 0, 0, 1, 1, 1, 0, 2]`，共 8 个簇；
+- 分数中位 4.85、最大 9.45（n=8，样本太少，未算 p90）；
+- 各窗最高分：`12-20 20:00 9.45（绮世万物，231 帖）`、`23:00 0（134 帖）`、
+  `12-21 02:00 0（0 帖）`、`05:00 2.587（服务器，151 帖）`、`08:00 3.45（显示器，60 帖）`、
+  `11:00 3.45（美国加利福尼亚州，107 帖）`、`14:00 0（194 帖）`、`17:00 6.25（Advanced，78 帖）`。
+8.0 落在这 8 个样本的最高一档（8 个簇中 1 个），因此默认 `shadow` 先积累候选，不把它当成
+高可信阈值；`02:00` 窗口 0 帖是采集覆盖空档（不是无风险），需继续观察非热搜批次是否连续。
+
+**换阈值前必须**：用至少 7 天、按小时/批量回放的窗口重跑 `discover`，把分数分布与人工抽样
+命中/误报写回本节，再改 `alert_score_min`/`daily_k`；改完跑
+`tests._runner early_watch`、`bash scripts/preflight.sh --full`，并确认常驻 `early` 已 reload。
+
 

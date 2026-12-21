@@ -150,3 +150,21 @@ Hashtag 规则改 `config/nonhot.yaml`；账号池直接写 MongoDB（采集号�
 **边界**：`lead` 只表示「值得人工核查」，不是谣言结论；不改 `RUMOR_ALARM`，不把热帖批量写进
 `monitor.posts.topic`。覆盖审计会明确区分 `no_hot_posts / uncovered / covered / claim_lead`，
 不能把查询失败写成 0 覆盖。先预演：`"$PY" -u -m scripts.hot_claim_watch --dry --word "36岁文科状元被妈妈催婚"`。
+
+## 早期待核雷达常驻（early）——2026-12-21
+
+| 项 | 值 |
+|---|---|
+| 入口 | `scripts/early_watch.py --loop`（只读库，不发网络请求，不占 `WF_LANE`） |
+| 配置 | `config/early_watch.yaml`（周期/窗口/背景/最小帖号数/新颖度/每日名额/告警阈值/shadow|alert/停止标记） |
+| 做什么 | 从 `monitor.posts` 的非热搜来源找窗口内新出现、背景里少见、尚未上榜/未监测的词；词性候选 + `entities.novel` + 共同帖聚类，输出早期待核信号 |
+| 周期 | 默认 `interval_s=300`（5 分钟一轮）、窗口 1h、背景 6h |
+| 落库/落盘 | `monitor.early_candidates`（每词一条）、`monitor.early_alerts`（已告警词）、`monitor.early_runs`（每轮统计）；`alert` 模式才写 `article/evidence/<day>/claim/early-*.md`；`shadow` 默认只写候选 |
+| 日志 | `data/daemons/early.log`（窗口/背景帖数、过滤原因、簇分数、shadow/below_threshold/already/cap） |
+| 停止 | `bash scripts/daemons.sh stop early`（或 `stop all`） |
+
+**边界**：early 只表示「最近有人在非热搜源里开始提到」，不是谣言判定、也不代表已扩散。分数是
+排序信号不是概率；`shadow` 模式用于先积累候选，确定阈值后再切 `alert`。先预演：
+`"$PY" -u -m scripts.early_watch --dry`；手动告警：
+`"$PY" -u -m scripts.early_watch --day 20261221 --mode alert --write`。它不替代
+`hot_claim_watch` 的晚期待核线索和正式 claim 卡；`early-*.md` 与 `lead-*.md` 均不算正式证据卡。
