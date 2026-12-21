@@ -138,6 +138,14 @@
    "files": [
     "docs/mongo_schema.md"
    ]
+  },
+  {
+   "at": "2026-12-21T21:11:01+08:00\n",
+   "reason": "early_candidates 新增 verification 字段后 mongo_schema 文档首次展开该对象字段表，属生成文档正常变动",
+   "deleted": 105,
+   "files": [
+    "docs/mongo_schema.md"
+   ]
   }
  ]
 }
