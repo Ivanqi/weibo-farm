@@ -193,7 +193,8 @@ def test_render_report_is_lead_not_rumor_verdict():
                                         "pub_ts": 8000.0}]}, "20261221")
     assert "不是谣言判定" in md
     assert "量子手机" in md
-    assert "证据缺口" in md
+    assert "怎么把这条线索核成结论" in md
+    assert "early_verify" in md
     assert "m1" in md
 
 

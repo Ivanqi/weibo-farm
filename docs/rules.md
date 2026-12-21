@@ -1036,3 +1036,21 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    `data/.earlywatch_stop`）；改完跑 `py_compile`、相关测试、`bash scripts/preflight.sh --full`、
    `smoke_cards`、`url_audit --check`，提交后执行 `bash scripts/daemons.sh ensure --reload` 并确认
    `early` 状态「最新」。
+7. **核验不是二次拍脑袋**：`scripts/early_verify.py` 是 L2 核验层，复用 `claimspot`、`EarlyDetector`、
+   `FactBase`、`livefact.live_check` 与 `notes.fetch` 抽具体断言、查本地事实/现场辟谣/社区附注；输出只允许
+   `refuted/conflicting/unverified/uncheckable` 四档，并给出可执行核查动作、查询式和判定门槛。`refuted`
+   是有强证据的具体断言被否证，不等于整条帖子是谣言；`unverified` 必须保留“未获证据”，不得写成“已排除”。
+8. **人工结论与失败可辨**：`--verdict confirmed/refuted/conflicting` 必须带 `--evidence-url`，记录在
+   `monitor.early_verifications` 和 `early_candidates.verification`；现场检索失败要写 `live_status=failed`
+   与错误原因，不能报成 0 条。`early_verify` 按需运行、不常驻；它不在 `daemons.sh` 中，但改到它依赖的
+   `src/` 后仍要重载常驻并跑相关测试。
+7. **L2 核验（`scripts/early_verify.py`）**：线索报告必须能转到核验单，不能停在“待核”这四个字。
+   `early_verify` 从候选样本抽一条具体断言（`src.claimspot`），用 `src.early.FactBase` 查本地事实，
+   可选 `src.livefact.live_check` 现场搜辟谣、`src.notes.fetch` 查 #微博附注#，按
+   `refuted/conflicting/unverified/uncheckable` 四档输出证据状态；每份核验单必须列出
+   `verify_todo` 动作、可检验指称、检索式和“什么证据才够下什么结论”的门槛。**没查到==未获证据，
+   不得写成谣言**；`live_status=failed` 与“0 条命中”分开记。人工 `--verdict
+   confirmed/refuted/conflicting/unresolved/uncheckable` 中前 3 档必须带 `--evidence-url`，否则报错；
+   核验写 `monitor.early_verifications`、候选 `verification` 子文档与
+   `article/evidence/<day>/claim/early-verify-*.md`，并由 `tests/test_early_verify.py` 覆盖。
+   `early_verify` 是按需工具，不接常驻、不自动发布；它只给证据档位，最终结论以带出处的证据为准。

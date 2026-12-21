@@ -120,6 +120,16 @@
    "files": [
     "docs/mongo_schema.md"
    ]
+  },
+  {
+   "at": "2026-12-21T20:26:22+08:00\n",
+   "reason": "early_verify 核验单接入：mongo_schema 自动刷新 early_verifications 与候选 verification 字段说明，旧集合计数行随库变化重排",
+   "deleted": 211,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/early_watch.py",
+    "tests/test_early_watch.py"
+   ]
   }
  ]
 }
