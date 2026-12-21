@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from src import claimspot as CS                                      # noqa: E402
 from src import livefact, notes as notesmod, safe, websearch         # noqa: E402
+from src import subject_extract as SE                                # noqa: E402
 from src import times as T                                           # noqa: E402
 from src.evidence import pipeline as PL                              # noqa: E402
 from src.evidence.card import _slug as _card_slug                    # noqa: E402
@@ -372,6 +373,57 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
         ledger.append({"source": "web", "kind": str(h.get("authority") or ""),
                        "strength": "lead", "detail": str(h.get("snippet") or "")[:240],
                        "ref": str(h.get("url") or "")})
+    selection = {
+        "term": term,
+        "status": str(cand.get("status") or "watch"),
+        "members": list(cand.get("members") or []),
+        "n": _int(cand.get("n")),
+        "uids": _int(cand.get("uids")),
+        "bg": _int(cand.get("bg")),
+        "novelty": round(_float(cand.get("novelty")), 3),
+        "score": round(_float(cand.get("score")), 3),
+        "first_seen": _float(cand.get("first_seen")),
+        "first_pub": _float(cand.get("first_pub")),
+        "generated_at": _float(cand.get("generated_at")),
+        "term_tag_hits": _int(cand.get("term_tag_hits")),
+        "term_quality": _int(cand.get("term_quality")),
+        "representative_reason": str(cand.get("representative_reason") or ""),
+        "term_source": "radar",
+        "legacy_term": "",
+    }
+    # 旧雷达按词频/账号数挑代表词，会把子串地名残片当实体；不能假装它
+    # 当时选了新主体。保留旧词供审计，卡面明确显示「旧词已弃用」。
+    legacy = (
+        cand.get("term_tag_hits") is None
+        and cand.get("term_quality") is None
+        and not cand.get("representative_reason")
+        and bool(_GEO_ONLY.match(term))
+    )
+    if legacy:
+        corrected = SE.subject_of(str(claim.subject or ""))
+        if corrected and corrected != term and not _GEO_ONLY.match(corrected):
+            selection["term_source"] = "claim_correction"
+            selection["legacy_term"] = term
+            selection["term"] = corrected
+            selection["representative_reason"] = (
+                "旧雷达按词频/账号数选代表，未提升话题标签主体；"
+                "旧代表词「%s」已弃用，本卡按断言主体修正为「%s」。"
+                % (term, corrected)
+            )
+    features = {
+        "claim_score": round(_float(claim.score), 3),
+        "claim_predicates": list(claim.predicates or []),
+        "predicate_count": len(claim.predicates or []),
+        "checkable": bool(checkable),
+        "claim_has_geo_subject": bool(_GEO_ONLY.match(str(claim.subject or ""))),
+        "sample_count": len(posts),
+        "unique_uids": len({str(p.uid) for p in posts if p.uid}),
+        "evidence_count": len(evidence),
+        "fact_hit_count": len(fact_hits),
+        "web_hit_count": len(web_hits),
+        "referent_count": len(referents),
+        "is_rumor_verdict": False,
+    }
     return {
         "_id": term,
         "term": term,
@@ -391,6 +443,8 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
         "claim_predicates": list(claim.predicates or []),
         "claim_score": round(float(claim.score or 0), 3),
         "claim_why": list(claim.why or []),
+        "selection": selection,
+        "features": features,
         "samples": samples,
         "fact_hits": fact_hits,
         "live_status": live_status,
@@ -440,6 +494,52 @@ def render(doc: dict) -> str:
             doc.get("claim_id", "")),
         "> 对象：%s。这不是「没证据就没事」：未获证据只是还没查出来，未定不能写成谣言。"
         % (card_subject(doc),),
+        "",
+    ]
+    sel = doc.get("selection") or {}
+    feat = doc.get("features") or {}
+    if sel:
+        if sel.get("term_source") == "claim_correction":
+            term_line = (
+                "- 雷达代表词：旧口径 `%s`（已弃用）→ 本卡核验主体：`%s`"
+                "（候选状态：%s）；同簇词：%s"
+                % (sel.get("legacy_term") or "-", sel.get("term", ""),
+                   sel.get("status", "watch"),
+                   "、".join(sel.get("members") or []) or "-"))
+        else:
+            term_line = "- 雷达代表词：`%s`（候选状态：%s）；同簇词：%s" % (
+                sel.get("term", ""), sel.get("status", "watch"),
+                "、".join(sel.get("members") or []) or "-")
+        if sel.get("term_source") == "claim_correction":
+            pick_line = "- 代表词选择：旧口径未记录 hashtag/词质分；%s" % (
+                sel.get("representative_reason") or "按账号数/帖数选代表",)
+        else:
+            pick_line = "- 代表词选择：hashtag 命中 %d；词质分 %d；%s" % (
+                _int(sel.get("term_tag_hits")), _int(sel.get("term_quality")),
+                sel.get("representative_reason") or "按账号数/帖数选代表")
+        L += [
+            "**为什么雷达选中这条线索（只是待核依据，不是谣言概率）**", "",
+            term_line,
+            "- 窗口：%d 帖 / %d 个账号；背景 %d 帖；新颖度 %.3f；排序分 %.3f" % (
+                _int(sel.get("n")), _int(sel.get("uids")), _int(sel.get("bg")),
+                _float(sel.get("novelty")), _float(sel.get("score"))),
+            pick_line,
+            "- 首次抓取：%s；最早发布：%s" % (
+                T.fmt(_float(sel.get("first_seen"))) if _float(sel.get("first_seen")) else "-",
+                T.fmt(_float(sel.get("first_pub"))) if _float(sel.get("first_pub")) else "-"),
+        ]
+    if feat:
+        L += [
+            "- 断言特征：谓词 %s（%d 个）；核查分 %.2f；可检验=%s；样本 %d 条 / %d 号；"
+            "事实命中 %d / 外部线索 %d / 本地证据 %d" % (
+                "、".join(feat.get("claim_predicates") or []) or "无",
+                _int(feat.get("predicate_count")), _float(feat.get("claim_score")),
+                "是" if feat.get("checkable") else "否",
+                _int(feat.get("sample_count")), _int(feat.get("unique_uids")),
+                _int(feat.get("fact_hit_count")), _int(feat.get("web_hit_count")),
+                _int(feat.get("evidence_count"))),
+        ]
+    L += [
         "",
         "## 1. 核验的是哪一句",
         "",
@@ -688,6 +788,8 @@ def save(db, doc: dict, *, write: bool = True, day: str = "") -> str:
             "status_source": doc.get("status_source", ""),
             "auto_status": doc.get("auto_status", ""),
             "stop_reason": doc.get("stop_reason", ""),
+            "selection": doc.get("selection", {}),
+            "features": doc.get("features", {}),
             "checked_at": doc.get("checked_at", 0),
             "claim_text": doc.get("claim_text", ""),
             "claim_score": doc.get("claim_score", 0),

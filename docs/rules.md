@@ -1055,3 +1055,16 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    不得改写为已证伪或已排除。`early_verify` 按需运行、不常驻。外部结果的英文标题用非 LLM 翻译
    （MyMemory，失败用公开翻译端点兜底）生成 `title_zh`，翻译失败保留原题并记录状态；卡片中的结果
    必须写成 `[中文标题](<URL>)` 可点击链接，页面摘录同样带链接，不能让用户只能复制括号里的 URL。
+9. **代表词精度与上下文过滤**：话题标签里的实体（`src.subject_extract` 去事件谓语后）必须参与候选；
+   代表词按 `hashtag 命中数 > 词质量 > 账号数 > 帖数` 选，纯地名/泛词不能压过实体；若同簇样本的
+   长实体话题标签已被 `hot_items` 收录（`DO._on_board`），该簇是在蹭已在榜事件，必须计入
+   `dropped.on_board_context`，不得残留成“美国得克萨斯州”式表征。旧候选没有新选择字段时不得伪造；
+   `early_verify` 把旧地名代表词标为已弃用、在卡面展示按断言主体修正后的核验主体，并保留旧词审计。
+10. **历史标签与无未来泄漏回放**：`src/early_eval.py` 从 factlib、复盘案例、核验单汇入
+    `monitor.early_labels`，保留 `outcome/label_at/source/source_url/claim_id` 等；`early_watch._hot_terms`
+    必须限制 `ts <= asof`，`_known_terms(asof)` 只读 `first_seen <= asof` 的 watchword，窗口/背景
+    读取按各自时间边界。回放只匹配区间内 `label_at`，计算提前/滞后命中、P@K、漏检和覆盖限制；
+    未匹配标签不是自动误报，空窗/缺失覆盖不得包装成有效预测能力。
+11. **断言级特征与语义**：`monitor.early_verifications.selection/features` 与候选 `verification`
+    记录入选依据（代表词、窗口/背景、新颖度、排序分、词质量）和断言特征（谓词、核查分、可检验、
+    样本/账号/证据计数），卡面明确“只是待核依据，不是谣言概率”；`is_rumor_verdict` 恒为 false。

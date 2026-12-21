@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from src import cand as CD                                             # noqa: E402
 from src import entities as E                                          # noqa: E402
+from src import subject_extract as SE                                  # noqa: E402
 from src import safe                                                   # noqa: E402
 from src import times as T                                             # noqa: E402
 from src.endpoints import E as EP                                      # noqa: E402
@@ -42,6 +43,8 @@ from scripts.hot_claim_watch import out_dir as claim_dir, safe_slug   # noqa: E4
 
 NONHOT_SOURCES = ("nonhot_account", "nonhot_word", "nonhot_hashtag")
 HOT_LOOKBACK_S = 24 * 3600
+_HASHTAG = re.compile(r"#([^#\n]{1,40})#")
+_GEO_HINT = re.compile(r"(美国|中国|英国|法国|德国|日本|韩国|俄罗斯|印度|意大利|加拿大|澳大利亚|得克萨斯|州|省|市|县|区)$")
 
 
 def load_config(path: str | Path = CFG_PATH) -> dict:
@@ -107,11 +110,15 @@ def _norm_term(w: str) -> str:
 
 
 def terms_of(text: str) -> set[str]:
-    """词级候选（POS 名词/名称/群体短语），排除 @ 昵称与明显噪声。"""
+    """词级候选 + 话题标签主体；排除 @ 昵称与明显噪声。"""
     out: set[str] = set()
     for w, _pos, why in CD.candidates(text or "", max_n=24):
         if why == "at":
             continue
+        w = _norm_term(w)
+        if w:
+            out.add(w)
+    for w in SE.subjects_of(text or ""):
         w = _norm_term(w)
         if w:
             out.add(w)
@@ -163,7 +170,7 @@ def _scan(docs: list[dict], term_fn=terms_of) -> dict[str, dict]:
             if a is None:
                 a = acc[t] = {"n": 0, "uids": set(), "mids": set(),
                               "first": d["ts"], "last": d["ts"], "first_pub": 0.0,
-                              "sources": Counter(), "topics": Counter()}
+                              "sources": Counter(), "topics": Counter(), "tag_hits": 0}
             a["n"] += 1
             if d["uid"]:
                 a["uids"].add(d["uid"])
@@ -174,6 +181,9 @@ def _scan(docs: list[dict], term_fn=terms_of) -> dict[str, dict]:
                 a["first_pub"] = d["pub"]
             a["sources"][d["src"]] += 1
             a["topics"][d["topic"]] += 1
+            tags = _HASHTAG.findall(d["text"])
+            if tags and any(t in tag for tag in tags):
+                a["tag_hits"] += 1
     return acc
 
 
@@ -188,10 +198,13 @@ def _counts(docs: list[dict], term_fn=terms_of) -> dict[str, dict]:
     return acc
 
 
-def _known_terms(db) -> set[str]:
+def _known_terms(db, asof: float | None = None) -> set[str]:
     known = set(E._known())
     try:
-        ids = db["watchwords"].distinct("_id", {"state": {"$ne": "retired"}})
+        q = {"state": {"$ne": "retired"}}
+        if asof is not None:
+            q["first_seen"] = {"$lte": float(asof)}
+        ids = db["watchwords"].distinct("_id", q)
         known |= {str(x) for x in ids if x}
     except Exception as e:                                      # noqa: BLE001
         # 读不到 watchword 表不能被当成「没有 watchword」；跳过要计数。
@@ -201,15 +214,30 @@ def _known_terms(db) -> set[str]:
 
 def _hot_terms(db, now: float) -> set[str]:
     cut = now - HOT_LOOKBACK_S
-    out = {str(w) for w in db["hot_items"].distinct("word", {"ts": {"$gte": cut}}) if w}
+    # 上界必须卡在 now：否则回放会看到 as-of 之后才进榜的词。
+    window = {"ts": {"$gte": cut, "$lte": now}}
+    out = {str(w) for w in db["hot_items"].distinct("word", window) if w}
     # 已进 hot_posts 的词说明已经在跟（可能已下榜）；用它排除重复预警。
-    out |= {str(w) for w in db["hot_posts"].distinct("word", {"ts": {"$gte": cut}}) if w}
+    out |= {str(w) for w in db["hot_posts"].distinct("word", window) if w}
     return out
 
 
 def _score(r: dict) -> float:
     return round(float(r["novelty"]) * min(int(r["uids"]), 20) *
                  (1.0 + min(int(r["n"]), 20) / 20.0), 3)
+
+
+def _term_quality(term: str) -> int:
+    """代表词质量：带拉丁品牌/事件实体优先；纯地名/行政区降权。"""
+    w = str(term or "")
+    q = 0
+    if re.search(r"[A-Za-z]", w):
+        q += 3
+    if re.search(r"星舰|火箭|公司|集团|大学|医院|平台|手机|汽车|电视|芯片|导弹|飞机|法院|银行|景区|动物", w):
+        q += 2
+    if _GEO_HINT.search(w):
+        q -= 2
+    return q
 
 
 def _cluster(rows: list[dict], win: dict[str, dict]) -> list[dict]:
@@ -240,7 +268,9 @@ def _cluster(rows: list[dict], win: dict[str, dict]) -> list[dict]:
         groups[find(r["term"])].append(r)
     out = []
     for members in groups.values():
-        rep = max(members, key=lambda x: (x["uids"], x["n"], len(x["term"]), x["term"]))
+        rep = max(members, key=lambda x: (
+            x.get("tag_n", 0), _term_quality(x["term"]), x["uids"], x["n"],
+            len(x["term"]), x["term"]))
         out.append({
             "term": rep["term"], "members": sorted({x["term"] for x in members}),
             "n_members": len(members), "n": rep["n"], "uids": rep["uids"],
@@ -249,6 +279,11 @@ def _cluster(rows: list[dict], win: dict[str, dict]) -> list[dict]:
             "first_pub": rep["first_pub"],
             "sources": rep["sources"], "topics": rep["topics"],
             "samples": rep["samples"],
+            "mids": sorted(win[rep["term"]]["mids"]),
+            "term_tag_hits": rep.get("tag_n", 0),
+            "term_quality": _term_quality(rep["term"]),
+            "representative_reason": "同簇按 hashtag命中数 > 实体质量 > 账号数 > 帖数选代表：hashtag=%d，质量=%d" % (
+                int(rep.get("tag_n", 0)), _term_quality(rep["term"])),
         })
     out.sort(key=lambda d: (d["score"], d["uids"], d["n"], d["term"]), reverse=True)
     return out
@@ -257,12 +292,13 @@ def _cluster(rows: list[dict], win: dict[str, dict]) -> list[dict]:
 def discover(db, *, now: float, since: float, bg_since: float,
              min_uids: int = 3, min_posts: int = 3, novelty: float = 0.7,
              max_posts: int = 5000, max_candidates: int = 50,
+             asof: float | None = None,
              term_fn=terms_of, log=print) -> tuple[list[dict], dict]:
     """从 DB 读帖 → 词级候选 → 新颖度 → 共同帖子聚类。返回 (簇列表, 统计)。"""
     docs = _load_docs(db, bg_since, now)
     win_docs = [d for d in docs if d["ts"] >= since]
     bg_docs = [d for d in docs if since > d["ts"] >= bg_since]
-    known = _known_terms(db)
+    known = _known_terms(db, asof=asof)
     hot = _hot_terms(db, now)
     if len(win_docs) > max_posts:
         win_docs = win_docs[-max_posts:]
@@ -289,6 +325,8 @@ def discover(db, *, now: float, since: float, bg_since: float,
             "score": _score(r), "first_seen": a["first"], "last_seen": a["last"],
             "first_pub": a["first_pub"], "sources": dict(a["sources"]),
             "topics": dict(a["topics"]),
+            "tag_n": a.get("tag_hits", 0),
+            "term_quality": _term_quality(t),
         })
         kept.append(row)
     kept.sort(key=lambda d: (d["score"], d["uids"], d["n"], d["term"]), reverse=True)
@@ -313,7 +351,33 @@ def discover(db, *, now: float, since: float, bg_since: float,
             for d in src_docs[:3]
         ]
     clusters = _cluster(work, win)
-    clusters = clusters[:max_candidates]
+    # 只在词级过滤 on_board 还不够：同一批帖里的真实实体已经上榜，
+    # 剩下的地名/人名碎片会像「新线索」。整簇若与在榜词共享 ≥50% 帖子，丢弃。
+    clean_clusters = []
+    tags_by_mid = {d["mid"]: _HASHTAG.findall(d["text"]) for d in win_docs}
+    for d in clusters:
+        cm = set(d.get("mids") or [])
+        tags = set()
+        for mid in cm:
+            tags.update(tags_by_mid.get(mid, ()))
+        covered = ""
+        for t2, a2 in win.items():
+            # 只认较长实体且必须出现在本簇帖子的话题标签里；
+            # 否则「直播/系统/火光」这类在榜泛词会把整簇误杀。
+            if len(t2) < 4 or not cm or not DO._on_board(t2, hot, hot_sorted):
+                continue
+            if not any(t2 in tag for tag in tags):
+                continue
+            other = a2["mids"]
+            inter = len(cm & other)
+            if inter and inter / float(min(len(cm), len(other))) >= 0.5:
+                covered = t2
+                break
+        if covered:
+            drop["on_board_context"] += 1
+            continue
+        clean_clusters.append(d)
+    clusters = clean_clusters[:max_candidates]
     stats = {
         "docs_total": len(docs), "docs_window": len(win_docs), "docs_background": len(bg_docs),
         "terms_window": len(win), "terms_background": len(bg), "novel": len(novel_rows),
@@ -321,10 +385,10 @@ def discover(db, *, now: float, since: float, bg_since: float,
         "dropped": dict(drop), "max_score": clusters[0]["score"] if clusters else 0.0,
     }
     log("早期雷达：窗内 %d 帖 / 背景 %d 帖 / 去重后 %d 帖；词 %d/%d；novel %d；"
-        "筛掉 on_board=%d term=%d；保留 %d 词 → %d 簇；最高分 %.2f" % (
+        "筛掉 on_board=%d term=%d context=%d；保留 %d 词 → %d 簇；最高分 %.2f" % (
             len(win_docs), len(bg_docs), len(docs), len(win), len(bg),
             len(novel_rows), drop.get("on_board", 0), drop.get("term_filter", 0),
-            len(kept), len(clusters), stats["max_score"]))
+            drop.get("on_board_context", 0), len(kept), len(clusters), stats["max_score"]))
     return clusters, stats
 
 
@@ -418,7 +482,8 @@ def run(db, cfg: dict, *, day: str = "", now: float | None = None,
         db, now=now, since=since, bg_since=bg_since,
         min_uids=int(cfg["min_uids"]), min_posts=int(cfg["min_posts"]),
         novelty=float(cfg["novelty"]), max_posts=int(cfg["max_posts"]),
-        max_candidates=int(cfg["max_candidates"]), term_fn=term_fn, log=log)
+        max_candidates=int(cfg["max_candidates"]), asof=now,
+        term_fn=term_fn, log=log)
     if not write:
         stats.update({"mode": mode, "write": False, "alerts": 0, "eligible": 0,
                       "alert_terms": []})
@@ -474,6 +539,9 @@ def run(db, cfg: dict, *, day: str = "", now: float | None = None,
             "bg": d["bg"], "novelty": d["novelty"], "score": d["score"],
             "members": d["members"], "n_members": d["n_members"],
             "sources": d["sources"], "topics": d["topics"], "samples": d["samples"],
+            "term_tag_hits": d.get("term_tag_hits", 0),
+            "term_quality": d.get("term_quality", 0),
+            "representative_reason": d.get("representative_reason", ""),
             "status": status, "alert_day": alert_day, "report_path": report_path,
             "window_s": window_s, "background_s": bg_s,
             "rounds": int(old.get("rounds") or 0) + 1,

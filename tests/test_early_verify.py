@@ -266,3 +266,58 @@ def test_assess_records_web_failure_explicitly():
         assert "network down" in doc["web_error"]
     finally:
         W.run_search = old
+
+
+def test_render_shows_selection_reason_and_claim_features():
+    doc = {
+        "term": "美国得克萨斯州", "claim_id": "a37b83a9",
+        "claim_title": "SpaceX星舰发射前紧急叫停",
+        "status": "unverified", "status_label": "未获证据",
+        "status_source": "local", "checkable": True,
+        "claim_text": "SpaceX 星舰试飞取消", "claim_subject": "SpaceX星舰",
+        "claim_predicates": ["取消"], "claim_score": 0.8,
+        "selection": {
+            "term": "SpaceX星舰", "status": "watch",
+            "members": ["SpaceX星舰", "美国得克萨斯州"],
+            "n": 10, "uids": 10, "bg": 0, "novelty": 1.0, "score": 15.0,
+            "first_seen": 100.0, "first_pub": 99.0,
+            "term_tag_hits": 10, "term_quality": 5,
+            "representative_reason": "同簇按 hashtag命中数 > 实体质量选代表",
+        },
+        "features": {
+            "claim_score": 0.8, "claim_predicates": ["取消"],
+            "predicate_count": 1, "checkable": True,
+            "sample_count": 10, "unique_uids": 10, "evidence_count": 0,
+            "fact_hit_count": 0, "web_hit_count": 0,
+        },
+        "samples": [], "evidence": [], "fact_hits": [],
+        "web_status": "not_run", "web_hits": [], "web_plan": [],
+        "web_queries": [], "todo": [], "referents": [], "queries": [],
+        "verdict": "", "verdict_label": "",
+    }
+    md = EV.render(doc)
+    assert "为什么雷达选中这条线索" in md
+    assert "不是谣言概率" in md
+    assert "SpaceX星舰" in md
+    assert "断言特征" in md
+    assert "谓词 取消（1 个）" in md
+
+
+def test_assess_marks_legacy_geographic_term_corrected_from_claim():
+    text = "SpaceX星舰发射前紧急叫停，现场直播。"
+    db = _DB([_post("m1", text, pub=1700000100.0)])
+    cand = {"_id": "美国得克萨斯州", "term": "美国得克萨斯州",
+            "samples": [{"mid": "m1", "uid": "u1", "name": "测试号",
+                         "text": text, "src": "nonhot_word",
+                         "topic": "Starbase", "fetched_at": 100.0,
+                         "pub_ts": 99.0}]}
+    v = _stub_verdict("unverified")
+    doc = EV.assess(db, cand, det=_Det(v), log=lambda *a: None)
+    sel = doc["selection"]
+    assert sel["term_source"] == "claim_correction"
+    assert sel["legacy_term"] == "美国得克萨斯州"
+    assert sel["term"] == "SpaceX星舰"
+    md = EV.render(doc)
+    assert "旧口径" in md and "已弃用" in md
+    assert "美国得克萨斯州" in md and "SpaceX星舰" in md
+    assert "旧口径未记录 hashtag/词质分" in md

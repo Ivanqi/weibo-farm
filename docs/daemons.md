@@ -157,10 +157,10 @@ Hashtag 规则改 `config/nonhot.yaml`；账号池直接写 MongoDB（采集号�
 |---|---|
 | 入口 | `scripts/early_watch.py --loop`（只读库，不发网络请求，不占 `WF_LANE`） |
 | 配置 | `config/early_watch.yaml`（周期/窗口/背景/最小帖号数/新颖度/每日名额/告警阈值/shadow|alert/停止标记） |
-| 做什么 | 从 `monitor.posts` 的非热搜来源找窗口内新出现、背景里少见、尚未上榜/未监测的词；词性候选 + `entities.novel` + 共同帖聚类，输出早期待核信号 |
+| 做什么 | 从 `monitor.posts` 的非热搜来源找窗口内新出现、背景里少见、尚未上榜/未监测的词；词性候选 + 话题标签主体 + 词质量选代表 + `entities.novel` + 共同帖聚类，过滤已上榜长实体的上下文簇，窗口/背景/热榜/watchwords 只读到本轮 `asof`，输出早期待核信号 |
 | 周期 | 默认 `interval_s=300`（5 分钟一轮）、窗口 1h、背景 6h |
 | 落库/落盘 | `monitor.early_candidates`（每词一条）、`monitor.early_alerts`（已告警词）、`monitor.early_runs`（每轮统计）；`alert` 模式才写 `article/evidence/<day>/claim/early-*.md`；`shadow` 默认只写候选 |
-| 日志 | `data/daemons/early.log`（窗口/背景帖数、过滤原因、簇分数、shadow/below_threshold/already/cap） |
+| 日志 | `data/daemons/early.log`（窗口/背景帖数、on_board/term/context 过滤、簇分数、shadow/below_threshold/already/cap） |
 | 停止 | `bash scripts/daemons.sh stop early`（或 `stop all`） |
 
 **边界**：early 只表示「最近有人在非热搜源里开始提到」，不是谣言判定、也不代表已扩散。分数是
@@ -169,6 +169,8 @@ Hashtag 规则改 `config/nonhot.yaml`；账号池直接写 MongoDB（采集号�
 `"$PY" -u -m scripts.early_watch --day 20261221 --mode alert --write`。它不替代
 `hot_claim_watch` 的晚期待核线索和正式 claim 卡；`early-*.md` 与 `lead-*.md` 均不算正式证据卡。
 按需核验用 `scripts/early_verify.py`（不常驻、不占 `WF_LANE`）：它抽具体断言、查事实/辟谣/附注，可选
-Bing/裁判文书站限定检索，更新 `monitor.early_verifications` 与 `early_candidates.verification`，并统一写
-`article/evidence/<day>/claim/claim-早期线索-*.md`（`claim_watch` 复用同一卡构造器）。`--live`/`--notes`/
-`--web` 才会发外部请求，搜索结果只作为证据线索，不能自动下谣言结论。
+Bing/裁判文书站限定检索，更新 `monitor.early_verifications`（含 `selection/features`）与
+`early_candidates.verification`，并统一写 `article/evidence/<day>/claim/claim-早期线索-*.md`
+（`claim_watch` 复用同一卡构造器）。卡面把旧地名代表词显示为“已弃用”并给出按断言主体修正后的核验主体；
+入选依据与断言级特征只作待核依据，不是谣言概率。`--live`/`--notes`/`--web` 才会发外部请求，搜索结果
+只作为证据线索，不能自动下谣言结论。历史标签和回放分别是 `scripts/early_labels.py`、`scripts/early_backtest.py`。

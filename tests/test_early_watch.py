@@ -204,3 +204,57 @@ def test_early_reports_are_not_card_scan_targets():
     assert is_claim_lead_report(d / "early-量子手机.md")
     assert is_claim_lead_report(d / "lead-量子手机.md")
     assert not is_claim_lead_report(d / "claim-说法扩散-打拳.md")
+
+
+def test_hot_terms_do_not_see_future_entries():
+    db = _DB({"hot_items": [
+        {"word": "旧热点", "ts": 9000.0},
+        {"word": "未来热点", "ts": 12000.0},
+    ]})
+    got = EW._hot_terms(db, 10000.0)
+    assert "旧热点" in got
+    assert "未来热点" not in got
+
+
+def test_cluster_representative_prefers_tagged_entity_over_geography():
+    mids = {"m1", "m2", "m3"}
+    rows = [
+        {"term": "美国得克萨斯州", "n": 3, "uids": 3, "bg": 0,
+         "novelty": 1.0, "score": 15.0, "first_seen": 1.0,
+         "last_seen": 4.0, "first_pub": 1.0, "sources": {}, "topics": {},
+         "samples": [], "tag_n": 0},
+        {"term": "SpaceX星舰", "n": 3, "uids": 3, "bg": 0,
+         "novelty": 1.0, "score": 15.0, "first_seen": 1.0,
+         "last_seen": 4.0, "first_pub": 1.0, "sources": {}, "topics": {},
+         "samples": [], "tag_n": 3},
+    ]
+    win = {"美国得克萨斯州": {"mids": mids}, "SpaceX星舰": {"mids": mids}}
+    out = EW._cluster(rows, win)
+    assert out[0]["term"] == "SpaceX星舰"
+    assert out[0]["term_quality"] > 0
+    assert "hashtag" in out[0]["representative_reason"]
+
+
+def test_context_of_long_hot_entity_drops_residual_geography_cluster():
+    def _fn(text):
+        out = set()
+        if "美国得克萨斯州" in text:
+            out.add("美国得克萨斯州")
+        if "#SpaceX星舰迎第16次试飞#" in text:
+            out.add("SpaceX星舰迎第16次试飞")
+        return out
+
+    db = _DB({
+        "posts": [
+            _doc("m1", "u1", "#SpaceX星舰迎第16次试飞# 美国得克萨斯州", 9000.0),
+            _doc("m2", "u2", "#SpaceX星舰迎第16次试飞# 美国得克萨斯州 现场", 9001.0),
+            _doc("m3", "u3", "#SpaceX星舰迎第16次试飞# 美国得克萨斯州 发射台", 9002.0),
+        ],
+        "hot_items": [{"word": "SpaceX星舰迎第16次试飞", "ts": 9900.0}],
+    })
+    out, stats = EW.discover(
+        db, now=10000.0, since=6400.0, bg_since=-15200.0,
+        min_uids=2, min_posts=2, novelty=0.5,
+        term_fn=_fn, log=lambda *a: None)
+    assert out == []
+    assert stats["dropped"].get("on_board_context") == 1

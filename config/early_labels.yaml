@@ -1,0 +1,10 @@
+# 早期待核雷达的历史标签集。
+# 标签是「事后已核实/已复盘」的条目，用于回测，不是谣言预测训练集。
+sources:
+  # piyao.org.cn 抓取的历史辟谣记录（71 条），字段 known_at / verdict_kind。
+  factlib: data/factlib/facts.json
+  cases:
+    - cases/early.yaml
+  # 把本仓 monitor.early_verifications 的当前结论也纳入；未定/无法核查照样保留。
+  verifications: true
+manual: []

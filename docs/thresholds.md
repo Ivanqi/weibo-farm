@@ -601,6 +601,13 @@ section 文案含「线索，不是判定」 / 相关词条命中内容相近且
 
 **换阈值前必须**：用至少 7 天、按小时/批量回放的窗口重跑 `discover`，把分数分布与人工抽样
 命中/误报写回本节，再改 `alert_score_min`/`daily_k`；改完跑
-`tests._runner early_watch`、`bash scripts/preflight.sh --full`，并确认常驻 `early` 已 reload。
+`tests._runner early_watch`、`scripts/preflight.sh --full`，并确认常驻 `early` 已 reload。
+
+**历史标签与首次回放基线（2026-12-22）**：`scripts/early_labels --write` 导入 75 条标签
+（factlib 71、复盘案例 2、核验单 2；refuted 56 / misleading 17 / uncheckable 1 / unverified 1）。
+首次 `scripts.early_backtest --start "2026-12-21 21:30" --end "2026-12-22 00:10" --step-s 1800 --top-k 5`
+得到 5 个窗口（2 空窗）、区间标签 2、命中 0、漏检 2、P@5=0.000；这些标签是不确定核验结论且
+非热搜采集覆盖仅约 12-20 15:15 至 12-22 00:30，不能据此证明或否定雷达能力。当前阈值暂不变，
+继续在 `shadow` 下积累标签和可回放窗口；P@K 只在区间标签上计算，未匹配不是自动误报。
 
 

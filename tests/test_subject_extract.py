@@ -40,3 +40,11 @@ def test_subjects_of_dedup_and_order():
 def test_no_tag_returns_empty():
     assert SE.subjects_of("就是一段没标签的正文") == []
     assert SE.subjects_of("") == []
+
+
+def test_event_suffix_cuts_to_brand_entity():
+    assert SE.subject_of("SpaceX星舰第16次试飞") == "SpaceX星舰"
+    assert SE.subject_of("SpaceX星舰发射前紧急叫停") == "SpaceX星舰"
+    got = SE.subjects_of("#SpaceX星舰第16次试飞# #星舰第16次试飞紧急叫停#")
+    assert got[0] == "SpaceX星舰"
+    assert "星舰" in got
