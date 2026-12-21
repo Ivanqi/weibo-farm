@@ -20,7 +20,14 @@ from scripts import mongo_schema as S
 
 def test_every_field_documented():
     """库里的字段全部有说明。新加字段不加文档，这条会挂。"""
-    assert S.main([]) == 0, "有字段没登记 —— 跑 python -m scripts.mongo_schema 看 ⚠"
+    assert S.main(["--check"]) == 0, "有字段没登记 —— 跑 python -m scripts.mongo_schema 看 ⚠"
+
+
+def test_check_mode_does_not_write_docs(tmp_path):
+    """--check 是只读检查；preflight 和测试都不应顺手改写 docs/mongo_schema.md。"""
+    out = tmp_path / "mongo_schema.md"
+    assert S.main(["--check", "--out", str(out)]) == 0
+    assert not out.exists(), "--check 不应写文档"
 
 
 def test_render_marks_undocumented():

@@ -166,6 +166,16 @@
     "src/evidence/sources/buzz.py",
     "src/evidence/sections.py"
    ]
+  },
+  {
+   "at": "2026-12-21T21:52:00+08:00\n",
+   "reason": "docs/mongo_schema.md 改为用户手动维护：按用户要求加入 .gitignore 并从索引移除（本地文件保留）；mongo_schema --check 改为只读，preflight 不再自动改写",
+   "deleted": 13147,
+   "files": [
+    "docs/mongo_schema.md",
+    "scripts/mongo_schema.py",
+    "tests/test_mongo_schema.py"
+   ]
   }
  ]
 }

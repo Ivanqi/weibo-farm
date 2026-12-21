@@ -3,7 +3,7 @@
 
     python -m scripts.mongo_schema              # 写到 docs/mongo_schema.md
     python -m scripts.mongo_schema --stdout     # 打到屏幕
-    python -m scripts.mongo_schema --check      # 只检查：有字段没登记就返回 1
+    python -m scripts.mongo_schema --check      # 只检查、不写文件：有字段没登记就返回 1
 
 ## 为什么要「生成」而不是「手写」
 
@@ -1757,7 +1757,7 @@ def render(rows: list[dict]) -> tuple[str, list[str]]:
     out.append("bash mongo.sh post 5311164159625869        # 单帖热度时间线（post_stats）")
     out.append("bash mongo.sh evidence whistle 女司机        # 结论能点回原文吗")
     out.append("bash mongo.sh watch                        # 回访队列")
-    out.append("python -m scripts.mongo_schema --check     # 有字段没登记就报错")
+    out.append("python -m scripts.mongo_schema --check     # 只检查、不写文件；有字段没登记就报错")
     out.append("```")
     out.append("")
 
@@ -1790,7 +1790,7 @@ def render(rows: list[dict]) -> tuple[str, list[str]]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--stdout", action="store_true", help="打到屏幕，不写文件")
-    ap.add_argument("--check", action="store_true", help="有未登记字段就返回 1")
+    ap.add_argument("--check", action="store_true", help="只检查、不写文件；有未登记字段就返回 1")
     ap.add_argument("--out", default=str(ROOT / "docs" / "mongo_schema.md"))
     a = ap.parse_args(argv)
 
@@ -1804,6 +1804,8 @@ def main(argv=None) -> int:
 
     if a.stdout:
         print(text)
+    elif a.check:
+        print("检查模式：不写 %s" % a.out)
     else:
         p = Path(a.out)
         p.parent.mkdir(parents=True, exist_ok=True)
