@@ -156,6 +156,16 @@
     "src/evidence/sources/buzz.py",
     "src/evidence/sections.py"
    ]
+  },
+  {
+   "at": "2026-12-21T21:45:24+08:00\n",
+   "reason": "热搜卡首发时序：没有≥2条同事件帖时改为样本时间线（删旧混杂时间线渲染 64 行，新增 99 行），schema 文档计数刷新；均为有意改动",
+   "deleted": 186,
+   "files": [
+    "docs/mongo_schema.md",
+    "src/evidence/sources/buzz.py",
+    "src/evidence/sections.py"
+   ]
   }
  ]
 }

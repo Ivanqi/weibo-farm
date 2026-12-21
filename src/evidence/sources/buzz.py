@@ -922,6 +922,102 @@ def reorder(md):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _timeline_pick(events, word):
+    """挑第一簇「正文重提词条」至少 2 条的事件；没有就返回 None。
+
+    只用标签提及、正文不再提该词条的行不算同一事件（例如 PowerCity 这类活动词，
+    总有一批帖只挂活动标签、正文是另一种文案）。但也不能在 top 簇全被剔掉时
+    还打印“借标签蹭流量 1 条已剔除”加一张空表。
+    """
+    for g in events or []:
+        about, hitched = [], []
+        for p in (g.get("rows") or []):
+            (about if _own_about(word, p.get("text") or "") else hitched).append(p)
+        if len(about) >= 2:
+            return g, about, hitched
+    return None
+
+
+def timeline_section(c: dict) -> list[str]:
+    """§2 首发时序。只有至少 2 条正文重提词条的簇才叫“同一件事”。"""
+    out = []
+    A = out.append
+    ev = c.get("events") or []
+    es = c.get("ev_sum") or {}
+    _w = c.get("word") or ""
+    picked = _timeline_pick(ev, _w)
+
+    def _sample_table():
+        A("| 发布 | 账号 | 粉丝 | 赞 | 通道 | 正文/标签 |")
+        A("|---|---|---|---|---|---|")
+        rows = sorted(c.get("first") or c.get("sample") or [],
+                      key=lambda x: T.pub_ts(x) or 0.0)
+        for p in rows[:20]:
+            tags = " ".join("#%s#" % t for t in (p.get("tags") or [])[:3])
+            body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:34]
+            A("| %s | [%s](%s) | %s | %s | %s | %s %s |" % (
+                _t(p.get("when")), p.get("name") or p.get("uid"), _link(p.get("mid")),
+                _n(p.get("followers")), _n(p.get("likes")), p.get("sort") or "",
+                body, tags))
+        A("")
+
+    if picked:
+        top, about, hitched = picked
+        A("## 2. 首发时序（同一件事的时间线）")
+        A("")
+        A("这个词条下 **%d 条**帖聚成 **%d 簇说法**；下表放正文重提该词条、至少 2 条的最大簇"
+          "（**%d 条 / %d 个号 · 类型：%s**）——只有同一件事才谈得上「谁先发」。" % (
+              es.get("n_posts") or c.get("n") or 0, es.get("n_clusters") or len(ev),
+              top["n"], top["n_uids"], top["kind"]))
+        A("")
+        if hitched:
+            A("> **仅标签提及、未进时间线 %d 条**：剥掉标签后正文没有再出现「%s」"
+              "（例：%s）。这可能是无关帖，也可能是同一活动下的另一种文案；"
+              "本表只排正文重提词条的同事件帖，不把它们当作同一件事。" % (
+                  len(hitched), _w[:14],
+                  " ".join((hitched[0].get("text") or "").split())[:40]))
+            A("")
+        A("| 发布 | 账号 | 粉丝 | 赞 | 正文 |")
+        A("|---|---|---|---|---|")
+        for p in sorted(about, key=lambda x: T.pub_ts(x) or 0.0)[:20]:
+            body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:46]
+            A("| %s | [%s](%s) | %s | %s | %s |" % (
+                _t(p.get("when")), p.get("name") or p.get("uid"), _link(p.get("mid")),
+                _n(p.get("followers")), _n(p.get("likes")), body))
+        A("")
+        rest = [g for g in ev if g is not top]
+        if rest:
+            A("### 同词条下的其他说法（**不参与**上面那条时间线）")
+            A("")
+            A("| 类型 | 条数 | 号 | 代表正文 |")
+            A("|---|---|---|---|")
+            for g in rest[:8]:
+                A("| %s | %d | %d | %s |" % (
+                    g["kind"], g["n"], g["n_uids"],
+                    (g["rep"] or "").replace("|", "/").replace("\n", " ")[:52]))
+            A("")
+            A("> 这一层是这次新加的：热搜词条是个**话题桶**，桶里同时有带货券帖、新闻通稿、"
+              "某人的牢骚、炫富段子。把整桶按时间排一遍叫「首发时序」是错的——"
+              "「卢诗翰提一句卫生巾」和「五个号同发同一段京东促销」不是一件事，"
+              "放进同一条时间线只会让人以为它们有关。现在只对正文重提词条、至少 2 条的最大簇排时间线，"
+              "其余簇单列并按类型分档（广告 / 新闻 / 抽象 / 个人）。")
+            A("")
+    elif ev:
+        A("## 2. 首发时序（样本时间线，未聚出同一事件）")
+        A("")
+        A("这个词条下 **%d 条**帖聚成 **%d 簇说法**，但没有任何一簇留下 **≥2 条**正文重提该词条的帖，"
+          "不能把其中某一簇当成「同一件事的时间线」。下面按发布时间列前 20 条采集样本，"
+          "只表示样本里的先后，不表示同一事件的首发顺序。" % (
+              es.get("n_posts") or c.get("n") or 0, es.get("n_clusters") or len(ev)))
+        A("")
+        _sample_table()
+    else:
+        A("## 2. 首发时序（前 20 条，按发布时间）")
+        A("")
+        _sample_table()
+    return out
+
+
 def render(c: dict, contrast: str = "") -> str:
     """`contrast` = 对抗性对照段（`sources/contrast.py` 生成），插在 0.5 之后。
 
@@ -1261,70 +1357,9 @@ def render(c: dict, contrast: str = "") -> str:
           "不说明「谁付的钱」（代运营模板、编辑器默认尾巴都能造成同样形态）。")
         A("")
     # ── 2. 首发时序：只对**同一件事**谈
-    ev = c.get("events") or []
-    es = c.get("ev_sum") or {}
-    if ev:
-        top = ev[0]
-        A("## 2. 首发时序（同一件事的时间线）")
-        A("")
-        A("这个词条下 **%d 条**帖聚成 **%d 簇说法**；下表只放最大那一簇"
-          "（**%d 条 / %d 个号 · 类型：%s**）——只有同一件事才谈得上「谁先发」。" % (
-              es.get("n_posts") or c.get("n") or 0, es.get("n_clusters") or len(ev),
-              top["n"], top["n_uids"], top["kind"]))
-        A("")
-        # ── 主体闸门：带了这个话题标签、但正文在说别的事的帖，不算「同一件事」。
-        # 实测（2026-11-28 济南医保卡）：「深山里的妖狐」那条正文全是董明珠直播训人，
-        # 只在标签里挂了 #济南医保骂人主播被解除劳动关系# 当流量入口 —— 它进时间线
-        # 会让读者以为它在说济南医保。判据是「剥掉标签之后，正文里还提不提这件事」。
-        _w = (c.get("word") or "")
-        _about, _hitched = [], []
-        for _p in top["rows"]:
-            (_about if _own_about(_w, _p.get("text") or "") else _hitched).append(_p)
-        A("")
-        if _hitched:
-            A("> **借标签蹭流量 %d 条已剔除**：这些帖只把「%s」放在话题标签里，"
-              "剥掉标签后正文说的是别的事（例：%s）。它们对这条热搜是流量入口，"
-              "不是同一件事，不进时间线。" % (
-                  len(_hitched), _w[:14],
-                  " ".join((_hitched[0].get("text") or "").split())[:40]))
-            A("")
-        A("| 发布 | 账号 | 粉丝 | 赞 | 正文 |")
-        A("|---|---|---|---|---|")
-        for p in sorted(_about, key=lambda x: T.pub_ts(x) or 0.0)[:20]:
-            body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:46]
-            A("| %s | [%s](%s) | %s | %s | %s |" % (
-                _t(p.get("when")), p.get("name") or p.get("uid"), _link(p.get("mid")),
-                _n(p.get("followers")), _n(p.get("likes")), body))
-        A("")
-        rest = ev[1:]
-        if rest:
-            A("### 同词条下的其他说法（**不参与**上面那条时间线）")
-            A("")
-            A("| 类型 | 条数 | 号 | 代表正文 |")
-            A("|---|---|---|---|")
-            for g in rest[:8]:
-                A("| %s | %d | %d | %s |" % (
-                    g["kind"], g["n"], g["n_uids"],
-                    (g["rep"] or "").replace("|", "/").replace("\n", " ")[:52]))
-            A("")
-            A("> 这一层是这次新加的：热搜词条是个**话题桶**，桶里同时有带货券帖、新闻通稿、"
-              "某人的牢骚、炫富段子。把整桶按时间排一遍叫「首发时序」是错的——"
-              "「卢诗翰提一句卫生巾」和「五个号同发同一段京东促销」不是一件事，"
-              "放进同一条时间线只会让人以为它们有关。现在只对最大簇排时间线，"
-              "其余簇单列并按类型分档（广告 / 新闻 / 抽象 / 个人）。")
-            A("")
-    else:
-        A("## 2. 首发时序（前 20 条，按发布时间）")
-        A("")
-        A("| 发布 | 账号 | 粉丝 | 赞 | 通道 | 正文/标签 |")
-        A("|---|---|---|---|---|---|")
-        for p in c["first"]:
-            tags = " ".join("#%s#" % t for t in (p.get("tags") or [])[:3])
-            body = (p.get("text") or "").replace("|", "/").replace("\n", " ")[:34]
-            A("| %s | [%s](%s) | %s | %s | %s | %s %s |" % (
-                _t(p["when"]), p["name"] or p["uid"], _link(p["mid"]),
-                _n(p["followers"]), _n(p["likes"]), p["sort"], body, tags))
-        A("")
+    for _ln in timeline_section(c):
+        A(_ln)
+    A("")
 
     # ── 2.5 扩散分层 + 2.6 转发者画像（谁先来、谁真的被触达）
     sp = c.get("spread") or {}

@@ -15,16 +15,16 @@
 | monitor | cardid_cards | 497 | 普通 | （未登记） |
 | monitor | cascade_slots | 1825 | 普通 | （未登记） |
 | monitor | causal_fams | 5909 | 普通 | 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求） |
-| monitor | comment_probe | 8450 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
-| monitor | comments | 295390 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
+| monitor | comment_probe | 8451 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
+| monitor | comments | 295480 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
 | monitor | counters | 1 | 普通 | 全局自增计数（run id 之类）。 |
 | monitor | cursors | 402 | 普通 | 每议题的增量游标（跑到第几轮、上次看到的 mid/页码）。 |
 | monitor | debunk_items | 66 | 普通 | 官方辟谣条目：由 scripts.debunk_scan 从 #联合辟谣# 日汇总拆出，用于和热搜说法配对 |
-| monitor | demog_cache | 83268 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
+| monitor | demog_cache | 83288 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
 | monitor | diffusion_edges | 3178 | 普通 | （未登记） |
 | monitor | dup_vet | 869 | 普通 | 同稿核验留痕：每个议题每轮的同稿组 + 主页核验结论（matrix/batch/ambient/copy） |
 | monitor | early_candidates | 7 | 普通 | 早期待核雷达候选：非热搜采集窗口内新颖、但尚未进入热榜/监测词的对象；按词聚合、同一批帖重叠聚簇，只用于排序，不下谣言结论。`scripts/early_watch.py` 写。 |
-| monitor | early_runs | 21 | 普通 | 早期待核雷达的每轮运行记录（窗口/背景帖数、过滤原因、候选与预警统计）。`scripts/early_watch.py` 写。 |
+| monitor | early_runs | 22 | 普通 | 早期待核雷达的每轮运行记录（窗口/背景帖数、过滤原因、候选与预警统计）。`scripts/early_watch.py` 写。 |
 | monitor | early_verifications | 2 | 普通 | 早期待核线索的 L2 核验单：抽出的具体断言、本地/现场证据、可执行核查动作与人工结论记录；`scripts/early_verify.py` 写。这是证据档位，不是自动谣言判定。 |
 | monitor | event_ids | 3413 | 普通 | 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10） |
 | monitor | events | 144 | 普通 | 事件档：一条事件 = 一批词条的集合（2026-12-05 建） |
@@ -32,23 +32,23 @@
 | monitor | evidence_queue | 5 | 普通 | 证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢） |
 | monitor | family_pool | 116 | 普通 | （未登记） |
 | monitor | heartbeat | 14 | 普通 | **心跳台账**：每个常驻任务一行（`_id` = 任务名），每轮结束覆盖写。存在的理由：`at` 一直新鲜**不等于**在干活 —— 抓取函数抛 NameError 空转两天、Cookie 失效空转 14.8 天，两次都是「活着但零产出」。所以判异常有两条：太旧，或连续 N 轮 `items_out == 0`。`src/heartbeat.py` 写，`bash scripts/sched.sh status` 看。 |
-| monitor | hot_claim_coverage | 1628 | 普通 | 热词覆盖审计：每个热词在 hot_posts/posts/verdicts/hot_claim_leads 里各有多少覆盖，标出未覆盖原因。 |
+| monitor | hot_claim_coverage | 1647 | 普通 | 热词覆盖审计：每个热词在 hot_posts/posts/verdicts/hot_claim_leads 里各有多少覆盖，标出未覆盖原因。 |
 | monitor | hot_claim_leads | 28 | 普通 | 热词「待核线索」：从热榜词及邻近词语料里找纠正帖、身份组合分歧、事实字段分歧和对抗性说法对；只产出线索，不下谣言结论。`scripts/hot_claim_watch.py` 写。 |
-| monitor | hot_claim_runs | 92 | 普通 | 热词线索的每轮运行记录（选词、lead/drop 统计、热词覆盖汇总）；`scripts/hot_claim_watch.py` 写。 |
+| monitor | hot_claim_runs | 93 | 普通 | 热词线索的每轮运行记录（选词、lead/drop 统计、热词覆盖汇总）；`scripts/hot_claim_watch.py` 写。 |
 | monitor | hot_items | 456796 | 普通 | 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。 |
-| monitor | hot_posts | 776593 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
-| monitor | hot_signal | 126671 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
+| monitor | hot_posts | 776722 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
+| monitor | hot_signal | 126683 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
 | monitor | login_check | 85 | 普通 | 登录态体检台账：每查一次写一行（`ok/age_days/left_days`）。Cookie 失效不报错、只静默停摆，靠这张表提前发现。`scripts/login_check.py` 写。 |
 | monitor | mood_hist | 1277 | 普通 | 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08） |
 | monitor | nonhot_accounts | 342 | 普通 | （未登记） |
 | monitor | nonhot_seen | 578 | 普通 | （未登记） |
 | monitor | obs | 10724 | 时序 | **时序集合**。议题级指标每轮一条，不去重 —— 这是「议题怎么长起来的」的原料。 |
 | monitor | opinion | 8753 | 时序 | **时序集合**。舆情桶序列：每 30 分钟一格的「新增帖数/新号/褒贬占比」外加和自身基线的偏离（z）。`scripts/opinion_series.py` 写。和 `obs` 的区别：obs 是一轮的横截面（400 条窗口，只增不减），opinion 是一格时间窗的新增（可增可减）。 |
-| monitor | pics | 17230 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
+| monitor | pics | 17242 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
 | monitor | policy | 382 | 普通 | 政策原文语料：国务院政策文件库（sousuo.www.gov.cn/zhengcelibrary_gw）按标题/正文检索到的文件条目。用途是给「官方到底说没说、怎么说的」提供可直接引用的一手文本，替代过去从微博政务号转述里读口径的做法（2026-12-07 建）。 |
 | monitor | policy_runs | 9 | 普通 | 政策增量常驻的**运行记录**（2026-12-12 建）：每天一行，`_id` 是东八区日期。存在的理由是「空与失败必须可区分」——政策库只覆盖国务院层面，`--hot` 命中 0 个词是常态，这时 `policy.fetched_at` 不会变，拿它当探针会把「跑了但今天没有新政」误报成停摆。所以另记这份运行记录，`sched` 的 policy 探针查它的 `at`（36 小时没有 = 真的没跑）。 |
-| monitor | post_stats | 111383 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
-| monitor | posts | 195349 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
+| monitor | post_stats | 111386 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
+| monitor | posts | 195368 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
 | monitor | publish_log | 13 | 普通 | （未登记） |
 | monitor | publish_outcomes | 1 | 普通 | （未登记） |
 | monitor | rounds | 47721 | 普通 | 每轮每议题的结论流水（议题级），**不覆盖** —— 要看趋势就得留每一轮。 |
@@ -349,7 +349,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用
 
-共 8450 条，抽样 300 条统计字段。
+共 8451 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -394,7 +394,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料）
 
-共 295390 条，抽样 300 条统计字段。
+共 295480 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -454,7 +454,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。
 
-共 83268 条，抽样 300 条统计字段。
+共 83288 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -575,33 +575,33 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 早期待核雷达的每轮运行记录（窗口/背景帖数、过滤原因、候选与预警统计）。`scripts/early_watch.py` 写。
 
-共 21 条，抽样 21 条统计字段。
+共 22 条，抽样 22 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `alert_terms` | array | 21/21 | 本轮实际发出告警的代表词列表 |  |
-| `alerted_today` | int | 21/21 | 本轮结束后当天累计告警数 | 0 |
-| `alerts` | int | 21/21 | 本轮实际发出的告警数 | 0 |
-| `background_s` | float | 21/21 | 背景窗口秒数 | 21600.0 |
-| `clusters` | int | 21/21 | 最终簇数 | 2 |
-| `day` | str | 21/21 | 运行日 YYYYMMDD（CST） | 20261221 |
-| `deferred` | array | 21/21 | 因每日名额/已告警而暂缓的候选词列表 |  |
-| `docs_background` | int | 21/21 | 背景窗口内帖子数 | 635 |
-| `docs_total` | int | 21/21 | window+background 去重后的帖子数 | 751 |
-| `docs_window` | int | 21/21 | 窗口内帖子数 | 116 |
-| `dropped` | object | 21/21 | 过滤原因计数 `{原因: 数量}` | {'term_filter': 15, 'on_board': 7} |
-| `eligible` | int | 21/21 | 达到 alert_score_min 的候选簇数 | 1 |
-| `generated_at` | float | 21/21 | 运行时刻（unix） | 1797854670.0716267 |
-| `kept_terms` | int | 21/21 | 通过榜单/词形过滤后的词数 | 7 |
-| `max_score` | float | 21/21 | 本轮最高候选分数 | 15.0 |
-| `mode` | str | 21/21 | shadow/alert | shadow |
-| `novel` | int | 21/21 | 新颖度过滤后词数 | 29 |
-| `terms_background` | int | 21/21 | 背景窗口抽出的候选词数 | 5375 |
-| `terms_window` | int | 21/21 | 窗口内抽出的候选词数 | 1282 |
-| `window_s` | float | 21/21 | 窗口秒数 | 3600.0 |
-| `write` | bool | 21/21 | 是否写库（true 表示非 dry） | True |
-| `dropped.on_board` | int | 21/21 | 某过滤原因的计数（on_board/term_filter） | 7 |
-| `dropped.term_filter` | int | 21/21 | 某过滤原因的计数（on_board/term_filter） | 15 |
+| `alert_terms` | array | 22/22 | 本轮实际发出告警的代表词列表 |  |
+| `alerted_today` | int | 22/22 | 本轮结束后当天累计告警数 | 0 |
+| `alerts` | int | 22/22 | 本轮实际发出的告警数 | 0 |
+| `background_s` | float | 22/22 | 背景窗口秒数 | 21600.0 |
+| `clusters` | int | 22/22 | 最终簇数 | 2 |
+| `day` | str | 22/22 | 运行日 YYYYMMDD（CST） | 20261221 |
+| `deferred` | array | 22/22 | 因每日名额/已告警而暂缓的候选词列表 |  |
+| `docs_background` | int | 22/22 | 背景窗口内帖子数 | 635 |
+| `docs_total` | int | 22/22 | window+background 去重后的帖子数 | 751 |
+| `docs_window` | int | 22/22 | 窗口内帖子数 | 116 |
+| `dropped` | object | 22/22 | 过滤原因计数 `{原因: 数量}` | {'term_filter': 15, 'on_board': 7} |
+| `eligible` | int | 22/22 | 达到 alert_score_min 的候选簇数 | 1 |
+| `generated_at` | float | 22/22 | 运行时刻（unix） | 1797854670.0716267 |
+| `kept_terms` | int | 22/22 | 通过榜单/词形过滤后的词数 | 7 |
+| `max_score` | float | 22/22 | 本轮最高候选分数 | 15.0 |
+| `mode` | str | 22/22 | shadow/alert | shadow |
+| `novel` | int | 22/22 | 新颖度过滤后词数 | 29 |
+| `terms_background` | int | 22/22 | 背景窗口抽出的候选词数 | 5375 |
+| `terms_window` | int | 22/22 | 窗口内抽出的候选词数 | 1282 |
+| `window_s` | float | 22/22 | 窗口秒数 | 3600.0 |
+| `write` | bool | 22/22 | 是否写库（true 表示非 dry） | True |
+| `dropped.on_board` | int | 22/22 | 某过滤原因的计数（on_board/term_filter） | 7 |
+| `dropped.term_filter` | int | 22/22 | 某过滤原因的计数（on_board/term_filter） | 15 |
 
 ## monitor.early_verifications
 
@@ -1876,19 +1876,19 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `items_out` | int\|NoneType | 8/14 | **这一轮产出了多少条**（monitor 是抓到的帖数、hot_watch 是快照条数）。连续 `zero_streak` 轮为 0 → 判异常，这是抓「活着但空转」的唯一依据。 | 180 |
 | `ok` | bool | 14/14 | 这一轮业务是否正常结束（异常时 `err` 有原因）。 | True |
 | `pid` | int | 14/14 | 进程 pid。**注意 PID 复用**：pid 相同不代表同一个进程，还要看 `started_at`。 | 24428 |
-| `prev_items_out` | int\|NoneType | 9/14 | 上一轮的产出量，方便一眼看出「从 40 掉到 0」。 | 180 |
+| `prev_items_out` | int\|NoneType | 8/14 | 上一轮的产出量，方便一眼看出「从 40 掉到 0」。 | 180 |
 | `quota_wait_s` | NoneType | 14/14 | 这一轮花在等配额上的秒数 —— 变慢时先看它。 |  |
 | `round_no` | int | 14/14 | 第几轮（进程内计数；进程重启会归零）。 | 2158 |
 | `started_at` | float | 14/14 | 进程启动时刻（unix），和 pid 一起用来识别「是不是同一个进程」。 | 1795615157.6380544 |
 | `took_s` | NoneType\|float | 11/14 | 这一轮耗时（秒）。 |  |
 | `zero_streak` | int | 14/14 | 连续零产出的轮数。达到判据里的 `zero_rounds` 就报警。 | 0 |
-| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 60 |
+| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 240 |
 | `extra.cands` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 3 |
 | `extra.claims` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | True |
 | `extra.dcard` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
 | `extra.every` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 1800 |
 | `extra.failed` | int | 2/14 | 这一轮失败的请求数。 | 3 |
-| `extra.groups` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 5 |
+| `extra.groups` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 6 |
 | `extra.hours` | float | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 12.0 |
 | `extra.limit` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 3 |
 | `extra.mature` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
@@ -1912,7 +1912,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 热词覆盖审计：每个热词在 hot_posts/posts/verdicts/hot_claim_leads 里各有多少覆盖，标出未覆盖原因。
 
-共 1628 条，抽样 300 条统计字段。
+共 1647 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1920,13 +1920,13 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `boards` | array | 300/300 | 出现的榜单列表 | life |
 | `claim_lead` | bool | 300/300 | 是否已有待核线索 | False |
 | `day` | str | 300/300 | 检测日 YYYYMMDD | 20261221 |
-| `generated_at` | float | 300/300 | 生成时刻（unix） | 1797859871.7042747 |
-| `hot_posts_n` | int | 300/300 | 窗口内 hot_posts 条数 | 56 |
+| `generated_at` | float | 300/300 | 生成时刻（unix） | 1797860782.9380538 |
+| `hot_posts_n` | int | 300/300 | 窗口内 hot_posts 条数 | 47 |
 | `posts_n` | int | 300/300 | posts 里 topic == query 的条数 | 0 |
 | `query` | str | 300/300 | 热词查询词 | 领导要求43秒无删减剪成30秒 |
 | `selected` | bool | 300/300 | 本轮是否被选中分析 | True |
 | `since_hours` | float | 300/300 | 热榜回看小时数 | 24.0 |
-| `snapshots` | int | 300/300 | 窗口内榜面快照数 | 70 |
+| `snapshots` | int | 300/300 | 窗口内榜面快照数 | 68 |
 | `status` | str | 300/300 | claim_lead/covered/uncovered/no_hot_posts | uncovered |
 | `verdicts_n` | int | 300/300 | verdicts 里 topic == query 的条数 | 0 |
 
@@ -2038,41 +2038,41 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 热词线索的每轮运行记录（选词、lead/drop 统计、热词覆盖汇总）；`scripts/hot_claim_watch.py` 写。
 
-共 92 条，抽样 92 条统计字段。
+共 93 条，抽样 93 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `coverage` | object | 87/92 | 覆盖汇总 | {'hot_total': 812, 'with_hot_posts… |
-| `coverage_rows` | array | 87/92 | 每个热词的覆盖行（字段同 hot_claim_coverage） | {'query': '领导要求43秒无删减剪成30秒', 'best… |
-| `day` | str | 92/92 | 检测日 YYYYMMDD | 20261221 |
-| `drop_reasons` | object | 92/92 | `{原因: 数量}` | {} |
-| `dropped` | int | 92/92 | 丢弃数量 | 0 |
-| `generated_at` | float | 92/92 | 运行时刻（unix） | 1797784981.3342605 |
-| `hot_total` | int | 92/92 | 窗口内热词总数 | 802 |
-| `leads` | int | 92/92 | 形成待核线索的数量 | 1 |
-| `seed_word` | NoneType\|str | 86/92 | --word 指定的种子词（没有则 null） | 36岁文科状元被妈妈催婚 |
-| `selected` | int | 92/92 | 本轮分析的热词数 | 1 |
-| `selected_queries` | array | 92/92 | 本轮选中的热词列表 | 36岁文科状元被妈妈催婚 |
-| `since_hours` | float | 92/92 | 热榜回看小时数 | 24.0 |
-| `coverage.claim_leads` | int | 87/92 | 已有线索的热词数 | 6 |
-| `coverage.covered` | int | 87/92 | 已有覆盖的热词数 | 0 |
-| `coverage.hot_total` | int | 87/92 | 热词总数 | 812 |
-| `coverage.in_posts` | int | 87/92 | 已进入 posts 的热词数 | 0 |
-| `coverage.in_verdicts` | int | 87/92 | 已有检测判定的热词数 | 0 |
-| `coverage.no_hot_posts` | int | 87/92 | 窗口内没有热帖的热词数 | 181 |
-| `coverage.uncovered` | int | 87/92 | 有热帖但未进入任何队列的热词数 | 625 |
-| `coverage.with_hot_posts` | int | 87/92 | 窗口内有热帖的热词数 | 630 |
-| `coverage_rows[].best_rank` | int | 87/92 | 最好名次 | 1 |
-| `coverage_rows[].boards` | array | 87/92 | 榜单列表 | life |
-| `coverage_rows[].claim_lead` | bool | 87/92 | 是否已有线索 | False |
-| `coverage_rows[].hot_posts_n` | int | 87/92 | 窗口内 hot_posts 条数 | 496 |
-| `coverage_rows[].posts_n` | int | 87/92 | posts 里 topic == query 的条数 | 0 |
-| `coverage_rows[].query` | str | 87/92 | 热词查询词 | 领导要求43秒无删减剪成30秒 |
-| `coverage_rows[].selected` | bool | 87/92 | 本轮是否被选中分析 | True |
-| `coverage_rows[].snapshots` | int | 87/92 | 榜面快照数 | 76 |
-| `coverage_rows[].status` | str | 87/92 | claim_lead/covered/uncovered/no_hot_posts | uncovered |
-| `coverage_rows[].verdicts_n` | int | 87/92 | verdicts 里 topic == query 的条数 | 0 |
-| `drop_reasons.no_conflict_evidence` | int | 86/92 | 某丢弃原因的数量 | 7 |
+| `coverage` | object | 88/93 | 覆盖汇总 | {'hot_total': 812, 'with_hot_posts… |
+| `coverage_rows` | array | 88/93 | 每个热词的覆盖行（字段同 hot_claim_coverage） | {'query': '领导要求43秒无删减剪成30秒', 'best… |
+| `day` | str | 93/93 | 检测日 YYYYMMDD | 20261221 |
+| `drop_reasons` | object | 93/93 | `{原因: 数量}` | {} |
+| `dropped` | int | 93/93 | 丢弃数量 | 0 |
+| `generated_at` | float | 93/93 | 运行时刻（unix） | 1797784981.3342605 |
+| `hot_total` | int | 93/93 | 窗口内热词总数 | 802 |
+| `leads` | int | 93/93 | 形成待核线索的数量 | 1 |
+| `seed_word` | NoneType\|str | 87/93 | --word 指定的种子词（没有则 null） | 36岁文科状元被妈妈催婚 |
+| `selected` | int | 93/93 | 本轮分析的热词数 | 1 |
+| `selected_queries` | array | 93/93 | 本轮选中的热词列表 | 36岁文科状元被妈妈催婚 |
+| `since_hours` | float | 93/93 | 热榜回看小时数 | 24.0 |
+| `coverage.claim_leads` | int | 88/93 | 已有线索的热词数 | 6 |
+| `coverage.covered` | int | 88/93 | 已有覆盖的热词数 | 0 |
+| `coverage.hot_total` | int | 88/93 | 热词总数 | 812 |
+| `coverage.in_posts` | int | 88/93 | 已进入 posts 的热词数 | 0 |
+| `coverage.in_verdicts` | int | 88/93 | 已有检测判定的热词数 | 0 |
+| `coverage.no_hot_posts` | int | 88/93 | 窗口内没有热帖的热词数 | 181 |
+| `coverage.uncovered` | int | 88/93 | 有热帖但未进入任何队列的热词数 | 625 |
+| `coverage.with_hot_posts` | int | 88/93 | 窗口内有热帖的热词数 | 630 |
+| `coverage_rows[].best_rank` | int | 88/93 | 最好名次 | 1 |
+| `coverage_rows[].boards` | array | 88/93 | 榜单列表 | life |
+| `coverage_rows[].claim_lead` | bool | 88/93 | 是否已有线索 | False |
+| `coverage_rows[].hot_posts_n` | int | 88/93 | 窗口内 hot_posts 条数 | 496 |
+| `coverage_rows[].posts_n` | int | 88/93 | posts 里 topic == query 的条数 | 0 |
+| `coverage_rows[].query` | str | 88/93 | 热词查询词 | 领导要求43秒无删减剪成30秒 |
+| `coverage_rows[].selected` | bool | 88/93 | 本轮是否被选中分析 | True |
+| `coverage_rows[].snapshots` | int | 88/93 | 榜面快照数 | 76 |
+| `coverage_rows[].status` | str | 88/93 | claim_lead/covered/uncovered/no_hot_posts | uncovered |
+| `coverage_rows[].verdicts_n` | int | 88/93 | verdicts 里 topic == query 的条数 | 0 |
+| `drop_reasons.no_conflict_evidence` | int | 87/93 | 某丢弃原因的数量 | 7 |
 
 ## monitor.hot_items
 
@@ -2092,7 +2092,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。
 
-共 776593 条，抽样 300 条统计字段。
+共 776722 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2114,7 +2114,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）
 
-共 126671 条，抽样 300 条统计字段。
+共 126683 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2345,7 +2345,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张
 
-共 17230 条，抽样 300 条统计字段。
+共 17242 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2411,7 +2411,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。
 
-共 111383 条，抽样 300 条统计字段。
+共 111386 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2445,7 +2445,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。
 
-共 195349 条，抽样 300 条统计字段。
+共 195368 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -10395,7 +10395,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 16/123 | kind=text 时该号在本窗口发了多少条。 | 2 |
 | `detail.anchor.n_uids` | int | 24/123 | kind=seed 时有多少个号转了这条。 | 10 |
 | `detail.anchor.name` | str | 4/123 | kind=text 时该号昵称。 | 果粒短剧 |
-| `detail.anchor.names` | array | 12/123 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 鬼哥顺势满仓 |
+| `detail.anchor.names` | array | 12/123 | 锚点那批号的昵称 | 鬼哥顺势满仓 |
 | `detail.anchor.overlap` | float | 4/123 | kind=text 时相邻两条的 4-gram 相似度中位。 | 0.945 |
 | `detail.anchor.seed` | str | 12/123 | kind=seed 时的原帖 mid。 | 5372186416120764 |
 | `detail.anchor.text` | str | 16/123 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 12月，瞄准华为链低价股！华为生态持续扩散，昇腾、鲲鹏、盘古、欧拉、… |
@@ -10405,7 +10405,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 102/123 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 102/123 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 102/123 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 102/123 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 102/123 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 102/123 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 102/123 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 102/123 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -10463,12 +10463,12 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.samples[].score` | int | 19/123 | 该帖抽象分（模型分与词表分取大）。 | 3 |
 | `detail.samples[].tags` | array | 19/123 | 该帖命中的信号列表（动作 / 品牌 / 零赞 / 标签墙）。 | 动作:限量 |
 | `detail.samples[].text` | str | 19/123 | 前 80 字。 | 好起来了，初中拳师，前途不可限量啊//@锦江老师的真爱粉:回复@静趣… |
-| `detail.batch.dispatch_groups[].low_n` | int | 2/123 | 组内低粉号数（粉丝 <100） | 4 |
+| `detail.batch.dispatch_groups[].low_n` | int | 2/123 | 组内低粉号数 | 4 |
 | `detail.batch.dispatch_groups[].n_posts` | int | 2/123 | 组内帖数 | 4 |
 | `detail.batch.dispatch_groups[].n_uids` | int | 2/123 | 组内账号数 | 4 |
 | `detail.batch.dispatch_groups[].names` | array | 2/123 | 组内账号昵称 | 湘潭公安 |
-| `detail.batch.dispatch_groups[].org_n` | int | 2/123 | 组内机构/政务/媒体号数 | 3 |
-| `detail.batch.dispatch_groups[].org_share` | float | 2/123 | 组内机构号占比（≥0.5 判分发） | 0.75 |
+| `detail.batch.dispatch_groups[].org_n` | int | 2/123 | 组内机构号数 | 3 |
+| `detail.batch.dispatch_groups[].org_share` | float | 2/123 | 组内机构号占比 | 0.75 |
 | `detail.batch.dispatch_groups[].text` | str | 2/123 | 这一组共用的话术片段 | 【22台手机协作直播大型晚会】11路升降机位、3路滑轨机位、6路游机… |
 | `detail.batch.dispatch_groups[].uids` | array | 2/123 | 组内账号 uid | 2626472857 |
 | `detail.batch.dup_groups[].low_n` | int | 12/123 | 同稿团里低粉/粉丝未知的号数。 | 2 |
@@ -10569,7 +10569,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 18/300 | kind=text 时该号在本窗口发了多少条。 | 8 |
 | `detail.anchor.n_uids` | int | 30/300 | kind=seed 时有多少个号转了这条。 | 2 |
 | `detail.anchor.name` | str | 14/300 | kind=text 时该号昵称。 | 果粒短剧 |
-| `detail.anchor.names` | array | 4/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | AlphaBii |
+| `detail.anchor.names` | array | 4/300 | 锚点那批号的昵称 | AlphaBii |
 | `detail.anchor.overlap` | float | 14/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 0.945 |
 | `detail.anchor.seed` | str | 26/300 | kind=seed 时的原帖 mid。 | 5372879967357849 |
 | `detail.anchor.text` | str | 18/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 录取通知书被烧后我用盒饭改写人生-第67集-全县第一的姜满穗拿到大学… |
@@ -10579,7 +10579,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -10736,7 +10736,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 22/300 | kind=text 时该号在本窗口发了多少条。 | 8 |
 | `detail.anchor.n_uids` | int | 25/300 | kind=seed 时有多少个号转了这条。 | 10 |
 | `detail.anchor.name` | str | 19/300 | kind=text 时该号昵称。 | 果粒短剧 |
-| `detail.anchor.names` | array | 3/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | A呆梨d |
+| `detail.anchor.names` | array | 3/300 | 锚点那批号的昵称 | A呆梨d |
 | `detail.anchor.overlap` | float | 19/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 0.945 |
 | `detail.anchor.seed` | str | 22/300 | kind=seed 时的原帖 mid。 | 5372186416120764 |
 | `detail.anchor.text` | str | 22/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 录取通知书被烧后我用盒饭改写人生-第67集-全县第一的姜满穗拿到大学… |
@@ -10746,7 +10746,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -10904,7 +10904,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 17/300 | kind=text 时该号在本窗口发了多少条。 | 63 |
 | `detail.anchor.n_uids` | int | 37/300 | kind=seed 时有多少个号转了这条。 | 19 |
 | `detail.anchor.name` | str | 14/300 | kind=text 时该号昵称。 | 琦琦分享 |
-| `detail.anchor.names` | array | 3/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 用户8328399233 |
+| `detail.anchor.names` | array | 3/300 | 锚点那批号的昵称 | 用户8328399233 |
 | `detail.anchor.overlap` | float | 14/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 1.0 |
 | `detail.anchor.seed` | str | 34/300 | kind=seed 时的原帖 mid。 | 5372879967357849 |
 | `detail.anchor.text` | str | 17/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | unifree洗脸巾来啦 护舒宝和自由点 她研社卫生巾还有苏菲 洁婷… |
@@ -10914,7 +10914,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -11070,7 +11070,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 10/300 | kind=text 时该号在本窗口发了多少条。 | 19 |
 | `detail.anchor.n_uids` | int | 42/300 | kind=seed 时有多少个号转了这条。 | 12 |
 | `detail.anchor.name` | str | 9/300 | kind=text 时该号昵称。 | 新X47 |
-| `detail.anchor.names` | array | 1/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 小丑面具i508 |
+| `detail.anchor.names` | array | 1/300 | 锚点那批号的昵称 | 小丑面具i508 |
 | `detail.anchor.overlap` | float | 9/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 0.868 |
 | `detail.anchor.seed` | str | 41/300 | kind=seed 时的原帖 mid。 | 5373229947946225 |
 | `detail.anchor.text` | str | 10/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | p 那个说我话的是人吗？还是不是人？给我惹事生非，用不着你瞎说 你他… |
@@ -11080,7 +11080,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 | 7879776796 |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 1796614200 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.632 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -11245,7 +11245,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 143/286 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 143/286 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 143/286 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 143/286 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 143/286 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 143/286 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 143/286 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 143/286 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -11402,7 +11402,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -11550,7 +11550,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 8/300 | kind=text 时该号在本窗口发了多少条。 | 7 |
 | `detail.anchor.n_uids` | int | 34/300 | kind=seed 时有多少个号转了这条。 | 4 |
 | `detail.anchor.name` | str | 6/300 | kind=text 时该号昵称。 | 新X47 |
-| `detail.anchor.names` | array | 2/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 雷军 |
+| `detail.anchor.names` | array | 2/300 | 锚点那批号的昵称 | 雷军 |
 | `detail.anchor.overlap` | float | 6/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 1.0 |
 | `detail.anchor.seed` | str | 32/300 | kind=seed 时的原帖 mid。 | 5374254558478406 |
 | `detail.anchor.text` | str | 8/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | p 那个说我话的是人吗？还是不是人？给我惹事生非，用不着你瞎说 你他… |
@@ -11560,7 +11560,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -11708,7 +11708,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 20/300 | kind=text 时该号在本窗口发了多少条。 | 17 |
 | `detail.anchor.n_uids` | int | 32/300 | kind=seed 时有多少个号转了这条。 | 14 |
 | `detail.anchor.name` | str | 13/300 | kind=text 时该号昵称。 | 新X47 |
-| `detail.anchor.names` | array | 7/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 掌上温岭 |
+| `detail.anchor.names` | array | 7/300 | 锚点那批号的昵称 | 掌上温岭 |
 | `detail.anchor.overlap` | float | 13/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 1.0 |
 | `detail.anchor.seed` | str | 25/300 | kind=seed 时的原帖 mid。 | 5373524085836925 |
 | `detail.anchor.text` | str | 20/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 女子收420万元彩礼结婚不到一年就离婚，男方起诉返还，女方卡里仅90… |
@@ -11718,7 +11718,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -11888,7 +11888,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -12026,7 +12026,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 8/300 | kind=text 时该号在本窗口发了多少条。 | 8 |
 | `detail.anchor.n_uids` | int | 23/300 | kind=seed 时有多少个号转了这条。 | 12 |
 | `detail.anchor.name` | str | 7/300 | kind=text 时该号昵称。 | 新X47 |
-| `detail.anchor.names` | array | 1/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 北屿西城 |
+| `detail.anchor.names` | array | 1/300 | 锚点那批号的昵称 | 北屿西城 |
 | `detail.anchor.overlap` | float | 7/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 0.868 |
 | `detail.anchor.seed` | str | 22/300 | kind=seed 时的原帖 mid。 | 5373922494646910 |
 | `detail.anchor.text` | str | 8/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 老觉得身边有人跟着我，给我捣乱 挑拨是非，他是干什么的凭什么他说话大… |
@@ -12036,7 +12036,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -12182,7 +12182,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 14/300 | kind=text 时该号在本窗口发了多少条。 | 2 |
 | `detail.anchor.n_uids` | int | 9/300 | kind=seed 时有多少个号转了这条。 | 4 |
 | `detail.anchor.name` | str | 12/300 | kind=text 时该号昵称。 | 新X47 |
-| `detail.anchor.names` | array | 2/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 扣扣吃土 |
+| `detail.anchor.names` | array | 2/300 | 锚点那批号的昵称 | 扣扣吃土 |
 | `detail.anchor.overlap` | float | 12/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 0.868 |
 | `detail.anchor.seed` | str | 7/300 | kind=seed 时的原帖 mid。 | 5374254558478406 |
 | `detail.anchor.text` | str | 14/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | [期待][期待] |
@@ -12192,7 +12192,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -12347,7 +12347,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -12494,7 +12494,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.n_posts` | int | 13/300 | kind=text 时该号在本窗口发了多少条。 | 3 |
 | `detail.anchor.n_uids` | int | 9/300 | kind=seed 时有多少个号转了这条。 | 3 |
 | `detail.anchor.name` | str | 6/300 | kind=text 时该号昵称。 | 新X47 |
-| `detail.anchor.names` | array | 7/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 迷妹小卖部 |
+| `detail.anchor.names` | array | 7/300 | 锚点那批号的昵称 | 迷妹小卖部 |
 | `detail.anchor.overlap` | float | 6/300 | kind=text 时相邻两条的 4-gram 相似度中位。 | 0.868 |
 | `detail.anchor.seed` | str | 2/300 | kind=seed 时的原帖 mid。 | 5374993810591536 |
 | `detail.anchor.text` | str | 13/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 𝟑毛一片‼️薇尔卫生巾组合🉐𝟏𝟎𝟎片💰𝟑𝟒.𝟗补贴神🚗点击购买 |
@@ -12504,7 +12504,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -12656,14 +12656,14 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.kind` | str | 7/300 | 锚点种类：`seed`=这批号共同转发的原帖；`text`=同一个号反复发的那段话。 | dup |
 | `detail.anchor.n_posts` | int | 7/300 | kind=text 时该号在本窗口发了多少条。 | 3 |
 | `detail.anchor.n_uids` | int | 7/300 | kind=seed 时有多少个号转了这条。 | 3 |
-| `detail.anchor.names` | array | 7/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 迷妹小卖部 |
+| `detail.anchor.names` | array | 7/300 | 锚点那批号的昵称 | 迷妹小卖部 |
 | `detail.anchor.text` | str | 7/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 𝟑毛一片‼️薇尔卫生巾组合🉐𝟏𝟎𝟎片💰𝟑𝟒.𝟗补贴神🚗点击购买 |
 | `detail.anchor.uids` | array | 7/300 | kind=seed 时转这条的号列表（卡片按它取证据帖）。 | 6707136733 |
 | `detail.batch.batch_names` | array | 150/300 | 连号段里的账号昵称。 |  |
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -12811,14 +12811,14 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.kind` | str | 9/300 | 锚点种类：`seed`=这批号共同转发的原帖；`text`=同一个号反复发的那段话。 | dup |
 | `detail.anchor.n_posts` | int | 9/300 | kind=text 时该号在本窗口发了多少条。 | 3 |
 | `detail.anchor.n_uids` | int | 9/300 | kind=seed 时有多少个号转了这条。 | 3 |
-| `detail.anchor.names` | array | 9/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 迷妹小卖部 |
+| `detail.anchor.names` | array | 9/300 | 锚点那批号的昵称 | 迷妹小卖部 |
 | `detail.anchor.text` | str | 9/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 𝟑毛一片‼️薇尔卫生巾组合🉐𝟏𝟎𝟎片💰𝟑𝟒.𝟗补贴神🚗点击购买 |
 | `detail.anchor.uids` | array | 9/300 | kind=seed 时转这条的号列表（卡片按它取证据帖）。 | 6707136733 |
 | `detail.batch.batch_names` | array | 150/300 | 连号段里的账号昵称。 |  |
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |
@@ -12968,14 +12968,14 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `detail.anchor.kind` | str | 6/300 | 锚点种类：`seed`=这批号共同转发的原帖；`text`=同一个号反复发的那段话。 | dup |
 | `detail.anchor.n_posts` | int | 6/300 | kind=text 时该号在本窗口发了多少条。 | 2 |
 | `detail.anchor.n_uids` | int | 6/300 | kind=seed 时有多少个号转了这条。 | 2 |
-| `detail.anchor.names` | array | 6/300 | 锚点那批号的昵称（与 detail.anchor.uids 对应） | 桃子捡漏 |
+| `detail.anchor.names` | array | 6/300 | 锚点那批号的昵称 | 桃子捡漏 |
 | `detail.anchor.text` | str | 6/300 | kind=text 时被复读的那段正文（剥过 `//@`）。 | 线下都还要25一包的[打脸]【3.8/包💥】淘淘氧棉卫生巾【3.8/… |
 | `detail.anchor.uids` | array | 6/300 | kind=seed 时转这条的号列表（卡片按它取证据帖）。 | 5329511253 |
 | `detail.batch.batch_names` | array | 150/300 | 连号段里的账号昵称。 |  |
 | `detail.batch.batch_uids` | array | 150/300 | 连号段里的账号 uid。 |  |
 | `detail.batch.bucket_at` | int | 150/300 | 命中的那个 30 分钟桶的起点（unix 秒）。 | 0 |
 | `detail.batch.coverage` | float | 150/300 | 连号覆盖率：桶内落在同一个连号段里的账号占比。全库 266 个 ≥8 帖桶的零分布 p99=0.167、max=0.25，所以 0.20 门槛只放行 1 个桶（实测假阳性 0/266）。 | 0.0 |
-| `detail.batch.dispatch_groups` | array | 150/300 | 被判通稿分发的同稿组（不计入批次判据） |  |
+| `detail.batch.dispatch_groups` | array | 150/300 | 被判为通稿分发的同稿组（不计入批次判据） |  |
 | `detail.batch.dup_accounts` | int | 150/300 | 跨号同稿涉及的账号数。 | 0 |
 | `detail.batch.dup_groups` | array | 150/300 | 同稿团：[{n_posts, n_uids, low_n, uids, names, text}]。 |  |
 | `detail.batch.dup_share` | float | 150/300 | 跨号同稿帖占桶内帖数的比例。 | 0.0 |

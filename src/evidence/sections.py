@@ -60,7 +60,7 @@ SECTIONS_BZ: tuple[Sec, ...] = (
     Sec("协同度（同量级对比）", ("coord",), 60,
         "同稿/集中度/峰值与同量级事件比的百分位（`src/coord.py`）"),
     Sec("首发时序", ("events", "ev_sum", "first", "word"), 70,
-        "只对最大那一簇排时间线；借标签蹭流量的帖被剔除"),
+        "有至少 2 条正文重提词条的同事件簇时排时间线；否则按发布时间列样本，不声称同一事件"),
     Sec("曝光强度", ("impact",), 80,
         "影响段（`src/evidence/impact.py`，在结论里也印摘要）"),
     Sec("受众构成", ("buckets", "small_share", "bigv_share", "zero_share"), 90,
