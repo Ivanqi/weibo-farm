@@ -9,25 +9,25 @@
 | 库 | 集合 | 条数 | 类型 | 说明 |
 |---|---|---:|---|---|
 | monitor | campaigns | 199 | 普通 | 战役台账：`(靶子, 叙事簇)` 跨天累积。账号是消耗品、战役才是资产 —— 对方每年换一批号，但「打谁、讲哪版」换不掉。`src/campaign.py` 写，`scripts/campaign_watch.py` 与 monitor 第 ⑤ 段共用 `scan_ledger()`。 |
-| monitor | card_cursors | 704 | 普通 | 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01） |
+| monitor | card_cursors | 705 | 普通 | 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01） |
 | monitor | card_outcomes | 1 | 普通 | （未登记） |
 | monitor | card_recheck_queue | 0 | 普通 | （未登记） |
-| monitor | cardid_cards | 486 | 普通 | （未登记） |
-| monitor | cascade_slots | 1821 | 普通 | （未登记） |
-| monitor | causal_fams | 5826 | 普通 | 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求） |
-| monitor | comment_probe | 8375 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
-| monitor | comments | 293059 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
+| monitor | cardid_cards | 487 | 普通 | （未登记） |
+| monitor | cascade_slots | 1822 | 普通 | （未登记） |
+| monitor | causal_fams | 5844 | 普通 | 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求） |
+| monitor | comment_probe | 8391 | 普通 | 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用 |
+| monitor | comments | 293361 | 普通 | 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料） |
 | monitor | counters | 1 | 普通 | 全局自增计数（run id 之类）。 |
 | monitor | cursors | 402 | 普通 | 每议题的增量游标（跑到第几轮、上次看到的 mid/页码）。 |
 | monitor | debunk_items | 66 | 普通 | 官方辟谣条目：由 scripts.debunk_scan 从 #联合辟谣# 日汇总拆出，用于和热搜说法配对 |
-| monitor | demog_cache | 82828 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
-| monitor | diffusion_edges | 3142 | 普通 | （未登记） |
+| monitor | demog_cache | 82882 | 普通 | 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。 |
+| monitor | diffusion_edges | 3178 | 普通 | （未登记） |
 | monitor | dup_vet | 869 | 普通 | 同稿核验留痕：每个议题每轮的同稿组 + 主页核验结论（matrix/batch/ambient/copy） |
-| monitor | early_candidates | 2 | 普通 | 早期待核雷达候选：非热搜采集窗口内新颖、但尚未进入热榜/监测词的对象；按词聚合、同一批帖重叠聚簇，只用于排序，不下谣言结论。`scripts/early_watch.py` 写。 |
-| monitor | early_runs | 2 | 普通 | 早期待核雷达的每轮运行记录（窗口/背景帖数、过滤原因、候选与预警统计）。`scripts/early_watch.py` 写。 |
+| monitor | early_candidates | 4 | 普通 | 早期待核雷达候选：非热搜采集窗口内新颖、但尚未进入热榜/监测词的对象；按词聚合、同一批帖重叠聚簇，只用于排序，不下谣言结论。`scripts/early_watch.py` 写。 |
+| monitor | early_runs | 3 | 普通 | 早期待核雷达的每轮运行记录（窗口/背景帖数、过滤原因、候选与预警统计）。`scripts/early_watch.py` 写。 |
 | monitor | event_ids | 3397 | 普通 | 事件 ID：同一「实体 + 动作」在 72 小时内算同一轮（`e:<sha1>`）。存在理由：一件事会被切成几百个热搜词条（梁杰财一案 7 天 267 个词条），按词条统计读者看到的是十几件不相干的事，这一层把说法压回事件（2026-12-10） |
 | monitor | events | 144 | 普通 | 事件档：一条事件 = 一批词条的集合（2026-12-05 建） |
-| monitor | evidence_cards | 1255 | 普通 | （未登记） |
+| monitor | evidence_cards | 1256 | 普通 | （未登记） |
 | monitor | evidence_queue | 2 | 普通 | 证据卡排队：窗口外产生的报警先登记，进窗口再出卡（一张都不能丢） |
 | monitor | family_pool | 116 | 普通 | （未登记） |
 | monitor | heartbeat | 14 | 普通 | **心跳台账**：每个常驻任务一行（`_id` = 任务名），每轮结束覆盖写。存在的理由：`at` 一直新鲜**不等于**在干活 —— 抓取函数抛 NameError 空转两天、Cookie 失效空转 14.8 天，两次都是「活着但零产出」。所以判异常有两条：太旧，或连续 N 轮 `items_out == 0`。`src/heartbeat.py` 写，`bash scripts/sched.sh status` 看。 |
@@ -35,19 +35,19 @@
 | monitor | hot_claim_leads | 27 | 普通 | 热词「待核线索」：从热榜词及邻近词语料里找纠正帖、身份组合分歧、事实字段分歧和对抗性说法对；只产出线索，不下谣言结论。`scripts/hot_claim_watch.py` 写。 |
 | monitor | hot_claim_runs | 85 | 普通 | 热词线索的每轮运行记录（选词、lead/drop 统计、热词覆盖汇总）；`scripts/hot_claim_watch.py` 写。 |
 | monitor | hot_items | 456076 | 普通 | 热搜榜快照：每 5 分钟一拍，一拍一行（`ts/word/rank/query`）。榜面**没有热度数字**，热度只能用排名当代理。`hot_watch.py` 写。 |
-| monitor | hot_posts | 774030 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
-| monitor | hot_signal | 126376 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
+| monitor | hot_posts | 774181 | 普通 | 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。 |
+| monitor | hot_signal | 126392 | 普通 | 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word） |
 | monitor | login_check | 85 | 普通 | 登录态体检台账：每查一次写一行（`ok/age_days/left_days`）。Cookie 失效不报错、只静默停摆，靠这张表提前发现。`scripts/login_check.py` 写。 |
-| monitor | mood_hist | 1266 | 普通 | 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08） |
+| monitor | mood_hist | 1267 | 普通 | 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08） |
 | monitor | nonhot_accounts | 342 | 普通 | （未登记） |
 | monitor | nonhot_seen | 572 | 普通 | （未登记） |
 | monitor | obs | 10707 | 时序 | **时序集合**。议题级指标每轮一条，不去重 —— 这是「议题怎么长起来的」的原料。 |
 | monitor | opinion | 8736 | 时序 | **时序集合**。舆情桶序列：每 30 分钟一格的「新增帖数/新号/褒贬占比」外加和自身基线的偏离（z）。`scripts/opinion_series.py` 写。和 `obs` 的区别：obs 是一轮的横截面（400 条窗口，只增不减），opinion 是一格时间窗的新增（可增可减）。 |
-| monitor | pics | 17177 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
+| monitor | pics | 17186 | 普通 | 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张 |
 | monitor | policy | 382 | 普通 | 政策原文语料：国务院政策文件库（sousuo.www.gov.cn/zhengcelibrary_gw）按标题/正文检索到的文件条目。用途是给「官方到底说没说、怎么说的」提供可直接引用的一手文本，替代过去从微博政务号转述里读口径的做法（2026-12-07 建）。 |
 | monitor | policy_runs | 9 | 普通 | 政策增量常驻的**运行记录**（2026-12-12 建）：每天一行，`_id` 是东八区日期。存在的理由是「空与失败必须可区分」——政策库只覆盖国务院层面，`--hot` 命中 0 个词是常态，这时 `policy.fetched_at` 不会变，拿它当探针会把「跑了但今天没有新政」误报成停摆。所以另记这份运行记录，`sched` 的 policy 探针查它的 `at`（36 小时没有 = 真的没跑）。 |
-| monitor | post_stats | 111241 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
-| monitor | posts | 194736 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
+| monitor | post_stats | 111249 | 时序 | **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。 |
+| monitor | posts | 194865 | 普通 | 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。 |
 | monitor | publish_log | 13 | 普通 | （未登记） |
 | monitor | publish_outcomes | 1 | 普通 | （未登记） |
 | monitor | rounds | 47636 | 普通 | 每轮每议题的结论流水（议题级），**不覆盖** —— 要看趋势就得留每一轮。 |
@@ -56,7 +56,7 @@
 | monitor | talk_queue | 25 | 普通 | （未登记） |
 | monitor | topic_seen | 402 | 普通 | （未登记） |
 | monitor | users | 956 | 普通 | 账号维表（慢变维）：uid → 最近一次核验到的粉丝数/微博数/发帖节奏/档位。事实表 `posts` 里那份 `followers` 是采集时的快照，缺 24%；判据要判断「这个号是不是低粉新号」时应以维表为准。`src/vetting.py` 的 `apply_vet` 与 `scripts/backfill_followers.py` 写。 |
-| monitor | verdicts | 300379 | 普通 | 逐帖检测结果，一条帖×一条判据一行，**可覆盖**（同一帖同一判据重跑会更新而不是追加）。`save_verdict` 写。 |
+| monitor | verdicts | 300607 | 普通 | 逐帖检测结果，一条帖×一条判据一行，**可覆盖**（同一帖同一判据重跑会更新而不是追加）。`save_verdict` 写。 |
 | monitor | watched | 7685 | 普通 | 关注队列：哪些帖要定期回访攒热度点。热帖和检测命中的帖自动进。 |
 | monitor | watchwords | 554 | 普通 | （未登记） |
 | whistle | 20261116 | 1017 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
@@ -94,7 +94,7 @@
 | whistle | 20261218 | 27435 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
 | whistle | 20261219 | 22594 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
 | whistle | 20261220 | 13594 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
-| whistle | 20261221 | 14793 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
+| whistle | 20261221 | 14925 | 普通 | 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。** |
 | rumor | 20261116 | 347 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261117 | 1081 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261118 | 596 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
@@ -130,7 +130,7 @@
 | rumor | 20261218 | 9261 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261219 | 7638 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | 20261220 | 5160 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
-| rumor | 20261221 | 9754 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
+| rumor | 20261221 | 9866 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | cursors | 0 | 普通 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | obs | 0 | 时序 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
 | rumor | opinion | 0 | 时序 | 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。 |
@@ -174,7 +174,7 @@
 | spam | 20261218 | 696 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | 20261219 | 640 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | 20261220 | 408 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
-| spam | 20261221 | 828 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
+| spam | 20261221 | 840 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | cursors | 0 | 普通 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | obs | 0 | 时序 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
 | spam | opinion | 0 | 时序 | 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。 |
@@ -244,7 +244,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 出卡游标：每个词/议题的水位线（上一次出卡的最大发布时间），新卡只统计水位线之后的帖；连续 7 天无新增才出「无新增」台账（2026-12-01）
 
-共 704 条，抽样 300 条统计字段。
+共 705 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -298,7 +298,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 486 条，抽样 300 条统计字段。
+共 487 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -317,7 +317,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 1821 条，抽样 300 条统计字段。
+共 1822 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -330,7 +330,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 解释族跨卡累积池：一张卡只抓 1 页、族要出现 ≥2 次才列，所以把每次算出的族累加到这里，第二张卡就能看到「累计」（零额外请求）
 
-共 5826 条，抽样 300 条统计字段。
+共 5844 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -348,7 +348,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区观测的每帖摘要：抓了几条、几个号、控评组、零赞占比、粉丝中位。`scripts/comment_probe.py` 每轮写一条，供卡片与查询直接用
 
-共 8375 条，抽样 300 条统计字段。
+共 8391 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -393,7 +393,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 评论区采样：按分钟级靠近「刚发出来、评论在涨」的帖，存评论原文（协同检测的原料）
 
-共 293059 条，抽样 300 条统计字段。
+共 293361 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -453,7 +453,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 号画像缓存（原来是一个 9.4 MB 的 `data/vet/demog.json`，2026-12-11 迁到库里）：键 `d:<uid>` 存属性明细（性别/生日/属地/注册日）、`p:<uid>` 存领域画像。换成集合的理由：多进程同时补画像时整份读-整份写会互相抹掉（同 `accounts.json` 那类 bug），而且没法按 uid 查/按时间清。`src/evidence/demog_store.py` 读写，`scripts/migrate_demog.py` 做迁移。
 
-共 82828 条，抽样 300 条统计字段。
+共 82882 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -473,7 +473,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 3142 条，抽样 300 条统计字段。
+共 3178 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -512,76 +512,80 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 早期待核雷达候选：非热搜采集窗口内新颖、但尚未进入热榜/监测词的对象；按词聚合、同一批帖重叠聚簇，只用于排序，不下谣言结论。`scripts/early_watch.py` 写。
 
-共 2 条，抽样 2 条统计字段。
+共 4 条，抽样 4 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `alert_day` | NoneType | 2/2 | 最近一次发出告警的日期 YYYYMMDD；未告警为空 |  |
-| `background_s` | float | 2/2 | 本轮背景窗口秒数 | 21600.0 |
-| `bg` | int | 2/2 | 背景窗口（去重后）该词出现帖数 | 0 |
-| `day` | str | 2/2 | 候选生成日 YYYYMMDD（CST） | 20261221 |
-| `first_pub` | float | 2/2 | 该词最早出现帖的发布时间（unix），读不出时为 0 | 1797808571.0 |
-| `first_seen` | float | 2/2 | 最早一次在采集窗口里见到该词的抓取时刻（unix） | 1797851394.9196465 |
-| `generated_at` | float | 2/2 | 最近一轮生成时刻（unix） | 1797854679.234687 |
-| `hot_first_ts` | NoneType | 2/2 | 该词最近一次进入热榜的首见时刻（unix，可空） |  |
-| `last_seen` | float | 2/2 | 最近一次见到该词的抓取时刻（unix） | 1797851394.9196465 |
-| `members` | array | 2/2 | 同簇词列表（同一批帖重叠 ≥80% 聚类） | Dan |
-| `n` | int | 2/2 | 窗口内该词代表簇的帖数 | 10 |
-| `n_members` | int | 2/2 | 同簇词数量 | 6 |
-| `novelty` | float | 2/2 | 新颖度（窗口/背景的极值归一化，0~1） | 1.0 |
-| `report_path` | NoneType | 2/2 | 告警报告相对路径（仅 alerted 时） |  |
-| `rounds` | int | 2/2 | 累计看到并写入该候选的轮数 | 2 |
-| `samples` | array | 2/2 | 最多 3 条样例帖（按窗口内抓取时刻排序） | {'mid': '5378461670835917', 'uid':… |
-| `score` | float | 2/2 | 排序分数：novelty × min(uids,20) × (1 + min(n,20)/20) | 15.0 |
-| `sources` | object | 2/2 | 采集来源分布 `{来源: 帖数}`（nonhot_account/nonhot_word/nonhot_hashtag） | {'nonhot_word': 10} |
-| `status` | str | 2/2 | watch/alerted；只有 alert 模式命中且未被每日名额挡住才为 alerted | watch |
-| `term` | str | 2/2 | 候选代表词 | 美国得克萨斯州 |
-| `topics` | object | 2/2 | 所属议题分布 `{议题: 帖数}`；空字符串为未归类 | {'Starbase': 10} |
-| `uids` | int | 2/2 | 窗口内该词代表簇的账号数 | 10 |
-| `window_s` | float | 2/2 | 本轮窗口秒数 | 3600.0 |
-| `samples[].fetched_at` | float | 2/2 | 抓取时刻（unix） | 1797851384.5153 |
-| `samples[].mid` | str | 2/2 | 帖子 mid | 5378461670835917 |
-| `samples[].name` | str | 2/2 | 作者昵称 | Steed的围脖 |
-| `samples[].pub_ts` | float | 2/2 | 发布时间（unix） | 1797808652.0 |
-| `samples[].src` | str | 2/2 | 采集来源 | nonhot_account |
-| `samples[].text` | str | 2/2 | 正文（截 280 字） | #星舰发射取消# Max Evans 表示，发射取消虽然不是什么好事… |
-| `samples[].topic` | str | 2/2 | 对应议题（可空） |  |
-| `samples[].uid` | str | 2/2 | 作者 uid | 1649586835 |
-| `sources.nonhot_word` | int | 2/2 | 某来源的帖数 | 10 |
-| `topics.Starbase` | int | 1/2 | 某议题的帖数 | 10 |
-| `topics.TCL` | int | 1/2 | 某议题的帖数 | 6 |
+| `alert_day` | NoneType | 4/4 | 最近一次发出告警的日期 YYYYMMDD；未告警为空 |  |
+| `background_s` | float | 4/4 | 本轮背景窗口秒数 | 21600.0 |
+| `bg` | int | 4/4 | 背景窗口（去重后）该词出现帖数 | 0 |
+| `day` | str | 4/4 | 候选生成日 YYYYMMDD（CST） | 20261221 |
+| `first_pub` | float | 4/4 | 该词最早出现帖的发布时间（unix），读不出时为 0 | 1797808571.0 |
+| `first_seen` | float | 4/4 | 最早一次在采集窗口里见到该词的抓取时刻（unix） | 1797851394.9196465 |
+| `generated_at` | float | 4/4 | 最近一轮生成时刻（unix） | 1797854989.0715823 |
+| `hot_first_ts` | NoneType | 4/4 | 该词最近一次进入热榜的首见时刻（unix，可空） |  |
+| `last_seen` | float | 4/4 | 最近一次见到该词的抓取时刻（unix） | 1797851394.9196465 |
+| `members` | array | 4/4 | 同簇词列表（同一批帖重叠 ≥80% 聚类） | Dan |
+| `n` | int | 4/4 | 窗口内该词代表簇的帖数 | 10 |
+| `n_members` | int | 4/4 | 同簇词数量 | 6 |
+| `novelty` | float | 4/4 | 新颖度（窗口/背景的极值归一化，0~1） | 1.0 |
+| `report_path` | NoneType | 4/4 | 告警报告相对路径（仅 alerted 时） |  |
+| `rounds` | int | 4/4 | 累计看到并写入该候选的轮数 | 3 |
+| `samples` | array | 4/4 | 最多 3 条样例帖（按窗口内抓取时刻排序） | {'mid': '5378461332146461', 'uid':… |
+| `score` | float | 4/4 | 排序分数：novelty × min(uids,20) × (1 + min(n,20)/20) | 15.0 |
+| `sources` | object | 4/4 | 采集来源分布 `{来源: 帖数}`（nonhot_account/nonhot_word/nonhot_hashtag） | {'nonhot_word': 10} |
+| `status` | str | 4/4 | watch/alerted；只有 alert 模式命中且未被每日名额挡住才为 alerted | watch |
+| `term` | str | 4/4 | 候选代表词 | 美国得克萨斯州 |
+| `topics` | object | 4/4 | 所属议题分布 `{议题: 帖数}`；空字符串为未归类 | {'Starbase': 10} |
+| `uids` | int | 4/4 | 窗口内该词代表簇的账号数 | 10 |
+| `window_s` | float | 4/4 | 本轮窗口秒数 | 3600.0 |
+| `samples[].fetched_at` | float | 4/4 | 抓取时刻（unix） | 1797851394.9196465 |
+| `samples[].mid` | str | 4/4 | 帖子 mid | 5378461332146461 |
+| `samples[].name` | str | 4/4 | 作者昵称 | 财经大V频道 |
+| `samples[].pub_ts` | float | 4/4 | 发布时间（unix） | 1797808571.0 |
+| `samples[].src` | str | 4/4 | 采集来源 | nonhot_word |
+| `samples[].text` | str | 4/4 | 正文（截 280 字） | 【#SpaceX星舰第16次试飞##SpaceX星舰发射前紧急叫停#… |
+| `samples[].topic` | str | 4/4 | 对应议题（可空） | Starbase |
+| `samples[].uid` | str | 4/4 | 作者 uid | 6112795249 |
+| `sources.nonhot_account` | int | 1/4 | 某来源的帖数 | 2 |
+| `sources.nonhot_word` | int | 4/4 | 某来源的帖数 | 10 |
+| `topics.` | int | 1/4 | 某议题的帖数 | 2 |
+| `topics.Starbase` | int | 1/4 | 某议题的帖数 | 10 |
+| `topics.TCL` | int | 1/4 | 某议题的帖数 | 6 |
+| `topics.TOP30` | int | 1/4 | 某议题的帖数 | 10 |
+| `topics.Token` | int | 1/4 | 某议题的帖数 | 1 |
 
 ## monitor.early_runs
 
 早期待核雷达的每轮运行记录（窗口/背景帖数、过滤原因、候选与预警统计）。`scripts/early_watch.py` 写。
 
-共 2 条，抽样 2 条统计字段。
+共 3 条，抽样 3 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
-| `alert_terms` | array | 2/2 | 本轮实际发出告警的代表词列表 |  |
-| `alerted_today` | int | 2/2 | 本轮结束后当天累计告警数 | 0 |
-| `alerts` | int | 2/2 | 本轮实际发出的告警数 | 0 |
-| `background_s` | float | 2/2 | 背景窗口秒数 | 21600.0 |
-| `clusters` | int | 2/2 | 最终簇数 | 2 |
-| `day` | str | 2/2 | 运行日 YYYYMMDD（CST） | 20261221 |
-| `deferred` | array | 2/2 | 因每日名额/已告警而暂缓的候选词列表 |  |
-| `docs_background` | int | 2/2 | 背景窗口内帖子数 | 635 |
-| `docs_total` | int | 2/2 | window+background 去重后的帖子数 | 751 |
-| `docs_window` | int | 2/2 | 窗口内帖子数 | 116 |
-| `dropped` | object | 2/2 | 过滤原因计数 `{原因: 数量}` | {'term_filter': 15, 'on_board': 7} |
-| `eligible` | int | 2/2 | 达到 alert_score_min 的候选簇数 | 1 |
-| `generated_at` | float | 2/2 | 运行时刻（unix） | 1797854670.0716267 |
-| `kept_terms` | int | 2/2 | 通过榜单/词形过滤后的词数 | 7 |
-| `max_score` | float | 2/2 | 本轮最高候选分数 | 15.0 |
-| `mode` | str | 2/2 | shadow/alert | shadow |
-| `novel` | int | 2/2 | 新颖度过滤后词数 | 29 |
-| `terms_background` | int | 2/2 | 背景窗口抽出的候选词数 | 5375 |
-| `terms_window` | int | 2/2 | 窗口内抽出的候选词数 | 1282 |
-| `window_s` | float | 2/2 | 窗口秒数 | 3600.0 |
-| `write` | bool | 2/2 | 是否写库（true 表示非 dry） | True |
-| `dropped.on_board` | int | 2/2 | 某过滤原因的计数（on_board/term_filter） | 7 |
-| `dropped.term_filter` | int | 2/2 | 某过滤原因的计数（on_board/term_filter） | 15 |
+| `alert_terms` | array | 3/3 | 本轮实际发出告警的代表词列表 |  |
+| `alerted_today` | int | 3/3 | 本轮结束后当天累计告警数 | 0 |
+| `alerts` | int | 3/3 | 本轮实际发出的告警数 | 0 |
+| `background_s` | float | 3/3 | 背景窗口秒数 | 21600.0 |
+| `clusters` | int | 3/3 | 最终簇数 | 2 |
+| `day` | str | 3/3 | 运行日 YYYYMMDD（CST） | 20261221 |
+| `deferred` | array | 3/3 | 因每日名额/已告警而暂缓的候选词列表 |  |
+| `docs_background` | int | 3/3 | 背景窗口内帖子数 | 635 |
+| `docs_total` | int | 3/3 | window+background 去重后的帖子数 | 751 |
+| `docs_window` | int | 3/3 | 窗口内帖子数 | 116 |
+| `dropped` | object | 3/3 | 过滤原因计数 `{原因: 数量}` | {'term_filter': 15, 'on_board': 7} |
+| `eligible` | int | 3/3 | 达到 alert_score_min 的候选簇数 | 1 |
+| `generated_at` | float | 3/3 | 运行时刻（unix） | 1797854670.0716267 |
+| `kept_terms` | int | 3/3 | 通过榜单/词形过滤后的词数 | 7 |
+| `max_score` | float | 3/3 | 本轮最高候选分数 | 15.0 |
+| `mode` | str | 3/3 | shadow/alert | shadow |
+| `novel` | int | 3/3 | 新颖度过滤后词数 | 29 |
+| `terms_background` | int | 3/3 | 背景窗口抽出的候选词数 | 5375 |
+| `terms_window` | int | 3/3 | 窗口内抽出的候选词数 | 1282 |
+| `window_s` | float | 3/3 | 窗口秒数 | 3600.0 |
+| `write` | bool | 3/3 | 是否写库（true 表示非 dry） | True |
+| `dropped.on_board` | int | 3/3 | 某过滤原因的计数（on_board/term_filter） | 7 |
+| `dropped.term_filter` | int | 3/3 | 某过滤原因的计数（on_board/term_filter） | 15 |
 
 ## monitor.event_ids
 
@@ -657,7 +661,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 （未登记）
 
-共 1255 条，抽样 300 条统计字段。
+共 1256 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -1815,7 +1819,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 | `started_at` | float | 14/14 | 进程启动时刻（unix），和 pid 一起用来识别「是不是同一个进程」。 | 1795615157.6380544 |
 | `took_s` | NoneType\|float | 11/14 | 这一轮耗时（秒）。 |  |
 | `zero_streak` | int | 14/14 | 连续零产出的轮数。达到判据里的 `zero_rounds` 就报警。 | 0 |
-| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 120 |
+| `extra.alive_s` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 480 |
 | `extra.cands` | int | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | 3 |
 | `extra.claims` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | True |
 | `extra.dcard` | bool | 1/14 | 心跳/观测附加字段（各进程自己塞的计数，如 cands/words/outcome） | False |
@@ -2025,7 +2029,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 热榜词的搜帖结果（独立集合，不写 `posts` 以免污染议题统计）。用来算「同一个号出现在多少个不相关的热搜词下」。
 
-共 774030 条，抽样 300 条统计字段。
+共 774181 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2047,7 +2051,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 词条连续采样：每个热榜词每轮一行的打榜/控评指标（时序，metaField meta.word）
 
-共 126376 条，抽样 300 条统计字段。
+共 126392 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2090,7 +2094,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 情绪读数的历史（每张卡一条）：负面占比、可判条数、引擎版本。够 3 条才能算「本议题常态」，卡上那句「与常态比」读的就是它（2026-12-08）
 
-共 1266 条，抽样 300 条统计字段。
+共 1267 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2278,7 +2282,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 图片感知哈希（dHash）：同图被换号重传时用来认出是同一张
 
-共 17177 条，抽样 300 条统计字段。
+共 17186 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2344,7 +2348,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 **时序集合**。单帖热度快照，一次回访一个点：转评赞 + 账号广度 + 账号属性。
 
-共 111241 条，抽样 300 条统计字段。
+共 111249 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2378,7 +2382,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 抓到的帖（正文 + 互动数 + 作者属性）。唯一的事实来源，所有检测都从它取数。`monitor.py` 的 `add_posts` 写。
 
-共 194736 条，抽样 300 条统计字段。
+共 194865 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -2674,7 +2678,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 逐帖检测结果，一条帖×一条判据一行，**可覆盖**（同一帖同一判据重跑会更新而不是追加）。`save_verdict` 写。
 
-共 300379 条，抽样 300 条统计字段。
+共 300607 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -6268,7 +6272,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 狗哨线的检测明细，一个集合 = 一个检测日（`whistle.20261114`）。`module` 区分四条判据：`whistle`（议题结论）/`presup`（逐帖预设）/`irony`（逐帖反讽）/`attitude`（逐帖态度）。**不命中的也存。**
 
-共 14793 条，抽样 300 条统计字段。
+共 14925 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -8343,7 +8347,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 谣言线的检测明细，一个集合 = 一个检测日。`module` 区分 `rumor`（断言核验）和（历史遗留的）`early`（早期谣言）。
 
-共 9754 条，抽样 300 条统计字段。
+共 9866 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|
@@ -12850,7 +12854,7 @@ python -m scripts.mongo_schema --check     # 有字段没登记就报错
 
 水军线的检测明细，一个集合 = 一个检测日。`module` 恒为 `spam`。
 
-共 828 条，抽样 300 条统计字段。
+共 840 条，抽样 300 条统计字段。
 
 | 字段 | 类型 | 覆盖率 | 含义 | 示例 |
 |---|---|---|---|---|

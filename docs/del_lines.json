@@ -112,6 +112,14 @@
     "scripts/daemons.sh",
     "src/evidence/card.py"
    ]
+  },
+  {
+   "at": "2026-12-21T20:11:23+08:00\n",
+   "reason": "mongo_schema --check 在 early_watch 首次写库后自动刷新 docs/mongo_schema.md 的集合计数/新集合描述（数据行数变化，不是手工删段）",
+   "deleted": 106,
+   "files": [
+    "docs/mongo_schema.md"
+   ]
   }
  ]
 }
