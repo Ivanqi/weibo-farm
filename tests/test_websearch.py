@@ -116,6 +116,60 @@ def test_run_search_dedupes_and_records_query():
     assert len(out["queries"]) == 2
 
 
+def test_translate_titles_uses_non_llm_fallback():
+    old_m, old_g = W._translate_mymemory, W._translate_google
+    seen = []
+
+    def fake_m(title, **kw):
+        return "" if "fallback" in title else "星舰因泄漏取消发射"
+
+    def fake_g(title, **kw):
+        seen.append(title)
+        return "兜底中文标题"
+
+    W._translate_mymemory, W._translate_google = fake_m, fake_g
+    try:
+        out = W.translate_titles(
+            ["Starship launch scrubbed due to leak", "已有中文", "fallback title"])
+    finally:
+        W._translate_mymemory, W._translate_google = old_m, old_g
+    assert out["Starship launch scrubbed due to leak"] == "星舰因泄漏取消发射"
+    assert out["fallback title"] == "兜底中文标题"
+    assert "已有中文" not in out
+    assert seen == ["fallback title"]
+
+
+def test_run_search_translates_titles_when_requested():
+    class _Resp:
+        status_code = 200
+        text = (
+            '<li class="b_algo"><h2><a href="https://space.com/a">'
+            'SpaceX Starship Flight 16 scrubbed due to leak</a></h2>'
+            '<p>SpaceX called off Flight 16 after a leak</p></li>'
+        )
+
+    class _Session:
+        def get(self, *a, **k):
+            return _Resp()
+
+    old = W.translate_titles
+    W.translate_titles = lambda titles, **kw: {
+        t: "SpaceX星舰第16次因泄漏取消发射" for t in titles
+        if W._is_english_title(t)}
+    try:
+        out = W.run_search(
+            "SpaceX星舰发射前紧急叫停",
+            "SpaceX星舰第16次试飞前紧急叫停，因故障和泄漏取消发射。",
+            ["取消", "故障", "泄漏"], max_queries=1, max_results=5,
+            session=_Session(), pace=0, log=lambda *a, **k: None,
+            translate=True)
+    finally:
+        W.translate_titles = old
+    assert out["status"] == "ok"
+    assert out["translate_status"] == "ok"
+    assert out["hits"][0]["title_zh"] == "SpaceX星舰第16次因泄漏取消发射"
+
+
 def test_run_search_failure_is_not_zero_results():
     class _Bad:
         def get(self, *a, **k):

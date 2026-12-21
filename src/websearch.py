@@ -304,6 +304,82 @@ def suggest_queries(subject: str, claim: str = "", predicates=None,
     return plan[:max_queries]
 
 
+def _is_english_title(text: Any) -> bool:
+    """只翻译英文标题；中英混排或已有中文的标题原样保留。"""
+    value = str(text or "").strip()
+    return bool(re.search(r"[A-Za-z]", value)) and not bool(
+        re.search(r"[\u4e00-\u9fff]", value))
+
+
+def _translate_mymemory(title: str, *, timeout: float = 15.0,
+                        session=None) -> str:
+    """MyMemory 翻译（翻译记忆，不调用 LLM）。失败返回空串。"""
+    getter = session or requests
+    try:
+        r = getter.get(E.external.translate_mymemory,
+                       params={"q": title[:400], "langpair": "en|zh-CN"},
+                       headers={"User-Agent": UA}, timeout=timeout)
+        if getattr(r, "status_code", 200) != 200:
+            return ""
+        data = r.json()
+        if data.get("quotaFinished"):
+            return ""
+        if int(data.get("responseStatus") or 0) != 200:
+            return ""
+        text = str((data.get("responseData") or {}).get("translatedText") or "").strip()
+        text = html.unescape(text)
+        if not text or text.upper().startswith("MYMEMORY WARNING"):
+            return ""
+        return text[:200]
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
+def _translate_google(title: str, *, timeout: float = 15.0,
+                      session=None) -> str:
+    """公开翻译端点兜底（非 LLM）；返回第一条译文。"""
+    getter = session or requests
+    try:
+        r = getter.get(
+            E.external.translate_google,
+            params={"client": "dict-chrome-ex", "sl": "auto", "tl": "zh-CN",
+                    "q": title[:400]},
+            headers={"User-Agent": UA}, timeout=timeout)
+        if getattr(r, "status_code", 200) != 200:
+            return ""
+        data = r.json()
+        if (isinstance(data, list) and data and isinstance(data[0], list)
+                and data[0] and isinstance(data[0][0], str)):
+            return html.unescape(data[0][0]).strip()[:200]
+        return ""
+    except Exception:                                        # noqa: BLE001
+        return ""
+
+
+def translate_titles(titles: list[str], *, timeout: float = 15.0,
+                     session=None) -> dict[str, str]:
+    """把英文标题译成中文，返回 {原标题: 中文标题}。
+
+    顺序是 MyMemory → 公开翻译端点；不调用 LLM。两个额度/网络都失败时
+    返回已有结果，调用方保留英文原标题。
+    """
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    for title in titles:
+        title = " ".join(str(title or "").split())
+        if not title or title in seen or not _is_english_title(title):
+            continue
+        seen.add(title)
+        if len(seen) > 16:
+            break
+        zh = _translate_mymemory(title, timeout=timeout, session=session)
+        if not zh:
+            zh = _translate_google(title, timeout=timeout, session=session)
+        if zh:
+            out[title] = zh
+    return out
+
+
 def _parse_bing(html_text: str) -> list[dict]:
     """解析 Bing 的 b_algo 结果块；搜不到返回空列表。"""
     out: list[dict] = []
@@ -368,7 +444,7 @@ def fetch_excerpt(url: str, timeout: float = 10.0, max_chars: int = 900) -> dict
 def run_search(subject: str, claim: str = "", predicates=None, *,
                max_queries: int = 4, max_results: int = 8,
                fetch_top: int = 0, session=None, pace: float = 0.8,
-               log=print) -> dict:
+               log=print, translate: bool = False) -> dict:
     """执行一轮检索计划，返回可落库/入卡的证据线索台账。"""
     plan = suggest_queries(subject, claim, predicates, max_queries=max_queries)
     terms = relevance_terms(subject, claim, predicates)
@@ -438,6 +514,43 @@ def run_search(subject: str, claim: str = "", predicates=None, *,
         row["page_title"] = got.get("title", "")
         row["excerpt"] = got.get("excerpt", "")
         row["page_error"] = got.get("error", "")
+    translate_status, translate_error = "not_run", ""
+    if translate:
+        if hits:
+            wanted: list[str] = []
+            for row in hits:
+                for key in ("title", "page_title"):
+                    value = str(row.get(key) or "").strip()
+                    if value and _is_english_title(value) and value not in wanted:
+                        wanted.append(value)
+            mapping: dict[str, str] = {}
+            if wanted:
+                try:
+                    mapping = translate_titles(wanted, session=session)
+                except Exception as e:                       # noqa: BLE001
+                    safe.skip(__file__, e, "translate")
+                    translate_error = "%s: %s" % (type(e).__name__, e)
+            for row in hits:
+                for src, dst in (("title", "title_zh"),
+                                 ("page_title", "page_title_zh")):
+                    value = str(row.get(src) or "").strip()
+                    if value in mapping:
+                        row[dst] = mapping[value]
+            if not wanted:
+                translate_status = "not_needed"
+            elif len(mapping) >= len(wanted):
+                translate_status = "ok"
+            elif mapping:
+                translate_status = "partial"
+                translate_error = translate_error or "部分英文标题未译出"
+            else:
+                translate_status = "failed"
+                translate_error = translate_error or "翻译服务未返回中文标题"
+            if log:
+                log("    [translate] 英文标题 %d 条，译出 %d 条" % (
+                    len(wanted), len(mapping)))
+        else:
+            translate_status = "not_needed"
     status = "ok" if success else ("failed" if errors else "not_run")
     return {
         "status": status,
@@ -454,4 +567,6 @@ def run_search(subject: str, claim: str = "", predicates=None, *,
         "errors": errors[:5],
         "success_queries": success,
         "engine": "bing",
+        "translate_status": translate_status,
+        "translate_error": translate_error,
     }

@@ -261,6 +261,7 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
     web_status, web_error = "not_run", ""
     web_plan, web_queries, web_hits = [], [], []
     web_raw_count, web_dropped, web_deduped = 0, 0, 0
+    web_translate_status, web_translate_error = "not_run", ""
     if live or notes:
         if client is None:
             try:
@@ -299,7 +300,7 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
             w = websearch.run_search(
                 claim.subject, claim.text, claim.predicates,
                 max_queries=4, max_results=8, fetch_top=max(0, int(web_fetch)),
-                log=lambda *a, **k: None)
+                log=lambda *a, **k: None, translate=True)
             web_status = str(w.get("status") or "failed")
             web_error = str(w.get("error") or "")
             web_plan = list(w.get("plan") or [])
@@ -308,6 +309,8 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
             web_raw_count = int(w.get("raw_count") or 0)
             web_dropped = int(w.get("dropped") or 0)
             web_deduped = int(w.get("deduped") or 0)
+            web_translate_status = str(w.get("translate_status") or "not_run")
+            web_translate_error = str(w.get("translate_error") or "")
         except Exception as e:                                # noqa: BLE001
             safe.skip(__file__, e, "web")
             web_status = "failed"
@@ -408,6 +411,8 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
         "web_raw_count": web_raw_count,
         "web_dropped": web_dropped,
         "web_deduped": web_deduped,
+        "web_translate_status": web_translate_status,
+        "web_translate_error": web_translate_error,
         "evidence_ledger": ledger,
         "evidence": evidence,
         "referents": referents,
@@ -516,16 +521,25 @@ def render(doc: dict) -> str:
         L.append("- 外部搜索（Bing）：原始 %d 条 → 相关线索 %d 条（过滤 %d 条无关，去重 %d 条）。"
                  "只保留同时命中主体和本次事件词的结果；没找到相关线索不等于断言不实。"
                  % (raw, len(wh), dropped, deduped))
+        if doc.get("web_translate_status") in ("failed", "partial"):
+            L.append("- 英文标题翻译：%s%s；未译出的保留英文原题。"
+                     % (doc.get("web_translate_status"),
+                        "（%s）" % doc.get("web_translate_error", "")
+                        if doc.get("web_translate_error") else ""))
         for h in wh[:8]:
-            L.append("  - [%s] %s（%s）：%s" % (
-                h.get("authority", ""), h.get("title", ""), h.get("url", ""),
+            title = h.get("title_zh") or h.get("title", "")
+            url = str(h.get("url") or "")
+            L.append("  - [%s] [%s](<%s>)：%s" % (
+                h.get("authority", ""), title, url,
                 str(h.get("snippet", ""))[:180]))
         if any(h.get("page_ok") and h.get("excerpt") for h in wh):
             L += ["", "### 页面摘录", ""]
             for h in wh:
                 if h.get("page_ok") and h.get("excerpt"):
-                    L.append("- %s：%s" % (
-                        h.get("page_title") or h.get("title", ""),
+                    title = (h.get("page_title_zh") or h.get("page_title")
+                             or h.get("title_zh") or h.get("title", ""))
+                    L.append("- [%s](<%s>)：%s" % (
+                        title, h.get("url", ""),
                         str(h.get("excerpt", ""))[:500]))
     elif doc.get("web_status") == "failed":
         L.append("- 外部搜索失败：%s —— 这是「没查成」，不是「0 条」。" % doc.get("web_error", ""))

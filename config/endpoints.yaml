@@ -171,6 +171,8 @@ external:
   gov_content: "https://www.gov.cn/zhengce/content/%s/content_%s.htm"
   so_news: "https://so.news.cn/getNews"
   bing_search: "https://cn.bing.com/search"
+  translate_mymemory: "https://api.mymemory.translated.net/get"
+  translate_google: "https://clients5.google.com/translate_a/t"
   wenshu_home: "https://wenshu.court.gov.cn/"
   wenshu_search: "https://wenshu.court.gov.cn/website/wenshu/181217BMTKHNT2W0/index.html"
   piyao_search_index_htm: "https://www.piyao.org.cn/search/index.htm"

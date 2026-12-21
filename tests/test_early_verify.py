@@ -227,6 +227,27 @@ def test_render_card_sections_and_web_ledger():
     assert "## 4. 什么证据才够下什么结论" in out["body"]
 
 
+def test_render_external_titles_translated_and_links_clickable():
+    doc = {
+        "term": "测试候选", "status": "unverified", "status_label": "未获证据",
+        "status_source": "local", "checkable": True,
+        "claim_text": "SpaceX星舰第16次试飞前紧急叫停",
+        "claim_subject": "SpaceX星舰", "claim_predicates": [],
+        "claim_score": 0.7, "samples": [], "evidence": [], "fact_hits": [],
+        "web_status": "ok", "web_translate_status": "ok",
+        "web_hits": [{
+            "authority": "media",
+            "title": "SpaceX Starship Flight 16 scrubbed due to leak",
+            "title_zh": "SpaceX星舰第16次因泄漏取消发射",
+            "url": "https://example.com/a", "snippet": "摘要"}],
+        "web_plan": [], "web_queries": [], "todo": [],
+        "referents": [], "queries": [], "verdict": "", "verdict_label": "",
+    }
+    md = EV.render(doc)
+    assert "[SpaceX星舰第16次因泄漏取消发射](<https://example.com/a>)" in md
+    assert "[media] SpaceX Starship Flight 16 scrubbed due to leak（https://" not in md
+
+
 def test_assess_records_web_failure_explicitly():
     from src import websearch as W
     old = W.run_search
