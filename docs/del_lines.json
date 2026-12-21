@@ -146,6 +146,16 @@
    "files": [
     "docs/mongo_schema.md"
    ]
+  },
+  {
+   "at": "2026-12-21T21:15:21+08:00\n",
+   "reason": "schema 文档计数随库水位刷新（preflight 自动重写），本次时间线修复合法删除 65 行",
+   "deleted": 345,
+   "files": [
+    "docs/mongo_schema.md",
+    "src/evidence/sources/buzz.py",
+    "src/evidence/sections.py"
+   ]
   }
  ]
 }
