@@ -130,6 +130,14 @@
     "scripts/early_watch.py",
     "tests/test_early_watch.py"
    ]
+  },
+  {
+   "at": "2026-12-21T21:09:58+08:00\n",
+   "reason": "preflight 自动执行 mongo_schema --check 后刷新 docs/mongo_schema.md 的实时集合计数（采集线程仍在写库，属生成文档变动）",
+   "deleted": 104,
+   "files": [
+    "docs/mongo_schema.md"
+   ]
   }
  ]
 }
