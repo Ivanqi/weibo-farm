@@ -92,7 +92,7 @@
 - **热榜通道**：`hot_watch` 约每 5 分钟拍快照（主榜 + 科技/生活/体育/同城分类榜）；词条搜索写入 `hot_posts`；`hot_stream` 对前 12 词做连续采样。
 - **热词说法线索**：`hot_claim_watch`（只读库、每 15 分钟）从 `hot_items`/`hot_posts`/`posts` 找热词及低相似邻近词的纠正帖、身份组合/事实字段分歧、对抗性说法对，产出**待核线索卡**与全热词覆盖审计；写 `article/evidence/<day>/claim/lead-*.md`、`article/evidence/<day>/claim/lead-coverage.md` 和 `monitor.hot_claim_leads/hot_claim_runs/hot_claim_coverage`。`lead-*.md` 是 claim 类待核线索、不算正式证据卡；`lead` 不是谣言结论，规则见 `config/hot_claim.yaml` 与 R66。
 - **早期待核雷达**：`early_watch`（只读库、每 5 分钟）从非热搜采集池找窗口内新出现、背景里少见、尚未上榜/未监测的词（`src.cand.candidates` 抽词 + `src.entities.novel` + 同批帖重叠聚簇），写 `monitor.early_candidates/early_alerts/early_runs`。默认 `shadow` 只记候选；`alert` 模式每日最多 `daily_k` 条并写 `article/evidence/<day>/claim/early-*.md`。分数只是排序信号，不是谣言判定或概率。规则见 `config/early_watch.yaml` 与 R67。
-- **早期线索核验**：`early_verify`（按需，不常驻）把候选样本抽成一条具体断言，跑本地事实库，可选现场搜辟谣帖和 #微博附注#，输出 `已证伪/存在矛盾/未获证据/无法核查` 四档证据状态、逐条核查动作与判定门槛；写 `monitor.early_verifications`、更新 `early_candidates.verification` 和 `article/evidence/<day>/claim/early-verify-*.md`。人工结论 `--verdict` 必须带 `--evidence-url`（未定/无法核查除外），没查到只能写「未获证据」。
+- **早期线索核验**：`early_verify`（按需，不常驻）把候选样本抽成一条具体断言，跑本地事实库，可选现场搜辟谣帖、#微博附注# 与 Bing/裁判文书站限定检索，输出 `已证实/已证伪/存在矛盾/未获证据/无法核查` 证据状态、逐条核查动作、检索式和判定门槛；写 `monitor.early_verifications`、更新 `early_candidates.verification`，并统一输出一张 `article/evidence/<day>/claim/claim-早期线索-*.md` 卡（不再写 `early-verify-*.md`）。人工结论 `--verdict` 必须带 `--evidence-url`（未定/无法核查除外），没查到只能写「未获证据」；搜索结果是线索，不自动判真伪。
 - **非热搜补充通道**：`nonhot_watch`（WF_LANE=nonhot）按 15 分钟周期轮转账号池时间线（运行时唯一来源是 MongoDB `monitor.nonhot_accounts`，当前 342 个；每轮 23 个按最久未抓轮转）、6 个监测词和 2 个 Hashtag；落库 `posts` 后走与 monitor 相同的检测和出卡队列。规则配置在 `config/nonhot.yaml`，`config/nonhot_accounts.yaml` 只保留 23 个初始种子供首次导入。
 - **事件通道**：`event_sweep` 抓取事故灾害类实时词，给旧素材复用与截图转述补充样本面。
 - **转发链与评论**：`deep_threads` 深挖热点原帖转发；评论按需采样；`story_scan` 从单条链接出发，用全文接口 + 搜索补全同故事帖。
@@ -159,7 +159,7 @@
 | 谣言/早期线索 | 说法簇扩散、单帖待核指称、已核事实对撞 | `src/det_rumor.py`、`src/det_early.py`、`src/early.py` |
 | 热词说法线索 | 热榜词纠正帖、身份/字段分歧、对抗性说法对与全热词覆盖审计（只出待核线索） | `src/hot_claims.py`、`scripts/hot_claim_watch.py`、`config/hot_claim.yaml` |
 | 早期待核雷达 | 非热搜池新词/新组合、新颖度、共同帖聚簇、shadow/alert（只出早期信号） | `scripts/early_watch.py`、`config/early_watch.yaml` |
-| 早期线索核验 | 抽具体断言、本地事实/现场辟谣/附注、证据档位、核查动作与人工结论 | `scripts/early_verify.py`、`src/early.py`、`src/livefact.py` |
+| 早期线索核验 | 抽具体断言、本地事实/现场辟谣/附注/Bing 检索、证据档位、核查动作与统一 claim 卡 | `scripts/early_verify.py`、`src/early.py`、`src/livefact.py`、`src/websearch.py` |
 | 说法聚合与扩散 | 4-gram 聚类、跨天说法轨迹、转发边表、分层覆盖 | `src/claims.py`、`src/diffusion.py`、`scripts/claim_card.py` |
 | 级联动力学 | 高频采样 + Hawkes 参数拟合 + 未来转发预测 | `scripts/cascade_watch.py`、`src/hawkes.py`、`src/cascade.py` |
 | 舆情时序异常 | 按抓取时间分桶，稳健 z 与断档/补采识别 | `scripts/trend.py`、`src/opinion.py` |
@@ -306,7 +306,7 @@ bash mongo.sh trend --days 1
 
 # 早期线索核验单（按需；抽具体断言、证据档位和下一步核查动作）
 "$PY" -u -m scripts.early_verify --term "美国得克萨斯州" --dry
-"$PY" -u -m scripts.early_verify --term "美国得克萨斯州" --live --notes
+"$PY" -u -m scripts.early_verify --term "美国得克萨斯州" --live --notes --web --web-fetch 2
 "$PY" -u -m scripts.early_verify --term "美国得克萨斯州" --verdict refuted --evidence-url URL --note "依据"
 
 # 非热搜故事：单条链接进入 claim 卡

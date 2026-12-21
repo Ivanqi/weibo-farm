@@ -139,36 +139,33 @@ def test_claim_verdict_vocab_registered():
         assert VD.caveat(key), key
 
 
-def test_early_candidates_dedupes_by_mid_and_sorts():
+def test_early_candidates_reads_verifications_and_sorts():
     from scripts import claim_watch as CW
-
-    class _Cur:
-        def __init__(self, docs):
-            self.docs = docs
-
-        def sort(self, key, direction=-1):
-            return sorted(self.docs, key=lambda d: float(d.get(key) or 0.0),
-                          reverse=(direction < 0))
 
     class _Coll:
         def __init__(self, docs):
             self.docs = docs
 
         def find(self, q):
-            return _Cur([d for d in self.docs if all(d.get(k) == v for k, v in q.items())])
+            return [dict(d) for d in self.docs
+                    if all(d.get(k) == v for k, v in q.items())]
 
     class _Db:
-        client = {"rumor": {"20261215": _Coll([
-            {"module": "early", "mid": "m1", "score": 0.22, "text": "a"},
-            {"module": "early", "mid": "m1", "score": 0.31, "text": "b"},
-            {"module": "early", "mid": "m2", "score": 0.25, "text": "c"},
-            {"module": "early", "mid": "m3", "score": 0.05, "text": "d"},
-            {"module": "rumor", "mid": "m4", "score": 0.9, "text": "e"},
-        ])}}
+        def __getitem__(self, name):
+            if name == "early_verifications":
+                return _Coll([
+                    {"day": "20261215", "claim_id": "c1", "term": "甲",
+                     "claim_score": 0.31, "claim_text": "a"},
+                    {"day": "20261215", "claim_id": "c2", "term": "乙",
+                     "claim_score": 0.25, "claim_text": "b"},
+                    {"day": "20261215", "claim_id": "c3", "term": "丙",
+                     "claim_score": 0.05, "claim_text": "c"},
+                ])
+            return _Coll([])
 
     got = CW.early_candidates(_Db(), "20261215", min_score=0.2)
-    assert [d["mid"] for d in got] == ["m1", "m2"], got
-    assert got[0]["score"] == 0.31, got[0]
+    assert [d["claim_id"] for d in got] == ["c1", "c2"], got
+    assert got[0]["claim_score"] == 0.31, got[0]
 
 
 def test_rumor_candidates_filters_and_sorts():

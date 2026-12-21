@@ -586,24 +586,19 @@ def build_rumor(db, topic: str, row: dict, cluster: dict, write: bool = False,
 
 
 def early_candidates(db, day: str, min_score: float = EARLY_MIN_SCORE) -> list[dict]:
-    coll = _line_coll(db, "early", day)
+    """早期 claim 的唯一来源：early_verify 写入的 early_verifications。
+
+    不再读旧 det_early 的 rumor.<day> 行；同一条断言在验证层只有一份，
+    claim_watch 只负责按卡型出口落盘，避免「early-verify」和「claim-早期线索」两套。
+    """
     try:
-        docs = list(coll.find({"module": "early"}).sort("score", -1))
+        conn = as_db(db)
+        docs = list(conn["early_verifications"].find({"day": str(day)}))
     except Exception:                                         # noqa: BLE001
         return []
-    best: dict[str, dict] = {}
-    for d in docs:
-        mid = str(d.get("mid") or "")
-        if not mid:
-            continue
-        sc = float(d.get("score") or -1.0)
-        if sc < float(min_score):
-            continue
-        # 同一天同一 mid 的多行（不同 _id）：取最高分那条
-        if mid not in best or sc > float(best[mid].get("score") or -1.0):
-            best[mid] = d
-    out = sorted(best.values(), key=lambda d: (-float(d.get("score") or 0.0), str(d.get("mid") or "")))
-    return out
+    out = [d for d in docs if float(d.get("claim_score") or 0) >= float(min_score)]
+    return sorted(out, key=lambda d: (
+        -float(d.get("claim_score") or 0.0), str(d.get("claim_id") or d.get("term") or "")))
 
 
 def early_body(doc: dict, day: str = "") -> tuple[str, str]:
@@ -682,25 +677,9 @@ def early_body(doc: dict, day: str = "") -> tuple[str, str]:
 
 def build_early(db, doc: dict, write: bool = False, day: str = "",
                 at: datetime.datetime | None = None) -> dict:
-    day = str(day or _day_now())
-    mid = str(doc.get("mid") or "")
-    body, scale = early_body(doc, day=day)
-    subject = "早期线索 · %s · %s" % (str(doc.get("topic") or "未归类")[:20], mid or "无mid")
-    card = PL.raw("claim", subject, body, verdict=EARLY_VERDICT, scale=scale,
-                  mids=[mid] if mid else [], at=at or datetime.datetime.now(CST),
-                  card_args={"kind": "claim", "subject": subject, "day": day,
-                             "topic": str(doc.get("topic") or ""), "module": "claim_early",
-                             "mid": mid, "score": float(doc.get("score") or 0.0)})
-    path = ""
-    if write:
-        try:
-            card.write(db=as_db(db), mids=[mid] if mid else [],
-                       extra="claim_early|%s|%s" % (mid, doc.get("score")))
-            path = str(card.path or "")
-        except Exception as e:                                # noqa: BLE001
-            return {"ok": False, "why": "写卡失败 %s: %s" % (type(e).__name__, e), "mid": mid}
-    return {"ok": True, "subject": subject, "verdict": EARLY_VERDICT, "scale": scale,
-            "mid": mid, "score": doc.get("score"), "card": path, "body": body}
+    """只转发到 early_verify 的唯一卡构造器，不再在这里自拼第二种早期卡。"""
+    from scripts import early_verify as EV
+    return EV.build_and_write_early(as_db(db), doc, write=write, day=day, at=at)
 
 
 # ---------------------------------------------------------------- 总入口
@@ -712,6 +691,11 @@ def run(db, day: str | None = None, write: bool = False, limit: int = 4,
     """三种来源各出最多 limit 张 claim 卡（write=False 时只生成不落盘）。"""
     day = str(day or _day_now())
     at = datetime.datetime.now(CST)
+    if day != at.strftime("%Y%m%d"):
+        try:
+            at = datetime.datetime.strptime(day, "%Y%m%d").replace(tzinfo=CST)
+        except ValueError:
+            pass
     out: dict = {"day": day, "soft": [], "rumor": [], "early": [], "cards": [], "errors": []}
     limit = max(0, int(limit))
 
@@ -755,11 +739,13 @@ def run(db, day: str | None = None, write: bool = False, limit: int = 4,
             r = build_early(db, doc, write=write, day=day, at=at)
             if r.get("ok"):
                 out["early"].append(r)
-                out["cards"].append({"kind": "early", "topic": str(doc.get("topic") or ""),
+                out["cards"].append({"kind": "early",
+                                     "topic": str(doc.get("claim_title") or doc.get("term") or ""),
                                      "card": r.get("card"), "subject": r.get("subject"),
                                      "scale": r.get("scale")})
             else:
-                out["errors"].append("early %s: %s" % (doc.get("mid"), r.get("why")))
+                out["errors"].append("early %s: %s" % (
+                    doc.get("claim_title") or doc.get("term"), r.get("why")))
 
     return out
 

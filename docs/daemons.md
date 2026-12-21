@@ -168,5 +168,7 @@ Hashtag 规则改 `config/nonhot.yaml`；账号池直接写 MongoDB（采集号�
 `"$PY" -u -m scripts.early_watch --dry`；手动告警：
 `"$PY" -u -m scripts.early_watch --day 20261221 --mode alert --write`。它不替代
 `hot_claim_watch` 的晚期待核线索和正式 claim 卡；`early-*.md` 与 `lead-*.md` 均不算正式证据卡。
-按需核验用 `scripts/early_verify.py`（不常驻、不占 `WF_LANE`）：它抽具体断言、查事实/辟谣/附注，
-生成 `early-verify-*.md` 与 `monitor.early_verifications`；`--live`/`--notes` 才会发微博检索请求。
+按需核验用 `scripts/early_verify.py`（不常驻、不占 `WF_LANE`）：它抽具体断言、查事实/辟谣/附注，可选
+Bing/裁判文书站限定检索，更新 `monitor.early_verifications` 与 `early_candidates.verification`，并统一写
+`article/evidence/<day>/claim/claim-早期线索-*.md`（`claim_watch` 复用同一卡构造器）。`--live`/`--notes`/
+`--web` 才会发外部请求，搜索结果只作为证据线索，不能自动下谣言结论。

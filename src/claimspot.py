@@ -32,6 +32,10 @@ PRED_STRONG = {
     "破产": "财务", "欠薪": "财务", "跑路": "财务", "倒闭": "财务", "亏损": "财务",
     "落马": "政治", "被查": "政治", "免职": "政治", "双开": "政治",
     "确诊": "医疗", "感染": "医疗", "中毒": "医疗", "疫苗": "医疗",
+    "取消": "事件", "叫停": "事件", "推迟": "事件", "延期": "事件",
+    "故障": "事件", "泄漏": "事件", "起火": "事件", "爆炸": "事件",
+    "坠毁": "事件", "试飞": "事件", "发射": "事件", "回收": "事件",
+    "停飞": "事件", "停运": "事件", "查获": "事件",
 }
 PRED_MEDIUM = {
     "离婚": "关系", "结婚": "关系", "复合": "关系", "分手": "关系",
@@ -62,6 +66,10 @@ RE_EMO = re.compile(r"(震惊|可怕|恐怖|气愤|气死|离谱|恶心|无语|�
 # 模式在"XX被列为/XX宣布/XX名下"这类断言句里命中率够用。
 RE_PERSON = re.compile(
     r"([\u4e00-\u9fa5]{2,4})(?=被|是|成|已|将|宣布|涉嫌|名下|回应|否认|起诉|起诉了)")
+# 产品/机构英文名 + 事件名词：防止「美国得克萨斯州 SpaceX 星舰……」把地点当前 12 字主体。
+RE_EVENT_ENTITY = re.compile(
+    r"([A-Za-z][A-Za-z0-9.&'\-]{1,})\s*"
+    r"(星舰|火箭|飞船|卫星|航母|飞机|客机|列车|高铁|导弹|无人机|公司|集团|大学|医院|平台)?")
 # 中文人名没法定界，上面那个模式会把「协议达（成）」「误以为（是）」这类
 # 动词短语也当成主体。这个黑名单挡掉真正高频的误判，剩下的交给篇幅。
 PERSON_STOP = {
@@ -129,12 +137,21 @@ def _subject_raw(text: str, post: Post) -> str:
     tags = re.findall(r"#([^#]{2,30})#", post.text)
     if tags:
         best = max(tags, key=len)
-        # 「XX被列为失信被执行人」这种标签去掉谓词部分
+        # 「XX被列为失信被执行人」这种标签去掉谓词部分；但
+        # 「SpaceX星舰发射前紧急叫停」去掉「叫停」只剩不完整短语，保留原标签。
         for p in list(PRED_STRONG) + list(PRED_MEDIUM):
             if best.endswith(p):
-                best = best[: -len(p)]
+                prefix = best[: -len(p)]
+                if prefix.endswith(("前", "前紧急", "时", "后")):
+                    continue
+                best = prefix
         if len(best) >= 2:
             return best
+    # 1.5 英文品牌/型号 + 事件名词：如「SpaceX 星舰」「FAA 调查」
+    for m in RE_EVENT_ENTITY.finditer(text):
+        latin, noun = m.group(1), m.group(2) or ""
+        if noun or len(latin) >= 4:
+            return latin + noun
     # 2. 人名：2~4 字，后面紧跟谓语助词。中文人名没法定界，但这个模式够用
     for m in RE_PERSON.finditer(text):
         cand = m.group(1)

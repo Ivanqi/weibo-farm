@@ -158,3 +158,90 @@ def test_set_verdict_requires_evidence_link_for_factual_verdict():
     assert out["evidence_url"] == "https://example.invalid/a"
     out2 = EV.set_verdict(None, doc, "unresolved", note="等官方回应")
     assert out2["verdict_label"] == "未定"
+    assert out["status"] == "refuted"
+    assert out["status_source"] == "human"
+    assert "停止继续搜索" in out["stop_reason"]
+
+
+def test_apply_status_keeps_auto_status_without_human_verdict():
+    doc = {"status": "unverified", "auto_status": "conflicting",
+           "status_source": "local", "verdict": ""}
+    out = EV.apply_status(doc)
+    assert out["status"] == "conflicting"
+    assert out["status_source"] == "local"
+
+
+def test_claim_subject_prefers_brand_event_over_geography():
+    from src.rumor import Post
+    from src.claimspot import spot_one
+    p = Post(mid="m1", uid="u1", name="测试", verified_type=-1,
+             text="美国得克萨斯州南部的星舰基地 SpaceX 星舰第16次试飞取消，发射前叫停。",
+             raw_time="", ts=1.0)
+    c = spot_one(p)
+    assert "SpaceX" in c.subject
+    assert "星舰" in c.subject
+    assert "得克萨斯州" != c.subject
+    assert "取消" in c.predicates or "叫停" in c.predicates
+
+
+def test_claim_subject_keeps_complete_event_hashtag():
+    from src.rumor import Post
+    from src.claimspot import spot_one
+    p = Post(mid="m2", uid="u2", name="测试", verified_type=-1,
+             text="#SpaceX星舰发射前紧急叫停# 美国得克萨斯州星舰基地消息。",
+             raw_time="", ts=1.0)
+    c = spot_one(p)
+    assert c.subject == "SpaceX星舰发射前紧急叫停"
+    assert "叫停" in c.subject
+
+
+def test_render_card_sections_and_web_ledger():
+    doc = {
+        "term": "美国得克萨斯州", "claim_id": "a37b83a9",
+        "claim_title": "SpaceX星舰发射前紧急叫停",
+        "status": "unverified", "status_label": "未获证据",
+        "status_source": "local", "checkable": True,
+        "claim_text": "SpaceX 星舰试飞取消", "claim_subject": "SpaceX星舰",
+        "claim_predicates": ["取消"], "claim_score": 0.7,
+        "samples": [], "evidence": [], "fact_hits": [],
+        "live_status": "not_run", "live_hits": [], "notes_status": "not_run",
+        "web_status": "ok", "web_hits": [{
+            "authority": "media", "title": "报道", "url": "https://example.com/a",
+            "snippet": "摘要", "query": "SpaceX星舰 取消"}],
+        "web_plan": ["SpaceX星舰 取消"], "web_queries": [],
+        "todo": ["查官方原文"], "referents": [], "queries": ["SpaceX星舰 辟谣"],
+        "verdict": "", "verdict_label": "", "stop_reason": "未完成检索",
+    }
+    md = EV.render(doc)
+    for heading in ("## 0. 结论", "## 2. 首发时序", "## 8. 怎么复核",
+                    "下一步具体查什么", "什么证据才够下什么结论",
+                    "### 外部搜索引擎线索", "报道", "https://example.com/a"):
+        assert heading in md, heading
+    assert "美国得克萨斯州" not in EV.card_subject(doc)
+    assert EV.card_rel(doc, "20261221").startswith(
+        "article/evidence/20261221/claim/claim-早期线索-SpaceX星舰")
+    out = EV.build_and_write_early(None, doc, write=False, day="20261221")
+    assert out["ok"] is True
+    assert out["verdict"] == "claim_early"
+    assert out["card"] == EV.card_rel(doc, "20261221")
+    assert "## 4. 什么证据才够下什么结论" in out["body"]
+
+
+def test_assess_records_web_failure_explicitly():
+    from src import websearch as W
+    old = W.run_search
+
+    def _boom(*a, **k):
+        raise RuntimeError("network down")
+
+    W.run_search = _boom
+    try:
+        text = "2026年12月20日，某机构发布了一份通报，称测试结果属实。"
+        db = _DB([_post("m1", text, pub=1700000100.0)])
+        c = _cand(text)
+        v = _stub_verdict("unverified", referents=[Referent("日期", "12月20日", "查通报")])
+        doc = EV.assess(db, c, web=True, det=_Det(v), log=lambda *a: None)
+        assert doc["web_status"] == "failed"
+        assert "network down" in doc["web_error"]
+    finally:
+        W.run_search = old

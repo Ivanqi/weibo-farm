@@ -176,6 +176,18 @@
     "scripts/mongo_schema.py",
     "tests/test_mongo_schema.py"
    ]
+  },
+  {
+   "at": "2026-12-21T22:09:51+08:00\n",
+   "reason": "统一早期线索 claim 核验：替换旧 early_body/旧测试与规则文案为单一 claim 卡、外部检索与停止规则；删除行均为有意替换，不是锚点吞段",
+   "deleted": 122,
+   "files": [
+    "scripts/early_verify.py",
+    "scripts/claim_watch.py",
+    "tests/test_soft_spam.py",
+    "docs/rules.md",
+    "scripts/mongo_schema.py"
+   ]
   }
  ]
 }

@@ -18,7 +18,9 @@ L2 才回答「这条线索里有没有具体断言、目前证据能推到哪�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
+import re
 import sys
 from pathlib import Path
 from datetime import datetime
@@ -30,16 +32,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from src import claimspot as CS                                      # noqa: E402
-from src import livefact, notes as notesmod, safe                    # noqa: E402
+from src import livefact, notes as notesmod, safe, websearch         # noqa: E402
 from src import times as T                                           # noqa: E402
+from src.evidence import pipeline as PL                              # noqa: E402
+from src.evidence.card import _slug as _card_slug                    # noqa: E402
 from src.early import EarlyDetector, FactBase, FactHit               # noqa: E402
 from src.endpoints import E as EP                                    # noqa: E402
 from src.rumor import Post                                           # noqa: E402
-from src.mongo_store import MongoStore, as_db, default_db, default_uri  # noqa: E402
-from scripts.hot_claim_watch import safe_slug                        # noqa: E402
+from src.mongo_store import CST, MongoStore, as_db, default_db, default_uri  # noqa: E402
 
 VERIFY_COLL = "early_verifications"
 STATUS_LABEL = {
+    "confirmed": "已核实（仅针对具体断言，人工结论）",
     "refuted": "已证伪（仅针对具体断言）",
     "conflicting": "存在矛盾（至少一处说法有误）",
     "unverified": "未获证据（还没查出来，不能写成谣言）",
@@ -53,6 +57,10 @@ VERDICT_LABEL = {
     "uncheckable": "不构成可核查断言",
 }
 _NEED_URL = {"confirmed", "refuted", "conflicting"}
+_STATUS_FOR_VERDICT = {
+    "confirmed": "confirmed", "refuted": "refuted", "conflicting": "conflicting",
+    "unresolved": "unverified", "uncheckable": "uncheckable",
+}
 
 
 def _open_db():
@@ -83,7 +91,9 @@ def find_candidate(db, term: str = "") -> dict:
     term = str(term or "").strip()
     coll = db["early_candidates"]
     if term:
-        doc = coll.find_one({"_id": term}) or coll.find_one({"term": term})
+        doc = (coll.find_one({"_id": term}) or coll.find_one({"term": term})
+               or coll.find_one({"verification.claim_id": term})
+               or coll.find_one({"verification.claim_title": term}))
         if doc is None:
             raise KeyError("没有这个早期候选：%s" % term)
         return doc
@@ -139,6 +149,71 @@ def pick_claim(posts: list[Post]):
                key=lambda c: (c.score, bool(c.predicates), len(c.text)))
 
 
+_GEO_ONLY = re.compile(
+    r"^(美国|中国|英国|法国|德国|日本|韩国|俄罗斯|印度|意大利|加拿大|澳大利亚)?"
+    r"[\u4e00-\u9fa5]{2,}(省|市|州|县)$")
+
+
+def _claim_title(claim) -> str:
+    """卡片对象的短标题：先实体，再主体；纯地名时不当地名当前缀。"""
+    subject = "".join(str(claim.subject or "").split())
+    if subject and not _GEO_ONLY.match(subject):
+        return subject[:24]
+    text = str(claim.text or "")
+    try:
+        m = CS.RE_EVENT_ENTITY.search(text)
+    except AttributeError:
+        m = None
+    if m:
+        noun = m.group(2) or ""
+        if noun or len(m.group(1)) >= 4:
+            return (m.group(1) + noun)[:24]
+    return (subject or text or "早期线索")[:24]
+
+
+def _claim_id(claim) -> str:
+    """同一条主体+断言的稳定 id；不把 term/mid/日期放进身份。"""
+    raw = re.sub(r"\s+", "", ("%s\n%s" % (
+        claim.subject or "", claim.text or "")).lower())
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def card_subject(doc: dict) -> str:
+    title = str(doc.get("claim_title") or doc.get("claim_subject")
+                or doc.get("term") or "早期线索").strip()[:24]
+    cid = str(doc.get("claim_id") or "").strip()[:8]
+    return "早期线索 · %s%s" % (title, (" · " + cid) if cid else "")
+
+
+def card_rel(doc: dict, day: str) -> str:
+    name = "claim-%s.md" % _card_slug(card_subject(doc))
+    return "article/evidence/%s/claim/%s" % (day, name)
+
+
+def apply_status(doc: dict) -> dict:
+    """人工 verdict 优先；没有人工结论时保留本地证据状态。"""
+    doc = dict(doc)
+    verdict = str(doc.get("verdict") or "")
+    if verdict in _STATUS_FOR_VERDICT:
+        status = _STATUS_FOR_VERDICT[verdict]
+        doc["status"] = status
+        doc["status_label"] = STATUS_LABEL[status]
+        doc["status_source"] = "human"
+        if status in ("confirmed", "refuted", "conflicting"):
+            doc["stop_reason"] = "人工已下结论（%s），证据链接已记录，停止继续搜索。" % (
+                VERDICT_LABEL.get(verdict, verdict))
+        elif status == "uncheckable":
+            doc["stop_reason"] = "人工判定为不可核查，停止继续搜索。"
+        else:
+            doc["stop_reason"] = "人工记录为未定；未获证据不等于已核实，补到一手材料再更新。"
+    else:
+        status = str(doc.get("auto_status") or doc.get("status") or "unverified")
+        doc["status"] = status
+        doc["status_label"] = STATUS_LABEL.get(status, status)
+        doc.setdefault("status_source", "local")
+    return doc
+
+
 def _make_client():
     from src.antiban import AccountStore
     from src.client import WeiboClient
@@ -170,6 +245,7 @@ def _extra_fact_hits(live_hits: list, notes_rows: list[dict], subject: str) -> l
 
 
 def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
+           web: bool = False, web_fetch: int = 0,
            det=None, client=None, uid: str = "", log=print) -> dict:
     """跑一次核验并返回（尚未写库的）核验文档。"""
     term = str(cand.get("term") or cand.get("_id") or "")
@@ -182,6 +258,8 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
     extra: list[FactHit] = []
     live_status, live_hits, live_error = "not_run", [], ""
     notes_status, notes_rows, notes_error = "not_run", [], ""
+    web_status, web_error = "not_run", ""
+    web_plan, web_queries, web_hits = [], [], []
     if live or notes:
         if client is None:
             try:
@@ -215,18 +293,42 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
                 notes_status, notes_error = "failed", "%s: %s" % (type(e).__name__, e)
         extra = _extra_fact_hits(live_hits, notes_rows, claim.subject)
 
+    if web:
+        try:
+            w = websearch.run_search(
+                claim.subject, claim.text, claim.predicates,
+                max_queries=4, max_results=8, fetch_top=max(0, int(web_fetch)),
+                log=lambda *a, **k: None)
+            web_status = str(w.get("status") or "failed")
+            web_error = str(w.get("error") or "")
+            web_plan = list(w.get("plan") or [])
+            web_queries = list(w.get("queries") or [])
+            web_hits = list(w.get("hits") or [])
+        except Exception as e:                                # noqa: BLE001
+            safe.skip(__file__, e, "web")
+            web_status = "failed"
+            web_error = "%s: %s" % (type(e).__name__, e)
+
     if det is None:
         from src.config import load
         det = EarlyDetector(load())
     v = det.scan(posts, slug=term, claim=claim.text, subject=claim.subject,
                  extra_facts=extra)
     checkable = bool(checkable_text or v.referents or v.fact_hits or v.evidence)
-    status = "uncheckable" if not checkable else v.stance
+    auto_status = "uncheckable" if not checkable else v.stance
+    status = auto_status
     if not checkable:
         todo = ["这条候选目前只是一段观点/营销文案/模糊描述，没有可检验的事实断言。",
                 "先找一条带具体时间、人物、动作或数字的原帖；找不到就不进入真伪判定。"]
+        stop_reason = "没有可检验的事实断言，停止真伪核查。"
     else:
         todo = list(v.verify_todo or [])
+        if status in ("refuted", "conflicting"):
+            stop_reason = "本地事实/断言矛盾已到结论门槛（%s），停止继续搜索，转人工复核。" % STATUS_LABEL.get(status, status)
+        elif web_status == "ok" or live_status == "ok" or notes_status == "ok":
+            stop_reason = "已完成当前选择的来源检索，证据仍不足以下结论；按第四节的停止规则，停止继续搜索，转人工核查或补一手材料。"
+        else:
+            stop_reason = "未完成外部/官方来源检索；按第四节门槛补查一轮，达到门槛或确认未获证据后停止。"
 
     samples = []
     for p in posts[:3]:
@@ -248,13 +350,34 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
         queries = livefact.build_queries(claim.subject, claim.text)
     except Exception as e:  # noqa: BLE001
         safe.skip(__file__, e, "queries")
+    title = _claim_title(claim)
+    claim_id = _claim_id(claim)
+    ledger = []
+    for e in evidence:
+        ledger.append({"source": "local", "kind": e.get("kind", ""),
+                       "strength": e.get("strength", ""),
+                       "detail": e.get("detail", ""), "ref": e.get("ref", "")})
+    for h in live_hits[:12]:
+        ledger.append({"source": "weibo", "kind": "live_negation",
+                       "strength": h.strength, "detail": h.text[:240],
+                       "ref": h.url})
+    for h in web_hits[:12]:
+        ledger.append({"source": "web", "kind": str(h.get("authority") or ""),
+                       "strength": "lead", "detail": str(h.get("snippet") or "")[:240],
+                       "ref": str(h.get("url") or "")})
     return {
         "_id": term,
         "term": term,
+        "claim_id": claim_id,
+        "claim_title": title,
         "day": _day_now(),
         "checked_at": T.now(),
         "status": status,
         "status_label": STATUS_LABEL[status],
+        "auto_status": auto_status,
+        "auto_status_label": STATUS_LABEL[auto_status],
+        "status_source": "local",
+        "stop_reason": stop_reason,
         "checkable": checkable,
         "claim_text": claim.text,
         "claim_subject": claim.subject,
@@ -273,6 +396,12 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
         "notes_status": notes_status,
         "notes_error": notes_error,
         "notes_count": len(notes_rows),
+        "web_status": web_status,
+        "web_error": web_error,
+        "web_plan": web_plan,
+        "web_queries": web_queries,
+        "web_hits": web_hits,
+        "evidence_ledger": ledger,
         "evidence": evidence,
         "referents": referents,
         "todo": todo,
@@ -290,12 +419,17 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
 def render(doc: dict) -> str:
     """把核验文档排成一份可以直接照着办事、也能交差的报告。"""
     L = [
-        "# 早期线索核验单｜%s" % doc.get("term", ""),
+        "## 0. 结论",
         "",
-        "> **当前状态：%s**" % doc.get("status_label", ""),
-        "> 这不是「没证据就没事」：未获证据只是还没查出来，未定不能写成谣言。",
+        "> **当前状态：%s**（%s；claim_id `%s`）" % (
+            doc.get("status_label", ""),
+            {"human": "人工结论", "local": "本地证据"}.get(
+                str(doc.get("status_source") or ""), "未标来源"),
+            doc.get("claim_id", "")),
+        "> 对象：%s。这不是「没证据就没事」：未获证据只是还没查出来，未定不能写成谣言。"
+        % (card_subject(doc),),
         "",
-        "## 一、要核的是哪一句",
+        "## 1. 核验的是哪一句",
         "",
     ]
     claim = str(doc.get("claim_text") or "")
@@ -319,7 +453,18 @@ def render(doc: dict) -> str:
         L.append("- 原帖：@%s %s（%s）" % (
             s.get("name", ""), s.get("url", ""),
             T.fmt(_float(s.get("pub_ts")))))
-    L += ["", "## 二、现在拿到了什么证据", ""]
+    L += ["", "## 2. 首发时序（样本）", ""]
+    samples = doc.get("samples") or []
+    if samples:
+        L += ["| 发布 | 账号 | 原帖 |", "|---|---|---|"]
+        for s in samples:
+            L.append("| %s | %s | %s |" % (
+                T.fmt(_float(s.get("pub_ts"))) if _float(s.get("pub_ts")) else "时间未知",
+                str(s.get("name", "")).replace("|", "／"),
+                str(s.get("url", "")).replace("|", "／")))
+    else:
+        L.append("- 没有可用的样本帖。")
+    L += ["", "## 3. 证据台账", ""]
     ev = doc.get("evidence") or []
     if ev:
         L += ["| 类型 | 强度 | 说明 | 出处 |", "|---|---|---|---|"]
@@ -355,23 +500,32 @@ def render(doc: dict) -> str:
         else ("失败：%s" % doc.get("notes_error", "") if doc.get("notes_status") == "failed"
               else "未查（加 `--notes`）")))
 
-    L += ["", "## 三、下一步具体查什么", ""]
-    for i, t in enumerate(doc.get("todo") or [], 1):
-        L.append("%d. %s" % (i, t))
-    refs = doc.get("referents") or []
-    if refs:
-        L += ["", "### 可检验指称", "", "| 类型 | 原文 | 怎么查 |", "|---|---|---|"]
-        for r in refs[:12]:
-            L.append("| %s | %s | %s |" % (
-                r.get("kind", ""), str(r.get("text", "")).replace("|", "／"),
-                str(r.get("how", "")).replace("|", "／")))
-    if doc.get("queries"):
-        L += ["", "可以直接拿去搜的检索式："]
-        for q in doc["queries"]:
+    L += ["", "### 外部搜索引擎线索", ""]
+    if doc.get("web_status") == "ok":
+        wh = doc.get("web_hits") or []
+        L.append("- 外部搜索（Bing）：%d 条线索；只是检索线索，摘要不等于事实结论。" % len(wh))
+        for h in wh[:8]:
+            L.append("  - [%s] %s（%s）：%s" % (
+                h.get("authority", ""), h.get("title", ""), h.get("url", ""),
+                str(h.get("snippet", ""))[:180]))
+        if any(h.get("page_ok") and h.get("excerpt") for h in wh):
+            L += ["", "### 页面摘录", ""]
+            for h in wh:
+                if h.get("page_ok") and h.get("excerpt"):
+                    L.append("- %s：%s" % (
+                        h.get("page_title") or h.get("title", ""),
+                        str(h.get("excerpt", ""))[:500]))
+    elif doc.get("web_status") == "failed":
+        L.append("- 外部搜索失败：%s —— 这是「没查成」，不是「0 条」。" % doc.get("web_error", ""))
+    else:
+        L.append("- 未运行外部搜索（加 `--web` 可查 Bing；官方/裁判文书站用检索式限定）。")
+    if doc.get("web_plan"):
+        L += ["", "外部检索式："]
+        for q in doc["web_plan"]:
             L.append("- `%s`" % q)
 
     L += [
-        "", "## 四、什么证据才够下什么结论", "",
+        "", "## 4. 什么证据才够下什么结论", "",
         "| 结论 | 最低门槛 | 这份线索现在 |",
         "|---|---|---|",
         "| 属实/确认 | 一手权威记录（官方通报、原始文件、当事人实名原话）明确支持同一主体、同一动作、同一时间地点 | %s |"
@@ -391,8 +545,35 @@ def render(doc: dict) -> str:
         "核验人/时间：%s / %s" % (
             doc.get("verifier") or "-",
             T.fmt(_float(doc.get("verdict_at"))) if doc.get("verdict_at") else "-"),
+        "检索停止规则：%s" % (doc.get("stop_reason") or "按本节门槛判断，达到门槛或确认未获证据后停止。"),
         "",
-        "## 五、局限",
+        "## 5. 下一步具体查什么（只有本节门槛未达到时才继续）", "",
+    ]
+    for i, t in enumerate(doc.get("todo") or [], 1):
+        L.append("%d. %s" % (i, t))
+    refs = doc.get("referents") or []
+    if refs:
+        L += ["", "### 可检验指称", "", "| 类型 | 原文 | 怎么查 |", "|---|---|---|"]
+        for r in refs[:12]:
+            L.append("| %s | %s | %s |" % (
+                r.get("kind", ""), str(r.get("text", "")).replace("|", "／"),
+                str(r.get("how", "")).replace("|", "／")))
+    if doc.get("queries"):
+        L += ["", "可以直接拿去搜的检索式："]
+        for q in doc["queries"]:
+            L.append("- `%s`" % q)
+
+    L += [
+        "",
+        "## 8. 怎么复核", "",
+        "```bash",
+        '"$PY" -u -m scripts.early_verify --term "%s" --live --web' % (
+            doc.get("claim_id") or doc.get("term", "")),
+        '"$PY" -u -m scripts.early_verify --term "%s" --verdict refuted --evidence-url URL --note "依据"' % (
+            doc.get("claim_id") or doc.get("term", "")),
+        "```",
+        "",
+        "## 6. 局限",
         "",
         "- 本单只核验抽出来的那一条具体断言，不覆盖同帖的其它说法。",
         "- 事实库和微博检索都不是全网；没查到只能写「未获证据」。",
@@ -402,25 +583,91 @@ def render(doc: dict) -> str:
     return "\n".join(L)
 
 
+def _at_for_day(day: str):
+    """显式 --day 时让卡片目录跟着日期走；当天保留当前时刻。"""
+    now = datetime.now(CST)
+    if day and day != now.strftime("%Y%m%d"):
+        try:
+            return datetime.strptime(day, "%Y%m%d").replace(tzinfo=CST)
+        except ValueError:
+            pass
+    return now
+
+
+def build_card(doc: dict, *, day: str = "", at=None):
+    """把核验文档变成唯一一张 claim-早期线索 卡。"""
+    day = str(day or doc.get("day") or _day_now())
+    subject = card_subject(doc)
+    mids = [str(s.get("mid")) for s in (doc.get("samples") or []) if s.get("mid")]
+    body = render(doc)
+    card = PL.raw(
+        "claim", subject, body, verdict="claim_early",
+        scale="单条断言 · 状态 %s" % (doc.get("status_label") or doc.get("status") or ""),
+        mids=mids, at=at or _at_for_day(day),
+        card_args={"kind": "claim", "subject": subject, "day": day,
+                   "term": doc.get("term", ""), "claim_id": doc.get("claim_id", ""),
+                   "module": "claim_early", "score": doc.get("claim_score", 0)})
+    return card
+
+
+def build_and_write_early(db, doc: dict, *, write: bool = False, day: str = "",
+                         at=None) -> dict:
+    """供 claim_watch 调用：同一份核验文档只出同一条 claim-早期线索 卡。"""
+    day = str(day or doc.get("day") or _day_now())
+    doc = apply_status(doc)
+    card = build_card(doc, day=day, at=at)
+    path = ""
+    try:
+        if write:
+            card.write(db=db, mids=[str(s.get("mid")) for s in (doc.get("samples") or [])
+                                    if s.get("mid")],
+                       extra="claim_early|%s|%s" % (
+                           doc.get("claim_id", ""), doc.get("term", "")))
+            path = str(card.path.relative_to(ROOT)).replace("\\", "/") if card.path else ""
+        else:
+            path = card_rel(doc, day)
+    except Exception as e:                                    # noqa: BLE001
+        return {"ok": False, "why": "写卡失败 %s: %s" % (type(e).__name__, e),
+                "term": doc.get("term", "")}
+    return {"ok": True, "subject": card_subject(doc), "verdict": "claim_early",
+            "scale": card.scale, "mid": str((doc.get("samples") or [{}])[0].get("mid") or ""),
+            "score": doc.get("claim_score"), "card": path,
+            "body": card.body}
+
+
 def save(db, doc: dict, *, write: bool = True, day: str = "") -> str:
-    """写核验集合、候选状态和报告；返回报告相对路径。"""
+    """写核验集合、候选状态和 claim 卡；返回卡片相对路径。"""
     day = day or str(doc.get("day") or _day_now())
-    rel = "article/evidence/%s/claim/early-verify-%s.md" % (
-        day, safe_slug(doc.get("term", "")))
+    doc = apply_status(doc)
+    rel = card_rel(doc, day)
     doc["day"] = day
     doc["report_path"] = rel
     if not write:
         return rel
+    card = build_card(doc, day=day)
+    card.write(db=db, mids=[str(s.get("mid")) for s in (doc.get("samples") or [])
+                            if s.get("mid")],
+               extra="claim_early|%s|%s" % (doc.get("claim_id", ""), doc.get("term", "")))
+    if card.path:
+        rel = str(card.path.relative_to(ROOT)).replace("\\", "/")
+        doc["report_path"] = rel
     db[VERIFY_COLL].replace_one({"_id": doc["_id"]}, doc, upsert=True)
     db["early_candidates"].update_one(
         {"_id": doc["_id"]},
         {"$set": {"verification": {
+            "claim_id": doc.get("claim_id", ""),
+            "claim_title": doc.get("claim_title", ""),
             "status": doc.get("status", ""),
             "status_label": doc.get("status_label", ""),
+            "status_source": doc.get("status_source", ""),
+            "auto_status": doc.get("auto_status", ""),
+            "stop_reason": doc.get("stop_reason", ""),
             "checked_at": doc.get("checked_at", 0),
             "claim_text": doc.get("claim_text", ""),
             "claim_score": doc.get("claim_score", 0),
             "report_path": rel,
+            "web_status": doc.get("web_status", ""),
+            "web_hit_count": len(doc.get("web_hits") or []),
             "verdict": doc.get("verdict", ""),
             "verdict_label": doc.get("verdict_label", ""),
             "verdict_note": doc.get("verdict_note", ""),
@@ -429,9 +676,6 @@ def save(db, doc: dict, *, write: bool = True, day: str = "") -> str:
             "verdict_at": doc.get("verdict_at", 0),
         }}},
         upsert=False)
-    p = ROOT / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(render(doc), encoding="utf-8")
     return rel
 
 
@@ -452,14 +696,16 @@ def set_verdict(db, doc: dict, verdict: str, *, evidence_url: str = "",
         "verifier": str(verifier or "人工"),
         "verdict_at": T.now() if now is None else float(now),
     })
-    return doc
+    return apply_status(doc)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="早期待核线索的 L2 核验单")
-    ap.add_argument("--term", default="", help="候选代表词；省略取分数最高候选")
+    ap.add_argument("--term", default="", help="候选词、claim_id 或断言标题；省略取分数最高候选")
     ap.add_argument("--live", action="store_true", help="现场搜微博辟谣帖")
     ap.add_argument("--notes", action="store_true", help="查 #微博附注#")
+    ap.add_argument("--web", action="store_true", help="用 Bing 等外部检索找证据线索")
+    ap.add_argument("--web-fetch", type=int, default=0, help="打开前 N 条外部结果取页面摘录")
     ap.add_argument("--dry", action="store_true", help="只生成不写库/报告")
     ap.add_argument("--verdict", choices=sorted(VERDICT_LABEL), default="",
                     help="记录人工核验结论；confirmed/refuted/conflicting 必须带 evidence-url")
@@ -472,7 +718,8 @@ def main(argv=None) -> int:
     db = _open_db()
     try:
         cand = find_candidate(db, args.term)
-        doc = assess(db, cand, live=args.live, notes=args.notes)
+        doc = assess(db, cand, live=args.live, notes=args.notes,
+                     web=args.web, web_fetch=args.web_fetch)
         old = (cand.get("verification") or {})
         # 重跑核验时保留已记录的人工结论，不把人的判断冲掉。
         for k in ("verdict", "verdict_label", "verdict_note",
@@ -482,18 +729,22 @@ def main(argv=None) -> int:
         if args.verdict:
             doc = set_verdict(db, doc, args.verdict, evidence_url=args.evidence_url,
                               note=args.note, verifier=args.verifier)
+        doc = apply_status(doc)
         rel = save(db, doc, write=not args.dry, day=args.day)
     except (KeyError, ValueError, RuntimeError) as e:
         print("[error] %s" % e, file=sys.stderr)
         return 1
     print("核验：%s → %s" % (doc["term"], doc["status_label"]))
     print("断言：%s" % (doc.get("claim_text") or "-"))
-    print("证据 %d 条；fact %d 条；live %s；notes %s" % (
+    print("证据 %d 条；fact %d 条；live %s；notes %s；web %s（%d 条线索）" % (
         len(doc.get("evidence") or []), len(doc.get("fact_hits") or []),
-        doc.get("live_status"), doc.get("notes_status")))
+        doc.get("live_status"), doc.get("notes_status"),
+        doc.get("web_status"), len(doc.get("web_hits") or [])))
+    print("状态来源：%s；停止：%s" % (
+        doc.get("status_source", ""), doc.get("stop_reason", "")))
     if doc.get("verdict"):
         print("人工结论：%s（%s）" % (doc["verdict_label"], doc.get("verdict_note") or "-"))
-    print("报告：%s%s" % (rel, "（dry，未写）" if args.dry else ""))
+    print("卡片：%s%s" % (rel, "（dry，未写）" if args.dry else ""))
     return 0
 
 
