@@ -19,6 +19,7 @@ import requests
 
 from src.endpoints import E
 from src import times as T
+from src import safe
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
@@ -31,6 +32,22 @@ ALIASES = {
     "涨价": "price increase", "裁员": "layoffs", "被捕": "arrested",
     "辟谣": "debunk", "否认": "deny", "道歉": "apology",
 }
+# 这些词只说明「发生了某类事」，不限定是哪一次事件，不能单独作为相关性门槛。
+# 例如「发射」会让 SpaceX 的投资者页、股票页、模拟器页全部过关。
+GENERIC_EVENT_WORDS = frozenset({
+    "试飞", "发射", "回收", "进行", "发生", "开始", "结束", "发布", "回应",
+    "表示", "称", "成为", "使用", "工作", "计划",
+})
+ENTITY_ALIAS_WORDS = frozenset({"星舰", "得克萨斯州"})
+STOP_TERMS = frozenset({
+    "美国", "中国", "今天", "昨天", "明天", "目前", "人类", "情况", "问题",
+    "事件", "消息", "时候", "时间", "公司", "方面", "计划", "测试",
+})
+EN_STOP = frozenset({
+    "it", "the", "and", "or", "of", "in", "on", "to", "a", "an", "is", "are",
+    "for", "with", "from", "by", "at", "as", "that", "this", "be", "will",
+    "has", "have", "its", "into", "after", "before", "new", "about", "not",
+})
 JUDICIAL_WORDS = ("法院", "判决", "判刑", "判决书", "起诉", "被执行", "失信",
                   "拘留", "被捕", "立案", "案号", "被告人", "仲裁")
 OFFICIAL_HOSTS = ("gov.cn", "court.gov.cn", "faa.gov", "nasa.gov", "spacex.com",
@@ -79,18 +96,186 @@ def _aliases_in(text: str) -> str:
     return " ".join(hits[:4])
 
 
+def _candidate_terms(text: str, max_n: int = 16) -> list[str]:
+    """POS 候选词只用来缩短主体、拿实体和细节，不把整句塞进搜索引擎。"""
+    if not str(text or "").strip():
+        return []
+    try:
+        from src import cand as CAND
+        rows = CAND.candidates(str(text), max_n=max_n)
+    except Exception as e:                                    # noqa: BLE001
+        safe.skip(__file__, e, "cand")
+        return []
+    out: list[str] = []
+    for row in rows:
+        term = str(row[0] if isinstance(row, (list, tuple)) and row else "").strip()
+        why = str(row[2]) if isinstance(row, (list, tuple)) and len(row) > 2 else ""
+        if term and why != "at" and term not in out:
+            out.append(term)
+    return out
+
+
+def _core_subject(subject: str) -> str:
+    sub = " ".join(str(subject or "").split())
+    for term in _candidate_terms(sub, max_n=8):
+        if len(term) >= 2 and term not in STOP_TERMS:
+            return term[:30]
+    return sub[:30]
+
+
+def _numbers(text: str) -> list[str]:
+    found: list[str] = []
+    for m in re.finditer(r"第\s*(\d{1,3})\s*次|Flight\s*(\d{1,3})",
+                         str(text or ""), re.I):
+        n = m.group(1) or m.group(2)
+        if n and n not in found:
+            found.append(n)
+    return found
+
+
+def _norm_text(value: Any) -> str:
+    text = html.unescape(re.sub(r"<[^>]+>", " ", str(value or "")))
+    text = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]+", " ", text).lower()
+    return " ".join(text.split())
+
+
+def _matched_terms(text: str, terms: list[str]) -> list[str]:
+    norm = _norm_text(text)
+    hits: list[str] = []
+    for term in terms or []:
+        nt = _norm_text(term)
+        if not nt or len(nt) < 2:
+            continue
+        if re.search(r"[a-z]", nt) and not re.search(r"[\u4e00-\u9fff]", nt):
+            # 英文词必须整词命中：default 里的 fault 不能当作泄漏/故障。
+            hit = bool(re.search(
+                r"(?<![a-z0-9])" + re.escape(nt) + r"(?![a-z0-9])", norm))
+        else:
+            hit = nt in norm
+        if hit and term not in hits:
+            hits.append(term)
+    return hits
+
+
+def relevance_terms(subject: str, claim: str = "", predicates=None) -> dict:
+    """一个结果至少同时命中「实体」和「这次事件」才算相关。
+
+    只有 SpaceX 的投资者页、股票页、百科页没有本次事件词，不能因为域名像
+    官方源就保留。这里只做线索筛选，不把任何命中当作真伪证据。
+    """
+    sub = " ".join(str(subject or "").split())
+    body = " ".join(str(claim or "").split())
+    preds = [str(x) for x in (predicates or []) if str(x).strip()]
+    entities: list[str] = []
+    events: list[str] = []
+
+    def add(lst: list[str], value: Any) -> None:
+        value = " ".join(str(value or "").split())
+        if not value or value.lower() in STOP_TERMS:
+            return
+        if value not in lst:
+            lst.append(value)
+
+    for term in (_candidate_terms(sub, max_n=12) or ([sub] if sub else [])):
+        if len(term) >= 2:
+            add(entities, term)
+        for part in re.findall(r"[A-Za-z][A-Za-z0-9.+-]{1,}|[\u4e00-\u9fff]{2,}", term):
+            if len(part) >= 2 and part.lower() not in EN_STOP:
+                add(entities, part)
+        for zh, en in ALIASES.items():
+            if zh in term:
+                add(entities, en)
+    if not entities and (sub or body):
+        add(entities, sub or body[:24])
+
+    specific = [p for p in preds if p not in GENERIC_EVENT_WORDS]
+    qpreds = specific or preds
+    for p in qpreds:
+        add(events, p)
+        for zh, en in ALIASES.items():
+            if zh in p:
+                add(events, en)
+    for zh, en in ALIASES.items():
+        if zh in GENERIC_EVENT_WORDS or zh in ENTITY_ALIAS_WORDS:
+            continue
+        if zh in sub or zh in body:
+            add(events, zh)
+            add(events, en)
+    for n in _numbers(sub + " " + body + " " + " ".join(preds)):
+        add(events, "flight %s" % n)
+        add(events, "第%s次" % n)
+    if not events:
+        for term in _candidate_terms(body, max_n=8):
+            if len(term) >= 2 and term not in STOP_TERMS:
+                add(events, term)
+    if not events and sub:
+        add(events, sub)
+    return {"entities": entities[:24], "events": events[:24]}
+
+
+def _english_query(subject: str, claim: str, predicates: list[str],
+                   numbers: list[str]) -> str:
+    parts: list[str] = []
+
+    def add(value: str) -> None:
+        value = " ".join(str(value or "").split())
+        if value and not any(x.lower() == value.lower() for x in parts):
+            parts.append(value)
+
+    for m in re.finditer(r"[A-Za-z][A-Za-z0-9.+-]{1,}", subject):
+        tok = m.group(0)
+        if tok.lower() not in EN_STOP:
+            add(tok)
+    for zh, en in ALIASES.items():
+        if zh in subject and zh in ENTITY_ALIAS_WORDS:
+            add(en)
+    for n in numbers:
+        add("Flight %s" % n)
+    for p in predicates:
+        for m in re.finditer(r"[A-Za-z][A-Za-z0-9.+-]{1,}", p):
+            tok = m.group(0)
+            if tok.lower() not in EN_STOP:
+                add(tok)
+        for zh, en in ALIASES.items():
+            if zh in p and zh not in GENERIC_EVENT_WORDS and zh not in ENTITY_ALIAS_WORDS:
+                add(en)
+    for zh, en in ALIASES.items():
+        if zh in subject and zh not in GENERIC_EVENT_WORDS and zh not in ENTITY_ALIAS_WORDS:
+            add(en)
+    for zh, en in ALIASES.items():
+        if zh in claim and zh not in GENERIC_EVENT_WORDS and zh not in ENTITY_ALIAS_WORDS:
+            add(en)
+    for m in re.finditer(r"[A-Za-z][A-Za-z0-9.+-]{1,}", claim):
+        tok = m.group(0)
+        if len(tok) >= 2 and tok.lower() not in EN_STOP:
+            add(tok)
+    return " ".join(parts[:8])
+
+
+def _is_relevant(row: dict, terms: dict) -> tuple[bool, dict]:
+    text = " ".join(str(row.get(k) or "") for k in
+                    ("title", "snippet", "page_title", "excerpt", "url"))
+    ent = _matched_terms(text, list(terms.get("entities") or []))
+    ev = _matched_terms(text, list(terms.get("events") or []))
+    return bool(ent and ev), {"entities": ent, "events": ev}
+
+
 def suggest_queries(subject: str, claim: str = "", predicates=None,
                     max_queries: int = 6) -> list[dict]:
-    """给出可复查的检索计划；每条是 {query, why}。不自动联网。"""
+    """给出可复查的检索计划；主体短、谓词具体、英文别名不拼整句。"""
     sub = " ".join(str(subject or "").split())[:60]
     body = " ".join(str(claim or "").split())
     if not sub and body:
         sub = body[:40]
     if not sub:
         return []
+    core = _core_subject(sub)
     preds = [str(x) for x in (predicates or []) if str(x).strip()]
-    pred = preds[0] if preds else ""
-    zhtext = sub + " " + body
+    specific = [p for p in preds if p not in GENERIC_EVENT_WORDS]
+    qpreds = specific or preds
+    pred = qpreds[0] if qpreds else ""
+    nums = _numbers(sub + " " + body + " " + " ".join(preds))
+    zhtext = sub + " " + body + " " + " ".join(preds)
     plan: list[dict] = []
 
     def add(q: str, why: str) -> None:
@@ -98,18 +283,23 @@ def suggest_queries(subject: str, claim: str = "", predicates=None,
         if q and not any(x["query"] == q for x in plan):
             plan.append({"query": q, "why": why})
 
-    add(f"{sub} {pred}".strip(), "主体 + 可核查谓词，先找原始记录")
-    en = _aliases_in(zhtext)
+    add(f"{core} {pred}".strip(), "主体 + 可核查谓词，先找原始记录")
+    detail = " ".join(qpreds[:3]).strip()
+    if nums:
+        detail = (detail + " 第%s次" % nums[0]).strip()
+    if detail:
+        add(f"{core} {detail}", "主体 + 事件细节，缩小到本次事件")
+    en = _english_query(sub, body, specific, nums)
     if en:
-        add(f"{sub} {en}", "主体 + 英文/别名，匹配一手英文页面")
-    add(f"{sub} 辟谣", "否定/澄清线索")
-    add(f'"{sub}" 官方 回应 OR 通报', "官方回应/通报")
-    add(f'"{sub}" 辟谣 OR 不实 OR 造假', "二手辟谣与反证")
+        add(en, "英文/别名查询，匹配一手英文页面")
+    add(f'"{core}" 官方 回应 OR 通报', "官方回应/通报")
+    add(f'"{core}" 辟谣', "否定/澄清线索")
+    add(f'"{core}" 辟谣 OR 不实 OR 造假', "二手辟谣与反证")
     gov_site = _site_from(E.base.gov) or "gov.cn"
-    add(f'site:{gov_site} "{sub}" {pred}'.strip(), "官方政府站")
+    add(f'site:{gov_site} "{core}" {pred}'.strip(), "官方政府站")
     if any(w in zhtext or w in " ".join(preds) for w in JUDICIAL_WORDS):
         wenshu_site = _site_from(E.external.wenshu_home) or "wenshu.court.gov.cn"
-        add(f'site:{wenshu_site} "{sub}" {pred or "判决"}',
+        add(f'site:{wenshu_site} "{core}" {pred or "判决"}',
             "案件：裁判文书站；无结果不等于无案件")
     return plan[:max_queries]
 
@@ -138,7 +328,7 @@ def search_bing(query: str, page: int = 0, timeout: float = 12.0,
                 session: requests.Session | None = None) -> list[dict]:
     """Bing 网页搜索；返回结果带 query/rank/engine。"""
     params = {"q": str(query or ""), "first": max(0, int(page)) * 10 + 1,
-              "setlang": "zh-Hans"}
+              "mkt": "zh-CN"}
     headers = {"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"}
     getter = session or requests
     r = getter.get(E.external.bing_search, params=params, headers=headers,
@@ -181,37 +371,63 @@ def run_search(subject: str, claim: str = "", predicates=None, *,
                log=print) -> dict:
     """执行一轮检索计划，返回可落库/入卡的证据线索台账。"""
     plan = suggest_queries(subject, claim, predicates, max_queries=max_queries)
+    terms = relevance_terms(subject, claim, predicates)
     hits: list[dict] = []
     seen: set[str] = set()
     queried: list[dict] = []
     errors: list[str] = []
     success = 0
+    raw_count = 0
+    dropped = 0
+    deduped = 0
     for i, item in enumerate(plan):
         q = item["query"]
+        q_raw = q_dropped = q_deduped = q_kept = 0
         try:
             rows = search_bing(q, session=session)
             success += 1
-            got = 0
-            queried.append({"query": q, "status": "ok", "hits": len(rows),
-                            "why": item.get("why", "")})
+            q_raw = len(rows)
+            raw_count += q_raw
             for row in rows:
                 url = str(row.get("url") or "")
-                if not url or url in seen:
+                if not url:
+                    q_dropped += 1
+                    dropped += 1
+                    continue
+                ok, matched = _is_relevant(row, terms)
+                if not ok:
+                    q_dropped += 1
+                    dropped += 1
+                    continue
+                if url in seen:
+                    q_deduped += 1
+                    deduped += 1
                     continue
                 seen.add(url)
                 row["query"] = q
                 row["rank"] = len(hits) + 1
+                row["relevance"] = len(matched.get("events") or [])
+                row["matched_terms"] = list(dict.fromkeys(
+                    list(matched.get("entities") or []) +
+                    list(matched.get("events") or [])))
                 hits.append(row)
-                got += 1
+                q_kept += 1
                 if len(hits) >= max_results:
                     break
-            log("    [web] 「%s」→ %d 条（新增 %d）" % (q, len(rows), got)) if log else None
+            queried.append({"query": q, "status": "ok", "hits": q_raw,
+                            "kept": q_kept, "dropped": q_dropped,
+                            "deduped": q_deduped, "why": item.get("why", "")})
+            if log:
+                log("    [web] 「%s」→ 原始 %d 条，相关 %d（过滤 %d、去重 %d）"
+                    % (q, q_raw, q_kept, q_dropped, q_deduped))
         except Exception as e:                                # noqa: BLE001
             err = "%s: %s" % (type(e).__name__, e)
             errors.append(err)
             queried.append({"query": q, "status": "failed", "hits": 0,
+                            "kept": 0, "dropped": 0, "deduped": 0,
                             "error": err, "why": item.get("why", "")})
-            log("    [web] 「%s」失败：%s" % (q, err)) if log else None
+            if log:
+                log("    [web] 「%s」失败：%s" % (q, err))
         if i + 1 < len(plan) and pace > 0:
             time.sleep(pace)
         if len(hits) >= max_results:
@@ -230,6 +446,10 @@ def run_search(subject: str, claim: str = "", predicates=None, *,
         "plan_detail": plan,
         "queries": queried,
         "hits": hits[:max_results],
+        "raw_count": raw_count,
+        "dropped": dropped,
+        "deduped": deduped,
+        "relevance_terms": terms,
         "error": errors[-1] if errors else "",
         "errors": errors[:5],
         "success_queries": success,

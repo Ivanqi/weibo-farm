@@ -260,6 +260,7 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
     notes_status, notes_rows, notes_error = "not_run", [], ""
     web_status, web_error = "not_run", ""
     web_plan, web_queries, web_hits = [], [], []
+    web_raw_count, web_dropped, web_deduped = 0, 0, 0
     if live or notes:
         if client is None:
             try:
@@ -304,6 +305,9 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
             web_plan = list(w.get("plan") or [])
             web_queries = list(w.get("queries") or [])
             web_hits = list(w.get("hits") or [])
+            web_raw_count = int(w.get("raw_count") or 0)
+            web_dropped = int(w.get("dropped") or 0)
+            web_deduped = int(w.get("deduped") or 0)
         except Exception as e:                                # noqa: BLE001
             safe.skip(__file__, e, "web")
             web_status = "failed"
@@ -401,6 +405,9 @@ def assess(db, cand: dict, *, live: bool = False, notes: bool = False,
         "web_plan": web_plan,
         "web_queries": web_queries,
         "web_hits": web_hits,
+        "web_raw_count": web_raw_count,
+        "web_dropped": web_dropped,
+        "web_deduped": web_deduped,
         "evidence_ledger": ledger,
         "evidence": evidence,
         "referents": referents,
@@ -503,7 +510,12 @@ def render(doc: dict) -> str:
     L += ["", "### 外部搜索引擎线索", ""]
     if doc.get("web_status") == "ok":
         wh = doc.get("web_hits") or []
-        L.append("- 外部搜索（Bing）：%d 条线索；只是检索线索，摘要不等于事实结论。" % len(wh))
+        raw = _int(doc.get("web_raw_count"))
+        dropped = _int(doc.get("web_dropped"))
+        deduped = _int(doc.get("web_deduped"))
+        L.append("- 外部搜索（Bing）：原始 %d 条 → 相关线索 %d 条（过滤 %d 条无关，去重 %d 条）。"
+                 "只保留同时命中主体和本次事件词的结果；没找到相关线索不等于断言不实。"
+                 % (raw, len(wh), dropped, deduped))
         for h in wh[:8]:
             L.append("  - [%s] %s（%s）：%s" % (
                 h.get("authority", ""), h.get("title", ""), h.get("url", ""),

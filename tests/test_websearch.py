@@ -26,11 +26,78 @@ def test_parse_bing_extracts_results_and_authority():
     assert "摘要 & 说明" in rows[0]["snippet"]
 
 
+def test_queries_use_short_core_english_aliases_and_event_number():
+    claim = "SpaceX星舰第16次试飞前紧急叫停，因故障和泄漏取消发射。"
+    plan = W.suggest_queries(
+        "SpaceX星舰发射前紧急叫停", claim, ["取消", "故障", "泄漏"], max_queries=4)
+    qs = [p["query"] for p in plan]
+    assert any(q.startswith("SpaceX星舰 取消") for q in qs), qs
+    assert any(all(x in q for x in ("SpaceX", "Starship", "Flight 16", "leak",
+                                    "scrub")) for q in qs), qs
+    assert all("SpaceX星舰发射前紧急叫停" not in q for q in qs), qs
+
+
+def test_relevance_requires_entity_and_event_terms():
+    claim = "SpaceX星舰第16次试飞前紧急叫停，因故障和泄漏取消发射。"
+    terms = W.relevance_terms(
+        "SpaceX星舰发射前紧急叫停", claim, ["取消", "故障", "泄漏"])
+    assert "SpaceX" in terms["entities"] or "Starship" in terms["entities"]
+    assert "leak" in terms["events"] and "flight 16" in terms["events"]
+    good, _ = W._is_relevant({
+        "title": "SpaceX Starship Flight 16 launch scrubbed over fuel leak",
+        "snippet": "", "url": "https://space.com/a"}, terms)
+    bad, _ = W._is_relevant({
+        "title": "SpaceX Stock Information - Investor Relations",
+        "snippet": "SpaceX investor information",
+        "url": "https://ir.spacex.com/investors/default.aspx"}, terms)
+    baike, _ = W._is_relevant({
+        "title": "SpaceX - 百度百科",
+        "snippet": "太空探索技术公司（SpaceX）是美国一家公司", "url": "https://baike.baidu.com/a"},
+        terms)
+    assert good is True
+    assert bad is False
+    assert baike is False
+
+
+def test_run_search_filters_irrelevant_results_and_records_counts():
+    class _Resp:
+        status_code = 200
+        text = (
+            '<li class="b_algo"><h2><a href="https://space.com/a">'
+            'SpaceX Starship Flight 16 scrubbed over fuel leak</a></h2>'
+            '<p>SpaceX called off Flight 16 after a leak</p></li>'
+            '<li class="b_algo"><h2><a href="https://example.com/ir">'
+            'SpaceX Investor Relations</a></h2>'
+            '<p>SpaceX stock information</p></li>'
+        )
+
+    class _Session:
+        def get(self, *a, **k):
+            return _Resp()
+
+    out = W.run_search(
+        "SpaceX星舰发射前紧急叫停",
+        "SpaceX星舰第16次试飞前紧急叫停，因故障和泄漏取消发射。",
+        ["取消", "故障", "泄漏"], max_queries=2, max_results=5,
+        session=_Session(), pace=0, log=lambda *a, **k: None)
+    assert out["status"] == "ok"
+    assert len(out["hits"]) == 1
+    assert out["hits"][0]["engine"] == "bing"
+    assert out["hits"][0]["relevance"] >= 1
+    assert "leak" in out["hits"][0]["matched_terms"]
+    assert out["raw_count"] == 4
+    assert out["dropped"] == 2
+    assert out["deduped"] == 1
+    assert len(out["queries"]) == 2
+    assert out["queries"][0]["kept"] == 1
+    assert out["queries"][0]["dropped"] == 1
+
+
 def test_run_search_dedupes_and_records_query():
     class _Resp:
         status_code = 200
-        text = ('<li class="b_algo"><h2><a href="https://example.com/1">标题</a></h2>'
-                '<p>摘要</p></li>')
+        text = ('<li class="b_algo"><h2><a href="https://example.com/1">某公司被查</a></h2>'
+                '<p>某公司被查 摘要</p></li>')
 
     class _Session:
         def __init__(self):
