@@ -1090,7 +1090,9 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    不可见/未抓到返回 `unavailable` 并说明原因，不伪装成 0 条；计数截断、丢弃数和 `data_cut`
    必须写入输出。
 6. **入口唯一**：就绪度、抽样/标注、快照只通过 `scripts/early_research.py` 调用；
-   研究结论须带门槛与覆盖限制，禁止把便利样本上的命中包装成预测能力。`audit-label` 全量校验，
-   有任一错误时不写任何标签/样本；`label_at` 缺省取导入时刻，不能伪装成历史时刻。人工/盲审标签
-   的入库通过 `config/early_labels.yaml` 的 `sources.stored` 进入就绪度和回放。规则说明见
+   本地交互盲审只是 `scripts/label_early_research.py` 的前端，逐条写入
+   `data/early_audit_labels.jsonl`，仍须经 `audit-label` 全量校验后入库；研究结论须带门槛与
+   覆盖限制，禁止把便利样本上的命中包装成预测能力。`audit-label` 全量校验，有任一错误时不写
+   任何标签/样本；`label_at` 缺省取导入时刻，不能伪装成历史时刻。人工/盲审标签的入库通过
+   `config/early_labels.yaml` 的 `sources.stored` 进入就绪度和回放。规则说明见
    `docs/early_research.md`，研究门槛记录在 `docs/thresholds.md`。

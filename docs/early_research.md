@@ -68,10 +68,16 @@
    （`sample_id/mid/text/kw/topic/src/pub_ts/fetched_at/...`）；默认只导 `pending`，
    `--include-labeled` 可连已标注一起导出。
 2. 人工填写 `outcome`、`source_url`、`note`、`annotator`（可再补 `term/claim/claim_id`），
-   保存为 JSON 数组或 JSONL；`label_at` 填“当时可知”的时间，不填则取导入时刻（保守的现在）。
+   保存为 JSON 数组或 JSONL。也可以直接运行
+   `bash 数据标注/早期研究标注.sh` 交互标注：1 不实 / 2 误导或部分不实 / 3 属实 /
+   4 未核实 / 5 不可核查；`s` 保存退出、`u` 撤销上一条、`k` 规范、`n` 跳过。
+   脚本默认续标，逐条保存到 `data/early_audit_labels.jsonl`，可加 `--annotator` 提前指定
+   标注人；1/2/3 必须输入可复核的证据 URL，4/5 的 URL 可空。
+   `label_at` 填“当时可知”的时间，不填则取导入时刻（保守的现在）。
 3. `audit-label --input FILE` 默认只预览校验结果；加 `--write` 才在同一事务边界内写入
    `monitor.early_labels` 并更新样本状态为 `labeled`。任一记录校验失败时**整批不写**，
-   不出现半批入库。
+   不出现半批入库。交互脚本保存的本地文件可直接作为 `--input` 使用；未导入前不会影响
+   readiness 或回放。
 
 校验规则：`outcome` 必须能映射到本体（未知词拒绝）；人工/盲审必须写 `annotator`；
 `refuted/misleading/confirmed` 必须有 `source_url`；`label_at` 必须大于 0 且不晚于导入时刻；
@@ -120,10 +126,15 @@ Mongo 读取的 naive BSON datetime 按 UTC 解释（`_bson_ts`），不能用 `
 # 无偏盲审抽样；默认只导出，显式 --write 才写 monitor.early_audit_samples
 "$PY" -u -m scripts.early_research audit-sample --days 1 --write
 
-# 导出待标注 JSONL；填好 outcome/source_url/annotator 后导入（默认预览，--write 才写库）
+# 导出待标注 JSONL；交互盲审（逐条保存到 data/early_audit_labels.jsonl）
 "$PY" -u -m scripts.early_research audit-export
-"$PY" -u -m scripts.early_research audit-label --input data/early_audit_template.jsonl
-"$PY" -u -m scripts.early_research audit-label --input data/early_audit_template.jsonl --write
+bash 数据标注/早期研究标注.sh
+bash 数据标注/早期研究标注.sh --stat
+bash 数据标注/早期研究标注.sh --guide
+
+# 导入前预览；确认无误后 --write 才写研究集合
+"$PY" -u -m scripts.early_research audit-label --input data/early_audit_labels.jsonl
+"$PY" -u -m scripts.early_research audit-label --input data/early_audit_labels.jsonl --write
 
 # prediction-time 快照；默认只导出，显式 --write 且 status=ok 才写库
 "$PY" -u -m scripts.early_research snapshot --claim-id 1d853ba5adb7b4f0 --write

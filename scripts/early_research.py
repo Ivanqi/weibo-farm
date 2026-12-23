@@ -57,7 +57,7 @@ def _read_records(path: str | Path) -> list:
             raise SystemExit("输入 JSON 顶层必须是数组")
         return data
     rows = []
-    for i, line in enumerate(text.splitlines(), 1):
+    for i, line in enumerate(text.split("\n"), 1):
         line = line.strip()
         if not line:
             continue

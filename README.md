@@ -319,7 +319,15 @@ bash mongo.sh trend --days 1
 "$PY" -u -m scripts.early_research readiness
 "$PY" -u -m scripts.early_research audit-sample --days 1 --write
 "$PY" -u -m scripts.early_research audit-export
-"$PY" -u -m scripts.early_research audit-label --input data/early_audit_template.jsonl --write
+
+# 交互盲审：1 不实 / 2 误导 / 3 属实 / 4 未核实 / 5 不可核查；默认续标
+bash 数据标注/早期研究标注.sh
+bash 数据标注/早期研究标注.sh --stat
+bash 数据标注/早期研究标注.sh --guide
+
+# 标完先预览校验，--write 才入库
+"$PY" -u -m scripts.early_research audit-label --input data/early_audit_labels.jsonl
+"$PY" -u -m scripts.early_research audit-label --input data/early_audit_labels.jsonl --write
 "$PY" -u -m scripts.early_research snapshot --claim-id 1d853ba5adb7b4f0 --write
 
 # 非热搜故事：单条链接进入 claim 卡
