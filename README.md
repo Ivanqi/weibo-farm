@@ -160,8 +160,8 @@
 | 热词说法线索 | 热榜词纠正帖、身份/字段分歧、对抗性说法对与全热词覆盖审计（只出待核线索） | `src/hot_claims.py`、`scripts/hot_claim_watch.py`、`config/hot_claim.yaml` |
 | 早期待核雷达 | 非热搜池新词/新组合、新颖度、共同帖聚簇、shadow/alert（只出早期信号） | `scripts/early_watch.py`、`config/early_watch.yaml` |
 | 早期线索核验 | 抽具体断言、本地事实/现场辟谣/附注/Bing 检索、证据档位、核查动作与统一 claim 卡 | `scripts/early_verify.py`、`src/early.py`、`src/livefact.py`、`src/websearch.py` |
-| 早期历史标签/回放 | factlib/复盘案例/核验单汇成标签集；按 as-of 逐窗回放，报告提前量/命中/漏检与覆盖限制 | `src/early_eval.py`、`scripts/early_labels.py`、`scripts/early_backtest.py`、`config/early_labels.yaml` |
-| 早期风险预测研究线 | 标签本体与就绪门槛、无偏盲审抽样、prediction-time 严格 as-of 快照；不训练/不接生产，先验证标签和泄漏边界（见 `docs/early_research.md`） | `src/early_research.py`、`scripts/early_research.py`、`config/early_research.yaml` |
+| 早期历史标签/回放 | factlib/复盘案例/核验单及已入库人工/盲审标签汇成标签集；按 as-of 逐窗回放，报告提前量/命中/漏检与覆盖限制 | `src/early_eval.py`、`scripts/early_labels.py`、`scripts/early_backtest.py`、`config/early_labels.yaml` |
+| 早期风险预测研究线 | 标签本体与就绪门槛、无偏盲审抽样/待标注模板/标注导入、prediction-time 严格 as-of 快照；不训练/不接生产，先验证标签和泄漏边界（见 `docs/early_research.md`） | `src/early_research.py`、`scripts/early_research.py`、`config/early_research.yaml` |
 | 说法聚合与扩散 | 4-gram 聚类、跨天说法轨迹、转发边表、分层覆盖 | `src/claims.py`、`src/diffusion.py`、`scripts/claim_card.py` |
 | 级联动力学 | 高频采样 + Hawkes 参数拟合 + 未来转发预测 | `scripts/cascade_watch.py`、`src/hawkes.py`、`src/cascade.py` |
 | 舆情时序异常 | 按抓取时间分桶，稳健 z 与断档/补采识别 | `scripts/trend.py`、`src/opinion.py` |
@@ -315,9 +315,11 @@ bash mongo.sh trend --days 1
 "$PY" -u -m scripts.early_labels --write
 "$PY" -u -m scripts.early_backtest --start "2026-12-21 21:30" --end "2026-12-22 00:10" --step-s 1800 --top-k 5
 
-# 早期风险预测研究线（独立；不训练、不写生产卡）
+# 早期风险预测研究线（独立；不训练、不写生产卡；盲审标签要带来源链接和标注人）
 "$PY" -u -m scripts.early_research readiness
 "$PY" -u -m scripts.early_research audit-sample --days 1 --write
+"$PY" -u -m scripts.early_research audit-export
+"$PY" -u -m scripts.early_research audit-label --input data/early_audit_template.jsonl --write
 "$PY" -u -m scripts.early_research snapshot --claim-id 1d853ba5adb7b4f0 --write
 
 # 非热搜故事：单条链接进入 claim 卡

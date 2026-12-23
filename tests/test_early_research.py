@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import tempfile
+from pathlib import Path
 
+from src import early_eval as EE
 from src import early_research as ER
 from src import times as T
 
@@ -227,3 +230,107 @@ def test_render_readiness_names_blockers_and_caveats():
     assert "未核实" in md
     assert "不训练分类器" in md
     assert "PNG" not in md
+
+
+def test_audit_template_lists_pending_and_optional_labeled():
+    samples = [
+        {"_id": "s1", "mid": "m1", "text": "第一条待标注正文", "kw": "甲",
+         "topic": "T", "src": "nonhot_word", "pub_ts": 100.0,
+         "fetched_at": 101.0, "status": "pending"},
+        {"_id": "s2", "mid": "m2", "text": "第二条已经标过", "status": "labeled",
+         "outcome": "refuted"},
+    ]
+    rows = ER.audit_template(samples)
+    assert [x["sample_id"] for x in rows] == ["s1"]
+    assert rows[0]["mid"] == "m1"
+    assert rows[0]["text"] == "第一条待标注正文"
+    assert rows[0]["outcome"] == ""
+    assert rows[0]["label_at"] == 0.0
+    assert "annotator" in rows[0] and "source_url" in rows[0]
+    all_rows = ER.audit_template(samples, include_labeled=True)
+    assert [x["sample_id"] for x in all_rows] == ["s1", "s2"]
+    assert all_rows[1]["outcome"] == "refuted"
+
+
+def test_audit_label_requires_evidence_and_writes_all_or_nothing():
+    samples = [
+        {"_id": "s1", "mid": "m1", "text": "样本一条足够长正文", "kw": "甲",
+         "topic": "T", "pub_ts": 100.0, "fetched_at": 101.0, "status": "pending",
+         "selection_prob": 0.1, "frame_n": 10, "sample_n": 1},
+        {"_id": "s2", "mid": "m2", "text": "样本二条足够长正文", "kw": "乙",
+         "topic": "T", "pub_ts": 102.0, "fetched_at": 103.0, "status": "pending",
+         "selection_prob": 0.1, "frame_n": 10, "sample_n": 1},
+    ]
+    db = _DB({"early_audit_samples": samples})
+    bad = [
+        {"sample_id": "s1", "outcome": "refuted", "annotator": "甲",
+         "source_url": "", "label_at": 200.0},
+        {"sample_id": "s2", "outcome": "confirmed", "annotator": "乙",
+         "source_url": "https://e/2", "label_at": 201.0},
+    ]
+    failed = ER.apply_audit_labels(db, bad, now=300.0, write=True, log=None)
+    assert failed["status"] == "invalid"
+    assert len(failed["errors"]) == 1
+    assert failed["written_labels"] == 0
+    assert db["early_labels"].docs == []
+    assert db["early_audit_samples"].find_one({"_id": "s1"})["status"] == "pending"
+
+    good = [
+        {"sample_id": "s1", "outcome": "refuted", "annotator": "甲",
+         "source_url": "https://e/1", "label_at": 200.0, "note": "一手回应"},
+        {"sample_id": "s2", "outcome": "confirmed", "annotator": "乙",
+         "source_url": "https://e/2", "label_at": 201.0},
+    ]
+    preview = ER.apply_audit_labels(db, good, now=300.0, write=False, log=None)
+    assert preview["status"] == "ok"
+    assert preview["written_labels"] == 0
+    assert db["early_labels"].docs == []
+
+    ok = ER.apply_audit_labels(db, good, now=300.0, write=True, log=None)
+    assert ok["status"] == "ok"
+    assert ok["written_labels"] == 2
+    assert ok["written_samples"] == 2
+    lab = db["early_labels"].find_one({"_id": "s1"})
+    assert lab["source_type"] == "audit"
+    assert lab["claim_id"] == "post:m1"
+    assert lab["mid"] == "m1"
+    assert lab["annotator"] == "甲"
+    assert lab["label_at"] == 200.0
+    assert lab["selection_prob"] == 0.1
+    sample = db["early_audit_samples"].find_one({"_id": "s1"})
+    assert sample["status"] == "labeled"
+    assert sample["label_id"] == "s1"
+    assert sample["outcome"] == "refuted"
+    assert sample["annotator"] == "甲"
+
+
+def test_stored_audit_labels_enter_research_labels_and_resolve_claim_mid():
+    db = _DB({"early_labels": [
+        {"_id": "s1", "label_id": "s1", "term": "甲", "claim": "甲被查",
+         "outcome": "refuted", "label_at": 200.0, "claim_id": "post:m1",
+         "mid": "m1", "source_type": "audit", "source_url": "https://e/1",
+         "match_terms": ["甲"], "patterns": [], "annotator": "甲"},
+    ]})
+    stored = EE.from_stored(db)
+    assert len(stored) == 1
+    assert stored[0]["outcome"] == "refuted"
+    assert stored[0]["claim_id"] == "post:m1"
+
+    with tempfile.TemporaryDirectory() as td:
+        cfg = Path(td) / "early_labels.yaml"
+        cfg.write_text("sources:\n  stored: true\nmanual: []\n", encoding="utf-8")
+        rows = EE.build_labels(db=db, cfg_path=cfg, now=300.0)
+    assert [x["_id"] for x in rows] == ["s1"]
+    assert rows[0]["outcome"] == "refuted"
+    assert rows[0]["imported_at"] == 300.0
+    assert ER._resolve_mid(db, "post:m1") == "m1"
+
+    posts = [{"mid": "m1", "uid": "u1", "text": "正文", "when_ts": 100.0,
+              "fetched_at": 110.0, "src": "nonhot_word", "kw": "甲",
+              "topic": "T", "followers": 100, "verified_type": 0,
+              "likes": 2, "comments": 3, "reposts": 4}]
+    snap = ER.snapshot_claim(_DB({"early_labels": db["early_labels"].docs,
+                                  "posts": posts}),
+                             claim_id="post:m1", at_ts=120.0, log=None)
+    assert snap["status"] == "ok"
+    assert snap["mid"] == "m1"

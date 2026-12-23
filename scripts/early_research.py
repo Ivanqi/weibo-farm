@@ -1,4 +1,4 @@
-"""独立早期风险预测研究线 CLI：就绪度、盲审抽样、as-of 快照。
+"""独立早期风险预测研究线 CLI：就绪度、盲审抽样/标注、as-of 快照。
 
 不写生产卡，不改候选状态；默认只读/本地导出，显式 --write 才落研究集合。
 """
@@ -31,6 +31,69 @@ def _dump(path: str | Path, obj) -> Path:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
     return p
+
+
+def _write_jsonl(path: str | Path, rows) -> Path:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps(x, ensure_ascii=False) for x in (rows or [])]
+    p.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    return p
+
+
+def _read_records(path: str | Path) -> list:
+    p = Path(path)
+    if not p.exists():
+        raise SystemExit("找不到输入文件：%s" % p)
+    text = p.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise SystemExit("JSON 解析失败：%s" % exc)
+        if not isinstance(data, list):
+            raise SystemExit("输入 JSON 顶层必须是数组")
+        return data
+    rows = []
+    for i, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise SystemExit("第 %d 行 JSON 解析失败：%s" % (i, exc))
+    return rows
+
+
+def cmd_audit_export(args, db) -> int:
+    samples = list(db["early_audit_samples"].find({}))
+    rows = ER.audit_template(samples, include_labeled=args.include_labeled)
+    p = _write_jsonl(args.out, rows)
+    print("盲审模板：样本 %d，导出 %d（%s）" % (
+        len(samples), len(rows),
+        "含已标注" if args.include_labeled else "只导待标注"))
+    print("JSONL：%s" % p)
+    return 0
+
+
+def cmd_audit_label(args, db) -> int:
+    records = _read_records(args.input)
+    doc = ER.apply_audit_labels(db, records, write=args.write)
+    jp = _dump(args.out, doc)
+    print("盲审标注：状态=%s，输入 %d，有效 %d，错误 %d；%s" % (
+        doc["status"], doc["input_n"], doc["valid_n"], len(doc["errors"]),
+        ("已写入 label=%d sample=%d" % (
+            doc["written_labels"], doc["written_samples"])) if args.write
+        else "只预览；加 --write 才写库"))
+    for err in doc["errors"][:20]:
+        print("  错误：%s" % err)
+    if len(doc["errors"]) > 20:
+        print("  ... 另有 %d 条错误，见 JSON" % (len(doc["errors"]) - 20))
+    print("JSON：%s" % jp)
+    return 0 if doc["status"] == "ok" else 1
 
 
 def cmd_readiness(args, db) -> int:
@@ -121,10 +184,24 @@ def main(argv=None) -> int:
     a.add_argument("--out", default=str(ER.ROOT / "data" / "early_audit_sample.json"))
     a.set_defaults(func=cmd_audit)
 
+    e = sub.add_parser("audit-export", help="导出待盲审样本的可填写 JSONL 模板")
+    e.add_argument("--out", default=str(ER.ROOT / "data" / "early_audit_template.jsonl"))
+    e.add_argument("--include-labeled", action="store_true",
+                   help="连同已标注样本一起导出")
+    e.set_defaults(func=cmd_audit_export)
+
+    l = sub.add_parser("audit-label", help="导入人工盲审标注（JSON 数组或 JSONL）")
+    l.add_argument("--input", required=True, help="已填写的标注 JSON/JSONL 文件")
+    l.add_argument("--write", action="store_true",
+                   help="全部校验通过后写入 early_labels 并更新早审样本")
+    l.add_argument("--out", default=str(ER.ROOT / "data" / "early_audit_label_result.json"))
+    l.set_defaults(func=cmd_audit_label)
+
     s = sub.add_parser("snapshot", help="按 as-of 导出帖子的 prediction-time 快照")
     s.add_argument("--config", default=str(ER.CFG_PATH))
     s.add_argument("--mid", default="", help="帖子 mid")
-    s.add_argument("--claim-id", default="", help="通过 early_verifications 的 claim_id 找 mid")
+    s.add_argument("--claim-id", default="",
+                   help="通过 claim_id（核验单/标签/盲审样本）找 mid")
     s.add_argument("--at", help="as-of 时刻；默认当前时刻")
     s.add_argument("--write", action="store_true", help="写入 monitor.early_research_snapshots")
     s.add_argument("--out", default=str(ER.ROOT / "data" / "early_snapshot.json"))

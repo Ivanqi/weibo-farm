@@ -205,6 +205,42 @@ def from_verifications(db) -> list[dict]:
     return out
 
 
+def from_stored(db, source_types=None) -> list[dict]:
+    """读取已落库标签（人工/盲审等）；不制造新结论，字段缺失只补默认值。"""
+    if db is None:
+        return []
+    try:
+        rows = list(db["early_labels"].find({}))
+    except Exception:  # noqa: BLE001 - 新库或假库可不含该集合
+        rows = []
+    wanted = {str(x) for x in source_types} if isinstance(source_types, (list, tuple, set)) else set()
+    out: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        source_type = str(row.get("source_type") or "")
+        if wanted and source_type not in wanted:
+            continue
+        lid = str(row.get("label_id") or row.get("_id") or "")
+        if not lid:
+            continue
+        label = dict(row)
+        label["_id"] = str(label.get("_id") or lid)
+        label["label_id"] = str(label.get("label_id") or lid)
+        label["term"] = str(label.get("term") or "")
+        label["claim"] = str(label.get("claim") or "")
+        label["outcome"] = str(label.get("outcome") or "unverified")
+        label["label_at"] = float(label.get("label_at") or 0.0)
+        label["match_terms"] = _as_list(label.get("match_terms"))
+        label["patterns"] = _as_list(label.get("patterns"))
+        label["claim_id"] = str(label.get("claim_id") or "")
+        label["source_type"] = source_type or "manual"
+        label["source_url"] = str(label.get("source_url") or "")
+        label["note"] = str(label.get("note") or "")
+        out.append(label)
+    return out
+
+
 def load_config(path: str | Path = DEFAULT_CFG) -> dict:
     p = Path(path)
     if not p.exists():
@@ -244,6 +280,16 @@ def build_labels(db=None, cfg_path: str | Path = DEFAULT_CFG,
                            or _label_id("manual", text))
         label["label_id"] = label["_id"]
         labels.append(label)
+    stored_cfg = sources.get("stored")
+    if stored_cfg and db is not None:
+        known = {str(x.get("_id")) for x in labels}
+        stored_types = None
+        if isinstance(stored_cfg, (list, tuple, set)):
+            stored_types = [str(x) for x in stored_cfg]
+        for label in from_stored(db, stored_types):
+            if str(label.get("_id")) in known:
+                continue
+            labels.append(label)
     by_id: dict[str, dict] = {}
     for label in labels:
         label["imported_at"] = float(now or T.now())

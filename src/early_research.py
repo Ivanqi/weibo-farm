@@ -478,6 +478,197 @@ def save_samples(db, rows) -> int:
     return n
 
 
+def audit_template(samples, *, include_labeled: bool = False) -> list[dict]:
+    """把盲审样本导出为可填写的标注模板；不自动填结论或证据。"""
+    rows: list[dict] = []
+    for sample in samples or []:
+        if not isinstance(sample, dict):
+            continue
+        status = str(sample.get("status") or "pending")
+        if status in {"labeled", "done"} and not include_labeled:
+            continue
+        rows.append({
+            "sample_id": str(sample.get("_id") or sample.get("sample_id") or ""),
+            "mid": str(sample.get("mid") or ""),
+            "text": _text(sample.get("text") or sample.get("text_raw"), 1200),
+            "kw": str(sample.get("kw") or ""),
+            "topic": str(sample.get("topic") or ""),
+            "src": str(sample.get("src") or ""),
+            "pub_ts": float(sample.get("pub_ts") or 0.0),
+            "fetched_at": float(sample.get("fetched_at") or 0.0),
+            "status": status,
+            "outcome": str(sample.get("outcome") or ""),
+            "label_at": float(sample.get("label_at") or 0.0),
+            "source_url": str(sample.get("source_url") or ""),
+            "note": str(sample.get("note") or ""),
+            "annotator": str(sample.get("annotator") or ""),
+            "term": str(sample.get("term") or sample.get("kw") or ""),
+            "claim_id": str(sample.get("claim_id") or ""),
+            "claim": str(sample.get("claim") or ""),
+        })
+    return rows
+
+
+def _annotation_ts(value) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        return float(T.ts_of(text) or 0.0)
+
+
+def apply_audit_labels(db, records, *, now: float | None = None,
+                       write: bool = False, log=print) -> dict:
+    """校验并导入盲审标注；有任一错误时不写库（避免部分导入静默发生）。
+
+    输入每项以 sample_id（或 mid）定位样本。`label_at` 缺省取导入时刻；
+    这是一个保守的「现在才知道」时间，不会伪装成历史时刻。refuted/misleading/
+    confirmed 需要 source_url，annotator 不能为空；结果只写研究集合。
+    """
+    now = float(now if now is not None else T.now())
+    records = list(records or [])
+    errors: list[dict] = []
+    labels: list[dict] = []
+    updates: list[dict] = []
+    seen: set[str] = set()
+    for idx, rec in enumerate(records, 1):
+        if not isinstance(rec, dict):
+            errors.append({"index": idx, "error": "记录必须是对象"})
+            continue
+        sample_id = str(rec.get("sample_id") or rec.get("_id") or "").strip()
+        mid = str(rec.get("mid") or "").strip()
+        sample = None
+        if sample_id:
+            sample = db["early_audit_samples"].find_one({"_id": sample_id})
+        if not isinstance(sample, dict) and mid:
+            sample = db["early_audit_samples"].find_one({"mid": mid})
+        if not isinstance(sample, dict):
+            errors.append({"index": idx, "sample_id": sample_id, "mid": mid,
+                           "error": "找不到对应盲审样本"})
+            continue
+        sample_id = str(sample.get("_id") or sample.get("sample_id") or "")
+        mid = str(sample.get("mid") or mid or "").strip()
+        if not sample_id or not mid:
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "样本缺少 sample_id 或 mid"})
+            continue
+        if sample_id in seen:
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "同一批输入重复出现该 sample_id"})
+            continue
+        seen.add(sample_id)
+        raw_outcome = str(rec.get("outcome") or "").strip()
+        outcome = normalize_outcome(raw_outcome)
+        if outcome == "unknown":
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "outcome 无法识别：%r" % raw_outcome})
+            continue
+        raw_at = rec.get("label_at")
+        label_at = _annotation_ts(raw_at) if raw_at not in (None, "", 0, 0.0) else now
+        if label_at <= 0 or label_at > now:
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "label_at 必须有效且不晚于导入时刻"})
+            continue
+        source_url = str(rec.get("source_url") or "").strip()
+        if outcome in {"refuted", "misleading", "confirmed"} and not source_url:
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "结论为 %s 时必须提供 source_url" % outcome})
+            continue
+        annotator = str(rec.get("annotator") or "").strip()
+        if not annotator:
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "annotator 不能为空"})
+            continue
+        term = str(rec.get("term") or sample.get("kw") or
+                   sample.get("topic") or "").strip()[:160]
+        claim = _text(rec.get("claim") or sample.get("claim") or
+                      sample.get("text") or sample.get("text_raw") or "", 1200)
+        if not claim:
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "缺少断言正文（claim/text）"})
+            continue
+        claim_id = str(rec.get("claim_id") or sample.get("claim_id") or
+                       ("post:" + mid)).strip()
+        match_terms = rec.get("match_terms")
+        if not isinstance(match_terms, list):
+            match_terms = [term] if term else []
+        patterns = rec.get("patterns")
+        if not isinstance(patterns, list):
+            patterns = []
+        note = str(rec.get("note") or "").strip()[:600]
+        label = {
+            "_id": sample_id,
+            "label_id": sample_id,
+            "term": term,
+            "claim": claim,
+            "match_terms": [str(x) for x in match_terms],
+            "patterns": [str(x) for x in patterns],
+            "outcome": outcome,
+            "label_at": float(label_at),
+            "event_start": float(sample.get("pub_ts") or 0.0),
+            "hot_onset": 0.0,
+            "source_type": "audit",
+            "source": "monitor.early_audit_samples",
+            "source_url": source_url,
+            "note": note,
+            "claim_id": claim_id,
+            "mid": mid,
+            "sample_id": sample_id,
+            "annotator": annotator,
+            "selection_prob": float(sample.get("selection_prob") or 0.0),
+            "frame_n": int(sample.get("frame_n") or 0),
+            "sample_n": int(sample.get("sample_n") or 0),
+            "imported_at": now,
+        }
+        sample_update = dict(sample)
+        sample_update.update({
+            "status": "labeled",
+            "label_id": sample_id,
+            "outcome": outcome,
+            "label_at": float(label_at),
+            "note": note,
+            "annotator": annotator,
+            "source_url": source_url,
+            "term": term,
+            "claim": claim,
+            "claim_id": claim_id,
+            "labeled_at": now,
+        })
+        labels.append(label)
+        updates.append(sample_update)
+    written_labels = written_samples = 0
+    if write and not errors:
+        for label in labels:
+            db["early_labels"].replace_one({"_id": label["_id"]}, dict(label), upsert=True)
+            written_labels += 1
+        for row in updates:
+            db["early_audit_samples"].replace_one({"_id": row["_id"]}, dict(row), upsert=True)
+            written_samples += 1
+    status = "invalid" if errors else ("ok" if labels else "empty")
+    result = {
+        "generated_at": now,
+        "status": status,
+        "write": bool(write),
+        "input_n": len(records),
+        "valid_n": len(labels),
+        "written_labels": written_labels,
+        "written_samples": written_samples,
+        "errors": errors,
+        "labels": labels,
+        "samples": updates,
+    }
+    if log:
+        log("盲审标注：输入 %d，有效 %d，错误 %d；%s" % (
+            len(records), len(labels), len(errors),
+            ("已写入 label=%d sample=%d" % (written_labels, written_samples))
+            if write and not errors else "未写库"))
+    return result
+
+
 def _resolve_mid(db, claim_id: str) -> str:
     if not claim_id:
         return ""
@@ -491,6 +682,13 @@ def _resolve_mid(db, claim_id: str) -> str:
         for sample in row.get("samples") or []:
             if isinstance(sample, dict) and sample.get("mid"):
                 return str(sample["mid"])
+    for flt in ({"claim_id": claim_id}, {"label_id": claim_id}, {"_id": claim_id}):
+        row = db["early_labels"].find_one(flt)
+        if isinstance(row, dict) and row.get("mid"):
+            return str(row["mid"])
+    row = db["early_audit_samples"].find_one({"_id": claim_id})
+    if isinstance(row, dict) and row.get("mid"):
+        return str(row["mid"])
     return ""
 
 

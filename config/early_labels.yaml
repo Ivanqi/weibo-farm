@@ -7,4 +7,6 @@ sources:
     - cases/early.yaml
   # 把本仓 monitor.early_verifications 的当前结论也纳入；未定/无法核查照样保留。
   verifications: true
+  # 把已落库的人工/盲审标签补进来；与配置来源同 id 时以配置来源为准，避免旧库覆盖新来源。
+  stored: true
 manual: []

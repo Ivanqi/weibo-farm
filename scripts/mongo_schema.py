@@ -104,7 +104,8 @@ COLL_DOC: dict[tuple[str, str], str] = {
                                           "这是证据档位，不是自动谣言判定。",
     ("monitor", "early_labels"): "早期待核雷达的历史标签集：事后已核实/已复盘的条目及保守可知时刻，"
                                   "供无未来泄漏回放评估使用；`scripts/early_labels.py` 从 factlib、"
-                                  "cases/early.yaml 和本地核验单导入。",
+                                  "cases/early.yaml 和本地核验单导入；人工/盲审标注由 early_research 的 "
+                                  "audit-label 写入，保留样本权重与可知时刻，不自动定性。",
     ("monitor", "early_audit_samples"): "早期风险预测研究线的无偏盲审样本：从 posts 的完整抓取窗口按 seed+mid 哈希抽样，"
                                        "保留 selection_prob/frame_n 供逆概率校正；不自动改变生产候选；"
                                        "`scripts/early_research.py audit-sample --write` 写。",
@@ -596,11 +597,17 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "label_at": "保守可知时刻（unix）；回放只在此时刻之后把它当标签",
         "event_start": "事件开始时刻或窗口起点（unix，可空）",
         "hot_onset": "事后记录的热榜出现时刻（unix，可空）",
-        "source_type": "factlib/case/verification/manual",
+        "source_type": "factlib/case/verification/manual/audit",
         "source": "来源文件或集合",
-        "source_url": "事后结论的一手/原始链接（可空）",
+        "source_url": "事后结论的一手/原始链接（可空；非未定结论必填）",
         "note": "来源说明/人工备注",
         "claim_id": "与 early_verifications.claim_id 对应的断言内容哈希（可空）",
+        "mid": "与断言关联的原帖 mid（盲审标注可空，用于快照定位）",
+        "sample_id": "盲审样本 id（仅 source_type=audit）",
+        "annotator": "盲审标注人（仅人工标注，可空）",
+        "selection_prob": "继承自盲审样本的抽样概率（逆概率校正用，非置信度）",
+        "frame_n": "继承自盲审样本的合格抽样框大小（仅 audit）",
+        "sample_n": "继承自盲审样本的实际抽样数（仅 audit）",
         "imported_at": "标签导入时刻（unix，不参与回放判定）",
     },
     ("monitor", "early_audit_samples"): {
@@ -631,6 +638,12 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "outcome": "事后结论（未标注为空；编码见 early_labels）",
         "label_at": "保守可知时刻（unix，未标注为 0）",
         "note": "标注人备注",
+        "annotator": "盲审标注人（未标注为空）",
+        "source_url": "盲审结论证据链接（未标注为空）",
+        "term": "标注时确认的主体词（未标注为空）",
+        "claim": "标注时确认的具体断言正文（未标注为空）",
+        "claim_id": "标注后对应的 claim_id（未标注为空；audit 缺省 post:<mid>）",
+        "labeled_at": "标注导入时刻（unix）",
         "sampled_at": "抽样时刻（unix）",
     },
     ("monitor", "early_research_snapshots"): {

@@ -11,9 +11,10 @@
 
 ## 本阶段边界
 
-- 只做标签本体、数据就绪度、无偏盲审抽样、prediction-time 快照；
+- 只做标签本体、数据就绪度、无偏盲审抽样/人工标注、prediction-time 快照；
 - 不训练分类器，不改生产告警/发布；门槛未过时不产出“谣言概率”；
-- 研究写入只在 `monitor.early_audit_samples`、`monitor.early_research_snapshots`；
+- 研究写入只在 `monitor.early_audit_samples`、`monitor.early_labels`（仅人工/盲审标注）、
+  `monitor.early_research_snapshots`；
 - 门槛是研究规划值，未在数据上校准，不是生产阈值。
 
 ## 标签本体
@@ -61,6 +62,24 @@
 抽样单位是“帖”，人工标注时再判断它是否含具体可核查断言；一篇帖不等于一条 claim，
 进入基线前需要按断言归并并保留抽样权重。固定 seed 的结果可复现。
 
+## 盲审标注流程
+
+1. `audit-export` 把 `monitor.early_audit_samples` 中待标注样本导出为 JSONL 模板
+   （`sample_id/mid/text/kw/topic/src/pub_ts/fetched_at/...`）；默认只导 `pending`，
+   `--include-labeled` 可连已标注一起导出。
+2. 人工填写 `outcome`、`source_url`、`note`、`annotator`（可再补 `term/claim/claim_id`），
+   保存为 JSON 数组或 JSONL；`label_at` 填“当时可知”的时间，不填则取导入时刻（保守的现在）。
+3. `audit-label --input FILE` 默认只预览校验结果；加 `--write` 才在同一事务边界内写入
+   `monitor.early_labels` 并更新样本状态为 `labeled`。任一记录校验失败时**整批不写**，
+   不出现半批入库。
+
+校验规则：`outcome` 必须能映射到本体（未知词拒绝）；人工/盲审必须写 `annotator`；
+`refuted/misleading/confirmed` 必须有 `source_url`；`label_at` 必须大于 0 且不晚于导入时刻；
+`claim` 必填（缺省取样本正文），`claim_id` 缺省为 `post:<mid>`。标签保留 `mid`、`sample_id`、
+`selection_prob/frame_n/sample_n`（供后续按抽样概率校正）。`early_labels` 配置的
+`sources.stored: true` 让已入库的人工/盲审标签进入就绪度和回放；与配置来源同 id 时以配置来源为准。
+盲审标签是独立来源，不改 `early_verifications` 或生产卡。
+
 ## Prediction-time 快照
 
 `src/early_research.py::snapshot_claim` 只用 `as_of` 时点已经可见的记录：
@@ -86,7 +105,8 @@ Mongo 读取的 naive BSON datetime 按 UTC 解释（`_bson_ts`），不能用 `
 - 结论：**未就绪**，阻塞为正类不足、阴性为 0、不同主体词不足、`claim_id` 覆盖率不足、
   盲审标注不足（当时 0/200）。
 - 盲审抽样：12-22 19:35 前推一天窗口，扫描 13006、合格 9705、抽样 200、丢弃短正文 3301，
-  `selection_prob=0.020608`；样本已写入，全部待人工标注。
+  `selection_prob=0.020608`；样本已写入，全部待人工标注；`audit-export` 已导出 200 条待标注模板
+  `data/early_audit_template.jsonl`，尚无人工标注，readiness 仍为 `not_ready`。
 - 快照：按 `claim_id=1d853ba5adb7b4f0` 导出 1 条
   (`mid=5378461332146461`，`as_of=2026-12-23 19:35`)；当时评论/转发可见均为 0，
   仅写入研究集合，未改生产卡。
@@ -99,6 +119,11 @@ Mongo 读取的 naive BSON datetime 按 UTC 解释（`_bson_ts`），不能用 `
 
 # 无偏盲审抽样；默认只导出，显式 --write 才写 monitor.early_audit_samples
 "$PY" -u -m scripts.early_research audit-sample --days 1 --write
+
+# 导出待标注 JSONL；填好 outcome/source_url/annotator 后导入（默认预览，--write 才写库）
+"$PY" -u -m scripts.early_research audit-export
+"$PY" -u -m scripts.early_research audit-label --input data/early_audit_template.jsonl
+"$PY" -u -m scripts.early_research audit-label --input data/early_audit_template.jsonl --write
 
 # prediction-time 快照；默认只导出，显式 --write 且 status=ok 才写库
 "$PY" -u -m scripts.early_research snapshot --claim-id 1d853ba5adb7b4f0 --write
