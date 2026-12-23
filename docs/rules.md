@@ -1068,3 +1068,25 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
 11. **断言级特征与语义**：`monitor.early_verifications.selection/features` 与候选 `verification`
     记录入选依据（代表词、窗口/背景、新颖度、排序分、词质量）和断言特征（谓词、核查分、可检验、
     样本/账号/证据计数），卡面明确“只是待核依据，不是谣言概率”；`is_rumor_verdict` 恒为 false。
+
+## R68 早期风险预测研究线：先过数据门槛，再训练（2026-12-23）
+
+1. **研究线与生产隔离**：`src/early_research.py` 只做标签、就绪度、盲审抽样和预测时点快照；
+   不输出谣言概率，不改 `early_watch` 候选、告警或 claim 卡，不读入 `early_verifications` 的生产
+   结论当实时特征。研究写入只允许 `monitor.early_audit_samples`、`monitor.early_research_snapshots`。
+2. **标签本体**：正类只含 `refuted`/`misleading`，阴性只含 `confirmed`；`unverified`/
+   `uncheckable` 及认不出的结论归 unknown，不能充当负例。每条标签保留可知时刻 `label_at`、
+   `claim_id`、来源类型和来源链接；没有可知时刻的标签不进时间外回放。
+3. **就绪门槛**：`config/early_research.yaml` 中的正类/阴性各 100、不同主体词 100、时间跨度 30 天、
+   `label_at` 覆盖 100%、`claim_id` 覆盖 80%、来源链接覆盖 80%、盲审已标 200 是规划门槛，
+   不是生产阈值；未通过时 `readiness` 必须报 `not_ready` 并列出阻塞项，不训练分类器。
+4. **盲审抽样**：随机抽样框是 `monitor.posts` 的完整抓取窗口，按 `SHA1(seed:mid)` 取前 n 并记录
+   `frame_n`、`sample_n`、`selection_prob`、截断与丢弃；不得只挑可疑帖。抽样单位是帖，进入基线前
+   须按断言归并并保留抽样权重。
+5. **无未来泄漏**：prediction-time 快照的帖子、转发边、评论、用户画像和统计点均须满足事件时间与
+   抓取时间 `<= as_of`；BSON 读回的 naive datetime 是 UTC，用 `_bson_ts`，不能按北京时间解释。
+   不可见/未抓到返回 `unavailable` 并说明原因，不伪装成 0 条；计数截断、丢弃数和 `data_cut`
+   必须写入输出。
+6. **入口唯一**：就绪度、抽样、快照只通过 `scripts/early_research.py` 调用；
+   研究结论须带门槛与覆盖限制，禁止把便利样本上的命中包装成预测能力。规则说明见
+   `docs/early_research.md`，研究门槛记录在 `docs/thresholds.md`。

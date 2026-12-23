@@ -1,0 +1,117 @@
+# 早期风险预测研究线
+
+## 定位
+
+这条线研究“能否在结论形成之前，根据当时可见的信号预测某条具体断言后来会被判为不实/误导”，
+是独立研究基础设施。它**不是**生产谣言判定器，不接 `early_watch` 的候选、不写 claim 卡、
+不修改 `early_verifications` 的人工结论。
+
+生产链路解决“发现待核线索、核验具体断言”；本研究线解决“预测是否有效”的统计问题。
+两者分开，避免把便利样本上的命中当成能力证明。
+
+## 本阶段边界
+
+- 只做标签本体、数据就绪度、无偏盲审抽样、prediction-time 快照；
+- 不训练分类器，不改生产告警/发布；门槛未过时不产出“谣言概率”；
+- 研究写入只在 `monitor.early_audit_samples`、`monitor.early_research_snapshots`；
+- 门槛是研究规划值，未在数据上校准，不是生产阈值。
+
+## 标签本体
+
+`src/early_research.py::ONTOLOGY` 固定以下映射，未知结论不能静默变成负例：
+
+| outcome | 二分类 | 含义 |
+|---|---|---|
+| `refuted` | positive | 有明确材料表明断言不成立 |
+| `misleading` | positive | 含真实片段，但关键结论或上下文误导 |
+| `confirmed` | negative | 断言基本成立；不等于每个措辞都准确 |
+| `unverified` | unknown | 证据不足，不能当正例或负例 |
+| `uncheckable` | unknown | 抽不出可检验的具体断言 |
+| `unknown` | unknown | 来源结论无法映射；单独计数 |
+
+每条标签应保留 `label_at`（可知时刻）、`claim_id`、`source_type` 与 `source_url`；
+盲审结论另带标注人和复核记录。没有 `label_at` 的标签不能进入时间外回放。
+
+## 数据就绪门槛
+
+配置见 `config/early_research.yaml`。这是进入简单基线实验前的检查，不是报警阈值：
+
+| 门槛 | 默认要求 | 目的 |
+|---|---:|---|
+| 正类标签（不实/误导） | >= 100 | 避免只靠极少数案例下结论 |
+| 真阴性标签（属实） | >= 100 | 防止模型只学“辟谣来源=不实” |
+| 不同主体词 | >= 100 | 避免模型记住少数词 |
+| 可知时间跨度 | >= 30 天 | 支持时间外切分 |
+| `label_at` 覆盖率 | = 1.0 | 防止用“以后才知道的结论”做当时特征 |
+| `claim_id` 覆盖率 | >= 0.8 | 能把标签接到预测时点快照 |
+| 来源链接覆盖率 | >= 0.8 | 结论可追溯 |
+| 无偏盲审已标注数 | >= 200 | 估计全网基线，校正便利样本偏差 |
+
+事实库/复盘案例/核验单都是便利样本；未通过盲审抽样不能估计真实命中率。
+
+## 无偏盲审抽样
+
+`src/early_research.py::audit_sample` 从 `monitor.posts` 的一个抓取窗口内取合格帖，
+按 `SHA1(seed:mid)` 排序取前 `n` 条（默认 200），记录：
+
+- 抽样框 `frame_n`、实际 `sample_n`、`selection_prob`、扫描数 `scanned`；
+- `scan_truncated`（达到扫描上限）与各类丢弃计数（短正文、重复 mid、窗外等）；
+- 每条样本 `pending` 状态和 `selection_prob`，供后续按抽样概率校正。
+
+抽样单位是“帖”，人工标注时再判断它是否含具体可核查断言；一篇帖不等于一条 claim，
+进入基线前需要按断言归并并保留抽样权重。固定 seed 的结果可复现。
+
+## Prediction-time 快照
+
+`src/early_research.py::snapshot_claim` 只用 `as_of` 时点已经可见的记录：
+
+- 原帖必须已发布且 `fetched_at <= as_of`；
+- `diffusion_edges` 的 `at`、`first_seen` 均 `<= as_of`；
+- 评论的 `at`、`fetched_at` 均 `<= as_of`；
+- 用户画像只在 `users.fetched_at <= as_of` 时可用；
+- `post_stats` 只取 `at <= as_of` 的最新点。
+
+Mongo 读取的 naive BSON datetime 按 UTC 解释（`_bson_ts`），不能用 `src.times.ts_of`
+把它当成北京时间。帖子未抓到、晚于 as_of 或缺失必需字段时返回 `unavailable` 并给出原因，
+不伪装成“0 条”；输出列出抓取时间、未来记录丢弃数、截断标志和 `data_cut`。
+
+## 2026-12-23 首轮运行记录
+
+这是运行记录，不是固定阈值，数据增长后以重新运行结果为准：
+
+- 标签 75 条：`refuted` 56、`misleading` 17、`uncheckable` 1、`unverified` 1；
+  二分类为阳性 73、阴性 0、未定 2；来源为 factlib 71、case 2、verification 2。
+- 覆盖：`label_at` 100%、`claim_id` 2.67%、来源链接 94.67%；时间跨度约 71 天，
+  不同主体词 75 个。
+- 结论：**未就绪**，阻塞为正类不足、阴性为 0、不同主体词不足、`claim_id` 覆盖率不足、
+  盲审标注不足（当时 0/200）。
+- 盲审抽样：12-22 19:35 前推一天窗口，扫描 13006、合格 9705、抽样 200、丢弃短正文 3301，
+  `selection_prob=0.020608`；样本已写入，全部待人工标注。
+- 快照：按 `claim_id=1d853ba5adb7b4f0` 导出 1 条
+  (`mid=5378461332146461`，`as_of=2026-12-23 19:35`)；当时评论/转发可见均为 0，
+  仅写入研究集合，未改生产卡。
+
+## 命令
+
+```bash
+# 数据就绪度（只读库，导出 data/early_research_readiness.{json,md}）
+"$PY" -u -m scripts.early_research readiness
+
+# 无偏盲审抽样；默认只导出，显式 --write 才写 monitor.early_audit_samples
+"$PY" -u -m scripts.early_research audit-sample --days 1 --write
+
+# prediction-time 快照；默认只导出，显式 --write 且 status=ok 才写库
+"$PY" -u -m scripts.early_research snapshot --claim-id 1d853ba5adb7b4f0 --write
+"$PY" -u -m scripts.early_research snapshot --mid 5378461332146461 \
+  --at "2026-12-23 19:35" --write
+```
+
+## 门槛通过后的下一步
+
+1. 先补齐未知/属实标签、claim→mid 对应与盲审标注，按事件与时间做 holdout；
+2. 只用 prediction-time 快照做简单基线，对照 `early_watch` 现有排序；
+3. 报告 Precision@K、Recall、PR-AUC、Brier/校准、提前量、标签覆盖与误报成本；
+4. 校准通过并经过 shadow 评审后，才讨论是否接入生产；在此之前不发布模型分数。
+
+如果多轮后仍无法获得足够阴性/盲审标签，或时间外指标不优于简单基线，应停止这条研究线，
+而不是把便利样本上的命中包装成预测能力。

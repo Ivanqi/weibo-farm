@@ -1,0 +1,24 @@
+# 早期风险预测研究线（独立于生产 early_watch / claim 卡）。
+# 这里的门槛是「进入基线实验前的研究规划门槛」，尚未在数据上校准；
+# 不是报警阈值，也不参与任何生产判定。
+version: 1
+gates:
+  min_positive: 100            # refuted + misleading
+  min_negative: 100            # confirmed；未核实不充当负例
+  min_distinct_terms: 100
+  min_time_span_days: 30
+  min_label_at_coverage: 1.0
+  min_claim_id_coverage: 0.8
+  min_source_url_coverage: 0.8
+  min_audit_labeled: 200
+audit:
+  sample_n: 200
+  seed: 20261223
+  min_text_chars: 12
+  max_scan: 200000
+  default_days: 1
+snapshot:
+  max_comments: 300
+  max_comment_scan: 5000
+  max_edges: 500
+  text_chars: 600

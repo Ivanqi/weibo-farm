@@ -29,6 +29,7 @@ config/*
 !config/hot_claim.yaml
 !config/early_watch.yaml
 !config/early_labels.yaml
+!config/early_research.yaml
 models/
 AGENTS.md
 config.yaml

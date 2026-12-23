@@ -161,6 +161,7 @@
 | 早期待核雷达 | 非热搜池新词/新组合、新颖度、共同帖聚簇、shadow/alert（只出早期信号） | `scripts/early_watch.py`、`config/early_watch.yaml` |
 | 早期线索核验 | 抽具体断言、本地事实/现场辟谣/附注/Bing 检索、证据档位、核查动作与统一 claim 卡 | `scripts/early_verify.py`、`src/early.py`、`src/livefact.py`、`src/websearch.py` |
 | 早期历史标签/回放 | factlib/复盘案例/核验单汇成标签集；按 as-of 逐窗回放，报告提前量/命中/漏检与覆盖限制 | `src/early_eval.py`、`scripts/early_labels.py`、`scripts/early_backtest.py`、`config/early_labels.yaml` |
+| 早期风险预测研究线 | 标签本体与就绪门槛、无偏盲审抽样、prediction-time 严格 as-of 快照；不训练/不接生产，先验证标签和泄漏边界（见 `docs/early_research.md`） | `src/early_research.py`、`scripts/early_research.py`、`config/early_research.yaml` |
 | 说法聚合与扩散 | 4-gram 聚类、跨天说法轨迹、转发边表、分层覆盖 | `src/claims.py`、`src/diffusion.py`、`scripts/claim_card.py` |
 | 级联动力学 | 高频采样 + Hawkes 参数拟合 + 未来转发预测 | `scripts/cascade_watch.py`、`src/hawkes.py`、`src/cascade.py` |
 | 舆情时序异常 | 按抓取时间分桶，稳健 z 与断档/补采识别 | `scripts/trend.py`、`src/opinion.py` |
@@ -314,6 +315,11 @@ bash mongo.sh trend --days 1
 "$PY" -u -m scripts.early_labels --write
 "$PY" -u -m scripts.early_backtest --start "2026-12-21 21:30" --end "2026-12-22 00:10" --step-s 1800 --top-k 5
 
+# 早期风险预测研究线（独立；不训练、不写生产卡）
+"$PY" -u -m scripts.early_research readiness
+"$PY" -u -m scripts.early_research audit-sample --days 1 --write
+"$PY" -u -m scripts.early_research snapshot --claim-id 1d853ba5adb7b4f0 --write
+
 # 非热搜故事：单条链接进入 claim 卡
 "$PY" -m scripts.story_scan --url "https://weibo.com/<uid>/<mid>"
 
@@ -354,9 +360,9 @@ weibo-farm/
 │   ├── evidence/             证据卡渲染器、pipeline、词表、模板
 │   ├── mongo_store.py / times.py / safe.py    存储与基础语义
 │   └── *_clf.py / *_model.py 本地模型推理封装
-├── config/                   monitor.yaml / nonhot.yaml / hot_claim.yaml / early_watch.yaml / early_labels.yaml / endpoints.yaml 等配置
+├── config/                   monitor.yaml / nonhot.yaml / hot_claim.yaml / early_watch.yaml / early_labels.yaml / early_research.yaml / endpoints.yaml 等配置
 ├── scripts/
-│   ├── monitor.py / nonhot_watch.py / nonhot_follows.py / hot_claim_watch.py / early_watch.py / early_verify.py / early_labels.py / early_backtest.py / hot_watch.py / cascade_watch.py / event_sweep.py
+│   ├── monitor.py / nonhot_watch.py / nonhot_follows.py / hot_claim_watch.py / early_watch.py / early_verify.py / early_labels.py / early_backtest.py / early_research.py / hot_watch.py / cascade_watch.py / event_sweep.py
 │   ├── cards_watch.py / claim_watch.py / words_watch.py
 │   ├── evidence.py / evidence_buzz.py / claim_card.py
 │   ├── spam_publish.py / post_slot.py / md_image.py
@@ -390,4 +396,4 @@ weibo-farm/
 
 ---
 
-*最后更新：2026-12-20。修改代码请遵循 `docs/rules.md`、`docs/thresholds.md` 与 `AGENTS.md`；提交前运行 `bash scripts/preflight.sh --full`。*
+*最后更新：2026-12-23。修改代码请遵循 `docs/rules.md`、`docs/thresholds.md` 与 `AGENTS.md`；提交前运行 `bash scripts/preflight.sh --full`。*
