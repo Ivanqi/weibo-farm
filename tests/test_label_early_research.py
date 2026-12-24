@@ -44,6 +44,14 @@ def test_build_record_validates_outcome_and_evidence():
     rec2 = L.build_record(_task(), "unverified", "甲", "")
     assert rec2["outcome"] == "unverified"
     assert rec2["source_url"] == ""
+    rec3 = L.build_record(_task(), "confirmed", "甲", "https://e/2",
+                          harm_level="2", review_cost="1.5", now=1300.0)
+    assert rec3["harm_level"] == 2
+    assert rec3["review_cost"] == 1.5
+    _raises_value(lambda: L.build_record(
+        _task(), "refuted", "甲", "https://e/1", harm_level="9"))
+    _raises_value(lambda: L.build_record(
+        _task(), "refuted", "甲", "https://e/1", review_cost="0"))
 
 
 def test_load_save_and_summary_roundtrip():
@@ -74,7 +82,8 @@ def test_annotate_resume_and_undo():
         tasks = [_task("audit:a", "m1"), _task("audit:b", "m2")]
         tasks_path.write_text("\n".join(json.dumps(x, ensure_ascii=False) for x in tasks) + "\n", encoding="utf-8")
         out = root / "labels.jsonl"
-        answers = iter(["1", "u1", "n1", "u", "4", "", "", "3", "u2", ""])
+        answers = iter(["1", "u1", "n1", "", "", "u", "4", "", "",
+                        "3", "u2", "", "2", "0.5"])
         rc = L.annotate(L.load_tasks(tasks_path), {}, "甲", out_path=out,
                         input_fn=lambda _prompt="": next(answers))
         assert rc == 0
@@ -83,6 +92,8 @@ def test_annotate_resume_and_undo():
         assert labels["audit:a"]["outcome"] == "unverified"
         assert labels["audit:b"]["outcome"] == "confirmed"
         assert labels["audit:b"]["source_url"] == "u2"
+        assert labels["audit:b"]["harm_level"] == 2
+        assert labels["audit:b"]["review_cost"] == 0.5
         # 已标完时再次进入应直接返回，不消费输入。
         rc2 = L.annotate(L.load_tasks(tasks_path), labels, "甲", out_path=out,
                          input_fn=lambda _prompt="": (_ for _ in ()).throw(AssertionError("不应读取输入")))

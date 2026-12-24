@@ -14,6 +14,7 @@ import copy
 import datetime as dt
 import hashlib
 import heapq
+import math
 from pathlib import Path
 
 import yaml
@@ -49,6 +50,11 @@ ONTOLOGY = {
         "meaning": "来源里的结论无法映射；单独计数，不参与二分类",
     },
 }
+
+HARM_LEVEL_LABELS = {0: "未标/无", 1: "低", 2: "中", 3: "高"}
+# 研究线的透明权重，不是从数据估计出的真实损失；明确写出来，避免把危害等级
+# 当成已经校准的严重度。真正的核查工时/误报成本应来自盲审标注。
+DEFAULT_HARM_LEVEL_WEIGHTS = [0.0, 1.0, 3.0, 6.0]
 
 _ALIASES = {
     "false": "refuted",
@@ -106,6 +112,8 @@ DEFAULT_CONFIG = {
         "bootstrap_reps": 200,
         "bootstrap_blocks": 10,
         "bootstrap_seed": 20261224,
+        "group_holdout_folds": 3,
+        "time_window_blocks": 4,
     },
     "triage": {
         "review_threshold": 0.5,
@@ -117,6 +125,9 @@ DEFAULT_CONFIG = {
         "calibration_steps": 800,
         "calibration_lr": 0.5,
         "calibration_bins": 10,
+        "harm_level_weights": [0.0, 1.0, 3.0, 6.0],
+        "default_review_cost": 1.0,
+        "cost_budgets": [5.0, 10.0, 20.0],
     },
 }
 
@@ -131,6 +142,70 @@ def normalize_outcome(raw) -> str:
 
 def decision_class(outcome) -> str:
     return str(ONTOLOGY.get(normalize_outcome(outcome), ONTOLOGY["unknown"])["class"])
+
+
+def parse_harm_level(raw) -> int | None:
+    """解析可选危害等级 0-3；空值表示未标，负/越界/布尔值拒绝。"""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("harm_level 不接受布尔值")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if not math.isfinite(val) or not val.is_integer():
+            raise ValueError("harm_level 只能是 0-3 的整数")
+        lv = int(val)
+    else:
+        text = str(raw).strip()
+        if not text or text.lower() in {"none", "null", "na", "n/a", "-"}:
+            return None
+        names = {"无": 0, "无危害": 0, "未标": 0, "低": 1, "低危害": 1,
+                 "中": 2, "中危害": 2, "高": 3, "高危害": 3}
+        if text in names:
+            lv = names[text]
+        else:
+            try:
+                lv = int(text)
+            except ValueError as exc:
+                raise ValueError("harm_level 只能是 0-3 或 低/中/高") from exc
+    if lv not in HARM_LEVEL_LABELS:
+        raise ValueError("harm_level 只能是 0-3")
+    return int(lv)
+
+
+def parse_review_cost(raw) -> float | None:
+    """解析可选复核成本；空值表示未标，必须为正有限数。"""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("review_cost 不接受布尔值")
+    text = str(raw).strip() if isinstance(raw, str) else raw
+    if isinstance(text, str) and not text:
+        return None
+    try:
+        val = float(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("review_cost 必须是正数") from exc
+    if not math.isfinite(val) or val <= 0:
+        raise ValueError("review_cost 必须是正有限数")
+    return float(val)
+
+
+def harm_weight_from_level(level, weights=None) -> float | None:
+    """把危害等级映射为研究用权重；未标返回 None，映射长度/值异常时报错。"""
+    lv = parse_harm_level(level)
+    if lv is None:
+        return None
+    vals = list(weights) if isinstance(weights, (list, tuple)) else list(DEFAULT_HARM_LEVEL_WEIGHTS)
+    if len(vals) <= lv:
+        raise ValueError("harm_level_weights 长度不足以覆盖等级 %d" % lv)
+    try:
+        weight = float(vals[lv])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("harm_level_weights 含非数字") from exc
+    if not math.isfinite(weight) or weight < 0:
+        raise ValueError("harm_level_weights 必须是非负有限数")
+    return float(weight)
 
 
 def load_config(path: str | Path = CFG_PATH) -> dict:
@@ -162,7 +237,9 @@ def label_summary(labels) -> dict:
     claim_ids: set[str] = set()
     label_ts: list[float] = []
     with_at = with_claim_id = with_url = 0
+    with_harm_level = with_harm_weight = with_review_cost = 0
     decision_total = decision_with_claim_id = decision_with_url = 0
+    decision_with_harm_level = 0
     for x in rows:
         outcome = normalize_outcome(x.get("outcome"))
         cls = decision_class(outcome)
@@ -178,12 +255,21 @@ def label_summary(labels) -> dict:
             with_claim_id += 1
         if x.get("source_url"):
             with_url += 1
+        has_harm_level = x.get("harm_level") not in (None, "")
+        if has_harm_level:
+            with_harm_level += 1
+        if x.get("harm_weight") not in (None, ""):
+            with_harm_weight += 1
+        if x.get("review_cost") not in (None, ""):
+            with_review_cost += 1
         if cls in {"positive", "negative"}:
             decision_total += 1
             if x.get("claim_id"):
                 decision_with_claim_id += 1
             if x.get("source_url"):
                 decision_with_url += 1
+            if has_harm_level:
+                decision_with_harm_level += 1
         ts = float(x.get("label_at") or 0.0)
         if ts > 0:
             with_at += 1
@@ -205,8 +291,14 @@ def label_summary(labels) -> dict:
         "with_label_at": with_at,
         "with_claim_id": with_claim_id,
         "with_source_url": with_url,
+        "with_harm_level": with_harm_level,
+        "with_harm_weight": with_harm_weight,
+        "with_review_cost": with_review_cost,
         "decision_with_claim_id": decision_with_claim_id,
         "decision_with_source_url": decision_with_url,
+        "decision_with_harm_level": decision_with_harm_level,
+        "harm_level_coverage": _ratio(with_harm_level, total),
+        "decision_harm_level_coverage": _ratio(decision_with_harm_level, decision_total),
         "label_at_coverage": _ratio(with_at, total),
         "claim_id_coverage": _ratio(with_claim_id, total),
         "source_url_coverage": _ratio(with_url, total),
@@ -543,6 +635,8 @@ def audit_template(samples, *, include_labeled: bool = False) -> list[dict]:
             "term": str(sample.get("term") or sample.get("kw") or ""),
             "claim_id": str(sample.get("claim_id") or ""),
             "claim": str(sample.get("claim") or ""),
+            "harm_level": sample.get("harm_level") if sample.get("harm_level") is not None else "",
+            "review_cost": sample.get("review_cost") if sample.get("review_cost") is not None else "",
         })
     return rows
 
@@ -568,6 +662,8 @@ def apply_audit_labels(db, records, *, now: float | None = None,
     confirmed 需要 source_url，annotator 不能为空；结果只写研究集合。
     """
     now = float(now if now is not None else T.now())
+    triage_cfg = load_config().get("triage") or {}
+    harm_weights = triage_cfg.get("harm_level_weights") or DEFAULT_HARM_LEVEL_WEIGHTS
     records = list(records or [])
     errors: list[dict] = []
     labels: list[dict] = []
@@ -638,6 +734,28 @@ def apply_audit_labels(db, records, *, now: float | None = None,
         if not isinstance(patterns, list):
             patterns = []
         note = str(rec.get("note") or "").strip()[:600]
+        try:
+            harm_level = parse_harm_level(
+                rec.get("harm_level", sample.get("harm_level")))
+            review_cost = parse_review_cost(
+                rec.get("review_cost", sample.get("review_cost")))
+            raw_weight = rec.get("harm_weight", sample.get("harm_weight"))
+            harm_weight = None
+            harm_source = None
+            if raw_weight not in (None, ""):
+                if isinstance(raw_weight, bool):
+                    raise ValueError("harm_weight 不接受布尔值")
+                harm_weight = float(raw_weight)
+                if not math.isfinite(harm_weight) or harm_weight < 0:
+                    raise ValueError("harm_weight 必须是非负有限数")
+                harm_source = "input"
+            elif harm_level is not None:
+                harm_weight = harm_weight_from_level(harm_level, harm_weights)
+                harm_source = "level"
+        except (TypeError, ValueError) as exc:
+            errors.append({"index": idx, "sample_id": sample_id,
+                           "error": "危害/成本字段无效：%s" % exc})
+            continue
         label = {
             "_id": sample_id,
             "label_id": sample_id,
@@ -660,6 +778,10 @@ def apply_audit_labels(db, records, *, now: float | None = None,
             "selection_prob": float(sample.get("selection_prob") or 0.0),
             "frame_n": int(sample.get("frame_n") or 0),
             "sample_n": int(sample.get("sample_n") or 0),
+            "harm_level": harm_level,
+            "harm_weight": harm_weight,
+            "harm_weight_source": harm_source,
+            "review_cost": review_cost,
             "imported_at": now,
         }
         sample_update = dict(sample)
@@ -674,6 +796,10 @@ def apply_audit_labels(db, records, *, now: float | None = None,
             "term": term,
             "claim": claim,
             "claim_id": claim_id,
+            "harm_level": harm_level,
+            "harm_weight": harm_weight,
+            "harm_weight_source": harm_source,
+            "review_cost": review_cost,
             "labeled_at": now,
         })
         labels.append(label)

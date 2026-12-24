@@ -19,6 +19,8 @@
 - 先看正文有没有具体、可检验的断言；只有情绪、广告、诗歌或纯观点时选 5。
 - 拿不准时选 4 或 5，不要用转发量、账号粉丝、语气像不像来猜真假。
 - 四档 unknown 不进入二分类；未核实不是阴性。
+- 选 1/2/3 后可另填可选的研究字段：危害等级 0=无/未标、1=低、2=中、3=高；
+  复核成本用正数（例如 1/2/4）。可空回车跳过，不猜；这些字段不改变真假标签。
 - 标注是盲审：屏幕不显示任何自动判定或模型概率。
 
 本地文件：`data/early_audit_labels.jsonl`（逐条追加并原子重写，支持中断续标）。
@@ -144,11 +146,17 @@ def save_labels(labels: dict, path: str | Path = LABELS) -> None:
 
 
 def build_record(task: dict, outcome: str, annotator: str, source_url: str = "",
-                 note: str = "", now: float | None = None) -> dict:
+                 note: str = "", harm_level=None, review_cost=None,
+                 now: float | None = None) -> dict:
     """构造一条可直接交给 audit-label 的记录；校验与库内导入保持一致。"""
     norm = ER.normalize_outcome(outcome)
     if norm == "unknown":
         raise ValueError("未知 outcome：%s" % outcome)
+    try:
+        harm_lv = ER.parse_harm_level(harm_level)
+        review_cost_v = ER.parse_review_cost(review_cost)
+    except ValueError as exc:
+        raise ValueError("危害/成本字段无效：%s" % exc) from exc
     annotator = str(annotator or "").strip()
     if not annotator:
         raise ValueError("annotator 必填")
@@ -163,7 +171,7 @@ def build_record(task: dict, outcome: str, annotator: str, source_url: str = "",
     if not text:
         raise ValueError("样本正文为空")
     claim = _clip(task.get("claim") or text, 1200)
-    return {
+    rec = {
         "sample_id": sid,
         "mid": mid,
         "text": text,
@@ -181,6 +189,11 @@ def build_record(task: dict, outcome: str, annotator: str, source_url: str = "",
         "claim_id": str(task.get("claim_id") or ("post:" + mid)).strip(),
         "claim": claim,
     }
+    if harm_lv is not None:
+        rec["harm_level"] = harm_lv
+    if review_cost_v is not None:
+        rec["review_cost"] = review_cost_v
+    return rec
 
 
 def summarize(tasks: list[dict], labels: dict) -> dict:
@@ -249,6 +262,7 @@ def show(task: dict, index: int, total: int, done: int, left: int) -> None:
     print("-" * 70)
     print("  1 不实   2 误导/部分不实   3 属实   4 未核实   5 不可核查")
     print("  s 保存退出   u 撤销上一条   k 规范   n 跳过")
+    print("  可选研究字段：危害等级 0-3、复核成本正数（1/2/3 可填，回车跳过）")
 
 
 def annotate(tasks: list[dict], labels: dict, annotator: str, *,
@@ -307,8 +321,27 @@ def annotate(tasks: list[dict], labels: dict, annotator: str, *,
                     continue
                 break
             note = str(ask("  备注（可空，回车跳过）: ")).strip()
+            harm_level = None
+            review_cost = None
+            if outcome in NEED_URL:
+                h = str(ask("  危害等级（0=无/未标，1=低，2=中，3=高；可空跳过）: ")).strip()
+                if h:
+                    try:
+                        harm_level = ER.parse_harm_level(h)
+                    except ValueError as exc:
+                        print("  未保存：%s" % exc)
+                        continue
+                c = str(ask("  复核成本（正数，如 1/2/4；可空跳过）: ")).strip()
+                if c:
+                    try:
+                        review_cost = ER.parse_review_cost(c)
+                    except ValueError as exc:
+                        print("  未保存：%s" % exc)
+                        continue
             try:
-                rec = build_record(task, outcome, annotator, url, note, now=T.now())
+                rec = build_record(task, outcome, annotator, url, note,
+                                   harm_level=harm_level, review_cost=review_cost,
+                                   now=T.now())
             except ValueError as exc:
                 print("  未保存：%s" % exc)
                 continue

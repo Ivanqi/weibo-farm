@@ -319,6 +319,16 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
     decision = 0
     with_mid = 0
     linked_mid = 0
+    tcfg = _triage_cfg(full_cfg)
+    harm_weights = tcfg.get("harm_level_weights") or ER.DEFAULT_HARM_LEVEL_WEIGHTS
+    try:
+        default_cost = float(tcfg.get("default_review_cost", 1.0))
+        if not math.isfinite(default_cost) or default_cost <= 0:
+            default_cost = 1.0
+    except (TypeError, ValueError):
+        default_cost = 1.0
+    invalid_harm = 0
+    cost_defaulted = 0
 
     for lab in labels or []:
         outcome = ER.normalize_outcome(lab.get("outcome"))
@@ -365,6 +375,41 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
         if not text:
             skip["empty_text"] += 1
             continue
+        harm_level = None
+        harm_weight = None
+        hw_source = None
+        try:
+            harm_level = ER.parse_harm_level(lab.get("harm_level"))
+            raw_hw = lab.get("harm_weight")
+            if raw_hw not in (None, ""):
+                if isinstance(raw_hw, bool):
+                    raise ValueError("harm_weight 不接受布尔值")
+                cand = float(raw_hw)
+                if not math.isfinite(cand) or cand < 0:
+                    raise ValueError("harm_weight 必须是非负有限数")
+                harm_weight = cand
+                hw_source = "input"
+            elif harm_level is not None:
+                harm_weight = ER.harm_weight_from_level(harm_level, harm_weights)
+                hw_source = "level"
+        except (TypeError, ValueError):
+            invalid_harm += 1
+            harm_level = None
+            harm_weight = None
+            hw_source = None
+        review_cost = default_cost
+        cost_is_default = True
+        raw_cost = lab.get("review_cost")
+        if raw_cost not in (None, ""):
+            try:
+                cand_cost = float(raw_cost)
+                if math.isfinite(cand_cost) and cand_cost > 0:
+                    review_cost = cand_cost
+                    cost_is_default = False
+            except (TypeError, ValueError):
+                cost_is_default = True
+        if cost_is_default:
+            cost_defaulted += 1
         rows.append({
             "id": str(lab.get("label_id") or lab.get("_id") or mid),
             "label_id": str(lab.get("label_id") or lab.get("_id") or ""),
@@ -382,9 +427,11 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
             "label_at": float(label_at),
             "text": text,
             "features": snap.get("features") or {},
-            "harm_weight": (
-                float(_num(lab.get("harm_weight")))
-                if math.isfinite(_num(lab.get("harm_weight"))) else None),
+            "harm_level": harm_level,
+            "harm_weight": harm_weight,
+            "harm_weight_source": hw_source,
+            "review_cost": review_cost,
+            "review_cost_defaulted": cost_is_default,
             "warnings": snap.get("warnings") or [],
         })
 
@@ -399,6 +446,11 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
         "skipped": dict(skip),
         "positive": sum(1 for r in rows if r["y"] == 1),
         "negative": sum(1 for r in rows if r["y"] == 0),
+        "labels_with_harm_level": sum(1 for r in rows if r.get("harm_level") is not None),
+        "positive_with_harm_weight": sum(
+            1 for r in rows if r["y"] == 1 and (r.get("harm_weight") or 0) > 0),
+        "invalid_harm_fields": invalid_harm,
+        "rows_review_cost_defaulted": cost_defaulted,
         "min_at_ts": min((r["at_ts"] for r in rows), default=None),
         "max_at_ts": max((r["at_ts"] for r in rows), default=None),
     }
@@ -720,8 +772,30 @@ def _triage_eval(rows, y, p, tcfg: dict) -> dict:
     total_pos = int(yy.sum())
     harm_list = [(r or {}).get("harm_weight") for r in (rows or [])]
     harm = None
-    if rows and all(_num(x) >= 0 and math.isfinite(_num(x)) for x in harm_list):
-        harm = np.asarray([_num(x) for x in harm_list], dtype=float)
+    harm_missing_positive = 0
+    for i in range(n):
+        if yy[i] == 1:
+            weight = _num(harm_list[i])
+            if not math.isfinite(weight) or weight <= 0:
+                harm_missing_positive += 1
+    if total_pos > 0 and harm_missing_positive == 0:
+        harm = np.zeros(n, dtype=float)
+        for i in range(n):
+            if yy[i] == 1:
+                harm[i] = _num(harm_list[i])
+    try:
+        default_cost = float(tcfg.get("default_review_cost", 1.0))
+        if not math.isfinite(default_cost) or default_cost <= 0:
+            default_cost = 1.0
+    except (TypeError, ValueError):
+        default_cost = 1.0
+    costs = []
+    for row in rows or []:
+        value = _num((row or {}).get("review_cost"))
+        if not math.isfinite(value) or value <= 0:
+            value = default_cost
+        costs.append(float(value))
+    costs_arr = np.asarray(costs, dtype=float)
 
     def _sel(selected):
         selected = list(selected)
@@ -772,19 +846,107 @@ def _triage_eval(rows, y, p, tcfg: dict) -> dict:
         "eligible": len(eligible), "shortfall": max(0, budget - len(selected)),
     }
     policy.update(_sel(selected))
+    cost_budget_out = []
+    for raw_b in tcfg.get("cost_budgets") or []:
+        try:
+            b = float(raw_b)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(b) or b < 0:
+            continue
+        selected = []
+        spent = 0.0
+        for i in order:
+            c = float(costs_arr[i]) if i < len(costs_arr) else default_cost
+            if spent + c <= b + 1e-9:
+                selected.append(i)
+                spent += c
+        item = {
+            "cost_budget": b,
+            "reviewed_cost": spent,
+            "cost_shortfall": max(0.0, b - spent),
+        }
+        item.update(_sel(selected))
+        cost_budget_out.append(item)
+    if harm is None:
+        if total_pos == 0:
+            harm_note = "测试集没有正类，无法评估危害捕获。"
+        else:
+            harm_note = (
+                "测试集正类中有 %d/%d 条未提供正的 harm_weight/harm_level；"
+                "当前只能把不实/误导同权，不能据此声称已实现危害优先。"
+                % (harm_missing_positive, total_pos))
+    else:
+        harm_note = (
+            "使用标签提供的 harm_weight（优先）或 harm_level 的透明映射；"
+            "只用于测试集评估，不作为特征。")
     return {
         "method": "阈值筛选 + 预算内按风险分取前 K；阈值以下或预算外均记为弃权（不自动占用核查资源）",
         "n": n,
         "harm_measured": harm is not None,
-        "harm_note": (
-            "标签没有完整的危害等级/成本权重，当前只能把不实/误导同权；不能据此声称已实现危害优先。"
-            if harm is None else "使用提供的 harm_weight（非当前标签默认字段）。"
-        ),
+        "harm_missing_positive": harm_missing_positive,
+        "harm_note": harm_note,
+        "cost_note": (
+            "复核成本缺失的有效行按 default_review_cost=%.3f 处理；"
+            "这是研究假设，不是实测工时或误报损失。" % default_cost),
         "thresholds": threshold_out,
         "budgets": budget_out,
+        "cost_budgets": cost_budget_out,
         "policy": policy,
         "warnings": [],
     }
+
+
+def _group_key(row: dict) -> str:
+    term = str((row or {}).get("term") or "").strip()
+    if term:
+        return "term:" + term
+    claim_id = str((row or {}).get("claim_id") or "").strip()
+    if claim_id:
+        return "claim:" + claim_id
+    return "id:" + str((row or {}).get("id") or (row or {}).get("label_id") or
+                        (row or {}).get("mid") or "")
+
+
+def _group_holdout_folds(rows, k: int):
+    """按 term/claim_id 代理事件分组；同一组不跨 train/test。"""
+    groups: dict[str, list[dict]] = {}
+    for row in rows or []:
+        groups.setdefault(_group_key(row), []).append(row)
+    if len(groups) < 2:
+        return []
+    kk = max(2, min(int(k), len(groups)))
+    ordered = sorted(
+        groups.items(),
+        key=lambda kv: (
+            -sum(1 for r in kv[1] if int(r.get("y") or 0) == 1),
+            -len(kv[1]), kv[0]))
+    folds: list[list[dict]] = [[] for _ in range(kk)]
+    positives = [0] * kk
+    for _key, items in ordered:
+        j = min(range(kk), key=lambda x: (positives[x], len(folds[x]), x))
+        folds[j].extend(items)
+        positives[j] += sum(1 for r in items if int(r.get("y") or 0) == 1)
+    return [sorted(f, key=lambda r: (float(r["at_ts"]), str(r["id"])))
+            for f in folds if f]
+
+
+def _window_holdout_folds(rows, k: int):
+    """把时间轴切成连续块；只做早期块训练当前块测试，同一秒不拆。"""
+    ids, nb, _n_times = _time_blocks(rows, int(k))
+    if nb < 2:
+        return [], nb
+    blocks: list[list[dict]] = [[] for _ in range(nb)]
+    for row, bid in zip(rows, ids):
+        blocks[int(bid)].append(row)
+    out = []
+    for j in range(1, nb):
+        train = [r for block in blocks[:j] for r in block]
+        test = list(blocks[j])
+        if not train or not test:
+            continue
+        out.append((j, train, test, blocks))
+    return out, nb
 
 
 def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
@@ -832,6 +994,56 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
             },
         })
 
+    group_folds = []
+    k_group = int(base.get("group_holdout_folds", 0) or 0)
+    if k_group > 1:
+        for j, held in enumerate(_group_holdout_folds(rows, k_group), 1):
+            held_keys = {_group_key(r) for r in held}
+            rtr = [r for r in rows if _group_key(r) not in held_keys]
+            if not rtr or not held:
+                group_folds.append({"fold": j, "status": "empty_split"})
+                continue
+            try:
+                fit = _fit_models(rtr, held, base)
+            except (ValueError, FloatingPointError) as exc:
+                group_folds.append({"fold": j, "status": "fit_failed",
+                                    "error": str(exc)})
+                continue
+            group_folds.append({
+                "fold": j, "status": "ok",
+                "held_out_groups": len(held_keys),
+                "train_n": len(rtr), "test_n": len(held),
+                "train_positive": int(fit["ytr"].sum()),
+                "test_positive": int(fit["yte"].sum()),
+                "group_overlap": len(
+                    held_keys & {_group_key(r) for r in rtr}),
+                "models": {
+                    k: v["test_metrics"] for k, v in fit["models"].items()
+                },
+            })
+
+    window_folds = []
+    k_window = int(base.get("time_window_blocks", 0) or 0)
+    wfolds, window_blocks = _window_holdout_folds(rows, k_window) \
+        if k_window > 1 else ([], 0)
+    for j, rtr, rte, _blocks in wfolds:
+        try:
+            fit = _fit_models(rtr, rte, base)
+        except (ValueError, FloatingPointError) as exc:
+            window_folds.append({"fold": j, "status": "fit_failed",
+                                  "error": str(exc)})
+            continue
+        window_folds.append({
+            "fold": j, "status": "ok",
+            "train_blocks": j, "test_block": j,
+            "train_n": len(rtr), "test_n": len(rte),
+            "train_positive": int(fit["ytr"].sum()),
+            "test_positive": int(fit["yte"].sum()),
+            "models": {
+                k: v["test_metrics"] for k, v in fit["models"].items()
+            },
+        })
+
     boot = _bootstrap_intervals(
         test, yte, main_fit["pc_te"], base)
     tcfg = _triage_cfg(cfg)
@@ -856,14 +1068,24 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
         },
         "calibration": calibration,
         "triage": triage,
+        "group_holdout": {
+            "note": "按 term/claim_id 代理事件分组；同一组只在训练或测试一侧。它是非时序分组检查，不是人工事件 ID，也不是跨抓取窗口复现。",
+            "folds": group_folds,
+        },
+        "window_holdout": {
+            "note": "把同一抓取窗口切成连续时间块，早块训练当前块测试；它不是新的抓取窗口，也不是独立复现。",
+            "blocks": int(window_blocks),
+            "folds": window_folds,
+        },
         "limitations": [
             "只有当前抓取窗口的盲审样本可进入有 mid 的 prediction-time 快照；factlib/复盘案例多数没有 mid。链接只在严格 FactBase 命中且 fetched_at < label_at 时接受。",
             "标签集来自一个抓取窗口的抽样，且含事后人工/文件标注；不能把它当生产总体发生率。",
-            "替代切点与时间块 bootstrap 都发生在同一批样本内，不是跨抓取窗口、跨事件或独立复现；测试正类少，区间不稳定。",
+            "替代切点、时间块 bootstrap 与 time-window holdout 都发生在同一批样本/同一抓取窗口内，不是跨抓取窗口或独立复现；测试正类少，区间不稳定。",
+            "group holdout 用 term/claim_id 代理事件；它们不是人工事件 ID，分组可能过粗或把同事件拆开。",
             "特征是首次抓取时点可见的帖子与互动快照；账号画像与传播链缺失时用中位数/缺失指示处理。",
             "校准是训练期内时间交叉拟合分数上的 Platt scaling，测试集只做诊断；正类很少，ECE/Brier 不能证明已校准。",
-            "弃权与预算曲线用固定阈值/条数模拟；标签没有危害等级、核查工时或误报成本字段，不能声称已实现危害优先或最优资源配置。",
-            "当前仍未做事件级 holdout、抽样权重校正或生产校准评审，不能据此上线。",
+            "标签结构已支持 harm_level/harm_weight/review_cost，但当前已标注样本尚未填写这些字段；harm_weight 映射是透明研究假设，不是实测危害/工时；缺字段时不能声称已实现危害优先或最优资源配置。",
+            "当前仍未完成独立事件 holdout、抽样权重校正或生产校准评审，不能据此上线。",
         ],
     }
     if log:
@@ -1177,6 +1399,23 @@ def render_report(doc: dict) -> str:
                 _fmt(item.get("precision")), _fmt(item.get("recall")),
                 item.get("missed_positive"),
                 _fmt(item.get("false_positive_per_true_positive"))))
+        if triage.get("cost_budgets"):
+            lines += [
+                "",
+                "成本预算曲线（按风险分取前 K，累计 review_cost 不超过预算）：",
+                "",
+                "| 成本预算 | 实际复核 | 已用成本 | 成本缺口 | TP | FP | precision | recall | 漏报正类 | FP/TP |",
+                "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+            for item in triage.get("cost_budgets") or []:
+                lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                    _fmt(item.get("cost_budget")), item.get("reviewed"),
+                    _fmt(item.get("reviewed_cost")), _fmt(item.get("cost_shortfall")),
+                    item.get("true_positive"), item.get("false_positive"),
+                    _fmt(item.get("precision")), _fmt(item.get("recall")),
+                    item.get("missed_positive"),
+                    _fmt(item.get("false_positive_per_true_positive"))))
+            lines.append("- 成本口径：%s" % (triage.get("cost_note") or ""))
         policy = triage.get("policy") or {}
         lines += [
             "",
@@ -1217,6 +1456,61 @@ def render_report(doc: dict) -> str:
                 _fmt(_m("combined_logreg", "ap")),
                 _fmt(_m("combined_logreg", "brier"))))
         lines += ["", "这些切点的测试区间彼此重叠，只是切点敏感性，不是独立复现。"]
+
+    gh = doc.get("group_holdout") or {}
+    if gh.get("folds"):
+        lines += [
+            "",
+            "## 分组 holdout（term/claim_id 代理事件；非时序）",
+            "",
+            "- %s" % (gh.get("note") or ""),
+            "",
+            "| 折 | 状态 | train/test | 测试正类 | 测试组数 | 组泄漏 | 先验 AP | 数值 AP | 文本 AP | 组合 AP | 组合 Brier |",
+            "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for item in gh.get("folds") or []:
+            if item.get("status") != "ok":
+                lines.append("| %s | %s | — | — | — | — | — | — | — | — | — |" % (
+                    item.get("fold"), item.get("status")))
+                continue
+            mm = item.get("models") or {}
+            def _gm(key, field):
+                return (((mm.get(key) or {}).get(field)))
+            lines.append("| %s | ok | %s/%s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                item.get("fold"), item.get("train_n"), item.get("test_n"),
+                item.get("test_positive"), item.get("held_out_groups"),
+                item.get("group_overlap"), _fmt(_gm("prevalence", "ap")),
+                _fmt(_gm("numeric_logreg", "ap")),
+                _fmt(_gm("text_char_ngram_logreg", "ap")),
+                _fmt(_gm("combined_logreg", "ap")),
+                _fmt(_gm("combined_logreg", "brier"))))
+
+    wh = doc.get("window_holdout") or {}
+    if wh.get("folds"):
+        lines += [
+            "",
+            "## 时间窗 holdout（同窗口连续分块；扩展训练）",
+            "",
+            "- %s 时间块数：%s" % (wh.get("note") or "", wh.get("blocks")),
+            "",
+            "| 折 | 状态 | 测试块 | train/test | 测试正类 | 先验 AP | 数值 AP | 文本 AP | 组合 AP | 组合 Brier |",
+            "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for item in wh.get("folds") or []:
+            if item.get("status") != "ok":
+                lines.append("| %s | %s | — | — | — | — | — | — | — | — |" % (
+                    item.get("fold"), item.get("status")))
+                continue
+            mm = item.get("models") or {}
+            def _wm(key, field):
+                return (((mm.get(key) or {}).get(field)))
+            lines.append("| %s | ok | %s | %s/%s | %s | %s | %s | %s | %s | %s |" % (
+                item.get("fold"), item.get("test_block"),
+                item.get("train_n"), item.get("test_n"), item.get("test_positive"),
+                _fmt(_wm("prevalence", "ap")), _fmt(_wm("numeric_logreg", "ap")),
+                _fmt(_wm("text_char_ngram_logreg", "ap")),
+                _fmt(_wm("combined_logreg", "ap")),
+                _fmt(_wm("combined_logreg", "brier"))))
 
     boot = doc.get("bootstrap") or {}
     bf = boot.get("fields") or {}
@@ -1282,9 +1576,9 @@ def render_report(doc: dict) -> str:
         "",
         "## 下一步",
         "",
-        "1. 扩大盲审、补充独立抓取窗口与事件级 holdout，并把少量有 mid 的事后标签单独标注；当前测试正类仍太少。",
-        "2. 补充危害等级、核查工时与误报成本标注，再评估 `harm_weight` 是否真的改善资源分配。",
-        "3. 在多个窗口上复核 Platt 校准、阈值与预算曲线，报告区间和弃权/漏报；不要把本轮单窗口指标当上线依据。",
+        "1. 扩大盲审、补充独立抓取窗口与人工事件级 holdout，并把少量有 mid 的事后标签单独标注；当前测试正类仍太少。当前 group holdout 只是 term/claim_id 代理。",
+        "2. `harm_level`/`review_cost` 字段与模板已支持，但当前已标注样本尚未填写；下一步补填后再评估 `harm_weight` 或成本预算是否真的改善资源分配。",
+        "3. 在多个独立窗口上复核 Platt 校准、阈值与预算曲线，报告区间和弃权/漏报；不要把本轮单窗口指标当上线依据。",
         "4. 只有独立时间/事件 holdout、校准与 shadow 评审都通过，才讨论任何生产接入；当前不接。",
     ]
     return "\n".join(lines) + "\n"

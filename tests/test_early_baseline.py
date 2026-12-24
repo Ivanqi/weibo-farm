@@ -70,7 +70,8 @@ def test_build_dataset_uses_only_decidable_labels_and_pre_label_fetch():
     })
     labels = [
         {"label_id": "a", "outcome": "refuted", "mid": "m1",
-         "claim_id": "post:m1", "label_at": 200.0, "source_type": "audit", "term": "甲"},
+         "claim_id": "post:m1", "label_at": 200.0, "source_type": "audit",
+         "term": "甲", "harm_level": "2", "review_cost": "2.5"},
         {"label_id": "b", "outcome": "confirmed", "mid": "m2",
          "claim_id": "post:m2", "label_at": 200.0, "source_type": "audit", "term": "乙"},
         {"label_id": "c", "outcome": "unverified", "mid": "m1",
@@ -92,6 +93,17 @@ def test_build_dataset_uses_only_decidable_labels_and_pre_label_fetch():
     assert "source_url" not in rows[0]
     assert "claim" not in rows[0]
     assert rows[0]["at_ts"] == 110.0
+    assert rows[0]["harm_level"] == 2
+    assert rows[0]["harm_weight"] == 3.0
+    assert rows[0]["harm_weight_source"] == "level"
+    assert rows[0]["review_cost"] == 2.5
+    assert rows[0]["review_cost_defaulted"] is False
+    assert rows[1]["harm_level"] is None and rows[1]["harm_weight"] is None
+    assert rows[1]["review_cost"] == 1.0
+    assert rows[1]["review_cost_defaulted"] is True
+    assert doc["stats"]["labels_with_harm_level"] == 1
+    assert doc["stats"]["positive_with_harm_weight"] == 1
+    assert doc["stats"]["rows_review_cost_defaulted"] == 1
 
 
 def test_metrics_handle_ties_and_no_positive_cases():
@@ -249,6 +261,94 @@ def test_evaluate_reports_calibration_abstention_and_budget_curve():
     assert "校准（仅组合模型）" in md
     assert "弃权与有限核查预算" in md
     assert "FP/TP" in md
+    assert "成本预算曲线" in md
+    assert tri["cost_note"] and tri["harm_measured"] is True
+
+
+def test_triage_harm_requires_positive_weights_and_cost_budget():
+    rows = [
+        {"id": "a", "y": 1, "harm_weight": 2.0, "review_cost": 2.0},
+        {"id": "b", "y": 0, "harm_weight": None},
+        {"id": "c", "y": 1, "harm_weight": 1.0},
+    ]
+    tcfg = {
+        "abstain_thresholds": [0.5], "budgets": [2],
+        "cost_budgets": [2.0], "review_threshold": 0.5,
+        "review_budget": 2, "default_review_cost": 1.0,
+    }
+    out = EB._triage_eval(rows, [1, 0, 1], [0.9, 0.8, 0.2], tcfg)
+    assert out["harm_measured"] is True
+    assert out["thresholds"][0]["harm_capture_rate"] == 2.0 / 3.0
+    cb = out["cost_budgets"][0]
+    assert cb["reviewed"] == 1 and cb["reviewed_cost"] == 2.0
+    assert cb["true_positive"] == 1 and cb["false_positive"] == 0
+
+    rows[2]["harm_weight"] = None
+    out2 = EB._triage_eval(rows, [1, 0, 1], [0.9, 0.8, 0.2], tcfg)
+    assert out2["harm_measured"] is False
+    assert out2["harm_missing_positive"] == 1
+    assert out2["thresholds"][0]["harm_capture_rate"] is None
+
+
+def test_group_and_window_holdout_do_not_leak_groups_or_time():
+    rows = []
+    for i, (term, y) in enumerate([
+        ("A", 1), ("A", 0), ("B", 1), ("C", 0), ("D", 1), ("E", 0),
+    ]):
+        rows.append({
+            "id": "g%d" % i, "y": y, "term": term, "at_ts": 100.0 + i,
+            "claim_id": "post:g%d" % i, "text": "x" + str(i),
+            "features": {"age_s": 1.0},
+        })
+    folds = EB._group_holdout_folds(rows, 2)
+    assert len(folds) == 2
+    all_groups = {EB._group_key(r) for r in rows}
+    for held in folds:
+        held_groups = {EB._group_key(r) for r in held}
+        train_groups = all_groups - held_groups
+        assert held_groups and train_groups
+        assert not (held_groups & train_groups)
+    wfolds, nb = EB._window_holdout_folds(rows, 4)
+    assert nb == 4 and len(wfolds) >= 1
+    for j, train, test, _blocks in wfolds:
+        assert j >= 1
+        assert max(r["at_ts"] for r in train) < min(r["at_ts"] for r in test)
+
+
+def test_evaluate_reports_group_and_window_holdout_sections():
+    rows = []
+    for i in range(24):
+        y = 1 if i % 4 == 0 else 0
+        rows.append({
+            "id": "h%02d" % i, "mid": "hm%d" % i,
+            "claim_id": "post:hm%d" % i, "term": "group%d" % (i % 8),
+            "outcome": "refuted" if y else "confirmed", "y": y,
+            "source_type": "audit", "at_ts": 1000.0 + i * 10.0,
+            "pub_ts": 900.0 + i * 10.0, "label_at": 9000.0,
+            "text": ("突发紧急叫停" if y else "正常发布") + str(i),
+            "features": {"age_s": 100.0, "post_likes": i},
+            "review_cost": 1.0 if y else 2.0,
+            "post_src": "nonhot_word",
+        })
+    cfg = ER.load_config()
+    cfg["baseline"].update({
+        "steps": 40, "text_min_df": 1, "text_max_features": 30,
+        "rolling_train_fracs": [], "bootstrap_reps": 0,
+        "group_holdout_folds": 2, "time_window_blocks": 3,
+    })
+    cfg["triage"].update({
+        "calibration_folds": 2, "calibration_steps": 80,
+        "budgets": [5], "cost_budgets": [3.0], "abstain_thresholds": [0.5],
+    })
+    doc = EB.evaluate(rows, cfg=cfg, dataset_stats={"snapshots_ok": len(rows)},
+                      log=None)
+    assert doc["group_holdout"]["folds"]
+    assert doc["window_holdout"]["blocks"] == 3
+    assert doc["window_holdout"]["folds"]
+    assert doc["triage"]["harm_measured"] is False
+    md = EB.render_report(doc)
+    assert "分组 holdout" in md and "时间窗 holdout" in md
+    assert "成本预算曲线" in md
 
 
 def test_evaluate_time_split_and_report_shape():

@@ -1123,6 +1123,12 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
     `harm_measured=False`，不得声称已实现危害优先或最优资源配置。默认 `review_threshold`/
     `review_budget` 只是研究配置，不是生产阈值；只有独立时间/事件 holdout、校准与 shadow
     评审通过才讨论接入。
+12. **可选危害/成本字段与代理 holdout**：`harm_level`（0-3）、`harm_weight`、`review_cost`
+    只是研究标签的可选字段，不得由模型自动填写或伪造；`audit-label` 全量校验，非法字段整批拒绝。
+    `harm_measured=True` 只在测试集全部正类都有正权重时成立，透明映射（默认 0/1/3/6）须在报告
+    中标为研究假设，不是实测危害。成本预算曲线按风险排序贪心累计 `review_cost`，缺省成本必须
+    明示。分组 holdout 只能按 `term/claim_id` 代理事件并验证无组交叠，不得称为人工事件级 holdout；
+    时间窗 holdout 来自同一抓取窗口，不得称为独立窗口复现。
 
 ## R69 scripts/ 脚本使用计数：继承接口、内存聚合、批量原子写（2026-12-25）
 

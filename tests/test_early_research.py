@@ -264,6 +264,7 @@ def test_audit_template_lists_pending_and_optional_labeled():
     assert rows[0]["outcome"] == ""
     assert rows[0]["label_at"] == 0.0
     assert "annotator" in rows[0] and "source_url" in rows[0]
+    assert rows[0]["harm_level"] == "" and rows[0]["review_cost"] == ""
     all_rows = ER.audit_template(samples, include_labeled=True)
     assert [x["sample_id"] for x in all_rows] == ["s1", "s2"]
     assert all_rows[1]["outcome"] == "refuted"
@@ -294,9 +295,11 @@ def test_audit_label_requires_evidence_and_writes_all_or_nothing():
 
     good = [
         {"sample_id": "s1", "outcome": "refuted", "annotator": "甲",
-         "source_url": "https://e/1", "label_at": 200.0, "note": "一手回应"},
+         "source_url": "https://e/1", "label_at": 200.0, "note": "一手回应",
+         "harm_level": "2", "review_cost": "1.5"},
         {"sample_id": "s2", "outcome": "confirmed", "annotator": "乙",
-         "source_url": "https://e/2", "label_at": 201.0},
+         "source_url": "https://e/2", "label_at": 201.0,
+         "harm_weight": "4.5"},
     ]
     preview = ER.apply_audit_labels(db, good, now=300.0, write=False, log=None)
     assert preview["status"] == "ok"
@@ -314,11 +317,42 @@ def test_audit_label_requires_evidence_and_writes_all_or_nothing():
     assert lab["annotator"] == "甲"
     assert lab["label_at"] == 200.0
     assert lab["selection_prob"] == 0.1
+    assert lab["harm_level"] == 2
+    assert lab["harm_weight"] == 3.0
+    assert lab["harm_weight_source"] == "level"
+    assert lab["review_cost"] == 1.5
+    lab2 = db["early_labels"].find_one({"_id": "s2"})
+    assert lab2["harm_level"] is None
+    assert lab2["harm_weight"] == 4.5
+    assert lab2["harm_weight_source"] == "input"
     sample = db["early_audit_samples"].find_one({"_id": "s1"})
     assert sample["status"] == "labeled"
     assert sample["label_id"] == "s1"
     assert sample["outcome"] == "refuted"
     assert sample["annotator"] == "甲"
+
+
+def test_audit_label_rejects_invalid_harm_fields_without_writing():
+    sample = {"_id": "s1", "mid": "m1", "text": "样本足够长正文内容",
+              "kw": "甲", "topic": "T", "pub_ts": 100.0,
+              "fetched_at": 101.0, "status": "pending"}
+    db = _DB({"early_audit_samples": [sample]})
+    bad = [{
+        "sample_id": "s1", "outcome": "refuted", "annotator": "甲",
+        "source_url": "https://e/1", "label_at": 200.0,
+        "harm_level": "9", "review_cost": "1",
+    }]
+    failed = ER.apply_audit_labels(db, bad, now=300.0, write=True, log=None)
+    assert failed["status"] == "invalid"
+    assert failed["written_labels"] == 0
+    assert any("harm_level" in str(e) for e in failed["errors"])
+    assert db["early_labels"].docs == []
+    assert ER.parse_harm_level("高") == 3
+    assert ER.parse_harm_level("2") == 2
+    assert ER.parse_harm_level("") is None
+    assert ER.parse_review_cost("") is None
+    assert ER.parse_review_cost("2.5") == 2.5
+    assert ER.harm_weight_from_level(2) == 3.0
 
 
 def test_stored_audit_labels_enter_research_labels_and_resolve_claim_mid():

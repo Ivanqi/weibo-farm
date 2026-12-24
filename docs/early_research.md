@@ -177,6 +177,31 @@ accepted/reason/post_pub_ts/post_fetched_at/label_at/source/note/linked_at`。�
 - 结论：需求的关键组件已有可测试出口，但当前效果**未达到可用于有限核查分流**的证据门槛；
   下一步需要更多独立窗口/事件、足够测试正类、危害与成本标注，再复核校准与预算曲线。
 
+## 2026-12-25 危害/成本字段、分组与时间窗检查、第三轮盲审
+
+- **可选标签字段**：研究线支持 `harm_level`（0=无/未标、1=低、2=中、3=高）、显式 `harm_weight`、
+  `review_cost`（正数）和 `harm_weight_source`。透明研究映射默认为 0/1/3/6，只用于评估，不是
+  实测危害或核查工时；`audit_template` 导出可选列，交互标注对 1/2/3 询问并可空跳过，
+  `audit-label` 全量校验，非法值整批拒绝，任一错误不写库。当前已标注样本尚未补填这些字段。
+- **危害与成本评估**：`harm_measured=True` 只在测试集所有正类都有正 `harm_weight` 时成立
+  （阴性不要求）；否则报告缺失正类数并拒绝声称危害优先。除固定预算外，新增
+  `cost_budgets` 曲线：按风险分从高到低贪心选择，累计 `review_cost` 不超过预算；成本缺失按
+  `default_review_cost` 并注明是研究假设。
+- **分组 holdout**：按 `term`/`claim_id` 代理事件分组，用正例数/大小轮转分折，保证同一组不跨
+  train/test；报告组泄漏数、每折模型 AP/Brier。这是代理分组，不是人工事件 ID，也不是时序复现。
+- **时间窗 holdout**：同一批快照按唯一 `at_ts` 切成连续时间块，早期块训练、当前块测试，防止
+  精确时间泄漏；它仍来自同一抓取窗口，不是独立新窗口。替代切点、bootstrap、这两个 holdout
+  都只是同一窗口内的稳健性检查。
+- **当前实测（140 条快照，21 正/119 负）**：分组 holdout 3 折各约 46–47 条测试、7 个正类，
+  组合 AP=0.406/0.176/0.151、Brier=0.119/0.137/0.135，组泄漏 0；时间窗 holdout 4 块的前三折
+  测试正类 4/8/5，组合 AP=0.590/0.319/0.258、Brier=0.098/0.198/0.113。**两个新增检查都不稳定**，
+  且仍来自同一窗口；默认 6 个测试正类没有危害字段，`harm_measured=False`。因此不能据此声称
+  稳定预测能力、独立事件泛化或危害优先。
+- 第三轮盲审：窗口 2026-12-24 19:35–2026-12-25 01:35，seed=20261225、n=200，扫描 2388、
+  合格 2023、短正文丢弃 365、`selection_prob=0.098863`；累计样本 600（已标 200、待标 400）。
+  导出待标注模板 `data/early_audit_template_round3.jsonl`（含此前未标的第二轮与新增第三轮，
+  共 400 条），不自动填写结论。研究线与生产 `early_watch`/claim 卡保持隔离。
+
 ## 2026-12-23 首轮运行记录（历史）
 
 这是运行记录，不是固定阈值，数据增长后以重新运行结果为准：
@@ -203,6 +228,12 @@ accepted/reason/post_pub_ts/post_fetched_at/label_at/source/note/linked_at`。�
 
 # 无偏盲审抽样；默认只导出，显式 --write 才写 monitor.early_audit_samples
 "$PY" -u -m scripts.early_research audit-sample --days 1 --write
+# 指定窗口/种子（第三轮示例：2026-12-24 19:35 至 2026-12-25 01:35）
+"$PY" -u -m scripts.early_research audit-sample \
+  --start "2026-12-24 19:35" --end "2026-12-25 01:35" \
+  --n 200 --seed 20261225 --write
+# 导出全部 pending 模板（当前为第二、三轮共 400 条）
+"$PY" -u -m scripts.early_research audit-export --out data/early_audit_template_round3.jsonl
 
 # 导出待标注 JSONL；交互盲审（逐条保存到 data/early_audit_labels.jsonl）
 "$PY" -u -m scripts.early_research audit-export
@@ -233,13 +264,15 @@ bash 数据标注/早期研究标注.sh --guide
 
 首轮简单基线已经跑通（见上节）；下一步仍不接生产：
 
-1. 第二轮 200 条盲审样本已抽样待标；标注并导入后再扩到更多抓取窗口。factlib 的
+1. 第二、三轮共 400 条盲审样本待标；标注并导入后再扩到更多独立抓取窗口。factlib 的
    claim→mid 严格链接当前 0 条，需要人工/外部来源补足（不得用软匹配凑数）；
-2. 当前 `early_watch` 同口径对照覆盖率 0，不能评价其排序；后续需单独构造能从雷达候选
+2. `harm_level`/`review_cost` 字段与模板已支持，但已标样本尚未填写；补填后再评估危害捕获与
+   成本预算，不把透明权重冒充实测危害/工时；
+3. 当前 `early_watch` 同口径对照覆盖率 0，不能评价其排序；后续需单独构造能从雷达候选
    回查到原帖的评估集，或改善来源覆盖后再比较，并报告误报/核查成本；
-3. 已实现替代切点与时间块 bootstrap，但同一批样本内区间仍很宽（AP 0.142–0.891），
-   需要跨窗口/跨事件 holdout 与充足测试正类后才能判断稳定性；
-4. 只有校准、时间外覆盖和 shadow 评审都通过，才讨论任何生产接入；在此之前不发布模型分数，也不改 claim 卡。
+4. 已实现替代切点、时间块 bootstrap、term/claim_id 分组与同窗口时间窗 holdout，但区间仍很宽；
+   需要独立抓取窗口/人工事件级 holdout 与充足测试正类后才能判断稳定性；
+5. 只有校准、时间外覆盖和 shadow 评审都通过，才讨论任何生产接入；在此之前不发布模型分数，也不改 claim 卡。
 
 如果多轮后仍无法获得足够阴性/盲审标签，或时间外指标不优于简单基线，应停止这条研究线，
 而不是把便利样本上的命中包装成预测能力。

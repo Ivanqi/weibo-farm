@@ -615,6 +615,10 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "frame_n": "继承自盲审样本的合格抽样框大小（仅 audit）",
         "sample_n": "继承自盲审样本的实际抽样数（仅 audit）",
         "imported_at": "标签导入时刻（unix，不参与回放判定）",
+        "harm_level": "人工可选危害等级（0=无/未标、1=低、2=中、3=高；未填为空，不是生产结论）",
+        "harm_weight": "研究用危害权重（显式输入或 harm_level 的透明映射；未填为空）",
+        "harm_weight_source": "harm_weight 来源：input/level（未填为空）",
+        "review_cost": "人工可选复核成本（正数；缺省按研究配置 default_review_cost，非实测工时）",
     },
     ("monitor", "early_audit_samples"): {
         "_id": "样本身份 audit:<sha1(seed|start|end|mid)[:16]>，同一窗口可复现",
@@ -651,6 +655,10 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "claim_id": "标注后对应的 claim_id（未标注为空；audit 缺省 post:<mid>）",
         "labeled_at": "标注导入时刻（unix）",
         "sampled_at": "抽样时刻（unix）",
+        "harm_level": "人工可选危害等级（0=无/未标、1=低、2=中、3=高；未标为空）",
+        "harm_weight": "研究用危害权重（显式输入或 harm_level 映射；未标为空）",
+        "harm_weight_source": "harm_weight 来源：input/level（未标为空）",
+        "review_cost": "人工可选复核成本（正数；缺省用研究配置，非实测工时）",
     },
     ("monitor", "early_research_snapshots"): {
         "_id": "snapshot:<mid>:<int(as_of)>，同一帖同一 as-of 覆盖写",
