@@ -19,8 +19,31 @@ export PYTHONUTF8=1
 # 项目根（脚本放在哪都能 cd 回根）
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
+# 让直接执行 scripts/xxx.py 时也能 import src，并让 sitecustomize 自动加载脚本计数钩子
+case ":${PYTHONPATH:-}:" in
+  *":$PWD:"*) ;;
+  *) export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" ;;
+esac
+
 # 自检：PY 不存在时立刻报错，不要等到 import 失败
 if [ ! -f "$PY" ]; then
   echo "[env.sh] 找不到 python: $PY" >&2
   return 1 2>/dev/null || exit 1
 fi
+
+# shell 入口计数：被 scripts/*.sh 脚本 source 时记录调用者一次。
+# env.sh 自身是环境库，不计数；同一 shell 进程只记一次；计数失败不影响脚本。
+_wf_usage_caller="${BASH_SOURCE[1]:-}"
+if [ -n "$_wf_usage_caller" ] && [ -z "${_WF_USAGE_SHELL_RECORDED:-}" ] \
+   && [ "${WF_USAGE_DISABLE:-}" != "1" ]; then
+  case "$(basename "$_wf_usage_caller")" in
+    env.sh) ;;
+    *)
+      # 不 export：子 shell/子进程各自执行新脚本时仍应分别计数。
+      _WF_USAGE_SHELL_RECORDED=1
+      "$PY" -c 'import sys; from src.script_usage import record_shell_entry; record_shell_entry(sys.argv[1])' \
+        "$_wf_usage_caller" >/dev/null 2>&1 || true
+      ;;
+  esac
+fi
+unset _wf_usage_caller

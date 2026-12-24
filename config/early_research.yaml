@@ -33,3 +33,15 @@ baseline:
   bootstrap_reps: 200
   bootstrap_blocks: 10
   bootstrap_seed: 20261224
+triage:
+  # 研究性核查分流评估：先训练时间交叉拟合校准，再在测试集上测阈值/预算/弃权。
+  # 未做生产阈值声明，也未优化真实核查工时或危害成本。
+  review_threshold: 0.5
+  review_budget: 10
+  abstain_thresholds: [0.2, 0.4, 0.5, 0.6, 0.8]
+  budgets: [5, 10, 20]
+  calibration_folds: 3
+  calibration_l2: 0.1
+  calibration_steps: 800
+  calibration_lr: 0.5
+  calibration_bins: 10

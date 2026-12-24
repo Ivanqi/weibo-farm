@@ -659,6 +659,16 @@ Brier=0.123；纯文本 AP=0.373、ROC-AUC=0.671，且训练 AP=1.000（过拟�
   `data/early_audit_template_round2.jsonl` 仍待人工标注。
 - 这些是研究记录，不是生产阈值；不得据此发布概率、改 claim 卡或接生产。
 
+## 早期风险预测研究线校准/弃权评估记录（非生产，2026-12-25）
+
+- 研究配置新增 `triage`：默认 `review_threshold=0.5`、`review_budget=10`，阈值/预算曲线用于研究
+  评估，不接入 `early_watch` 或任何生产卡。
+- 在 140 条快照（21 正/119 负；测试 42 条、6 正）上：训练期时间交叉拟合 Platt 后，测试 ECE
+  由 0.068 变为 0.085、Brier 由 0.112 变为 0.124，未见外样本改善；默认阈值 0.5/预算 10
+  合格 0 条，召回 0/6；预算 5/10/20 的 precision 为 0.400/0.300/0.200。
+- 这些是研究记录，单窗口/小测试集/无危害与工时标签，不能转成生产阈值；需要独立窗口与危害/
+  成本标注后再复核，详见 `docs/early_research.md` 和 `data/early_baseline.md`。
+
 ## 脚本使用计数的批量阈值（运行参数，非质量阈值，2026-12-25）
 
 - `src/script_usage.py::DEFAULT_FLUSH_THRESHOLD = 64`，环境变量 `WF_USAGE_FLUSH_THRESHOLD`
@@ -666,5 +676,10 @@ Brier=0.123；纯文本 AP=0.373、ROC-AUC=0.671，且训练 AP=1.000（过拟�
   告警或研究门槛。
 - 显式 `flush=True` 和 atexit 也会落库；写失败经 `safe.skip` 留痕并把整批计数放回缓冲。
   进程异常退出时，尚未 flush 的内存计数可能丢失。当前表为 `monitor.script_usage`。
+- `scripts/env.sh` 导出根目录 `PYTHONPATH` 后，sitecustomize 自动覆盖所有 Python 入口（`-m scripts.*`
+  或直接执行 `scripts/*.py`），每次进程启动记一次；`scripts/` 下可执行 shell 包装器在 source
+  `scripts/env.sh` 时由 `record_shell_entry` 补记调用者一次（`env.sh` 环境库自身不计数，同一 shell
+  进程重复 source 不重复计）；显式接口先记过则不补计，`WF_USAGE_DISABLE=1`
+  可关闭钩子。入口计数的 64 缓冲阈值、失败回滚、懒连接规则与显式接口相同。
 
 

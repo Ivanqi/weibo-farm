@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from src import script_usage as SU
+from src import script_usage_auto as SA
 
 
 class _Coll:
@@ -138,6 +139,59 @@ def test_flush_failure_restores_pending_and_retries():
         assert fake.coll.docs["scripts/a.py"]["count"] == 3
     finally:
         _reset()
+
+
+def test_auto_record_skips_explicit_and_records_once():
+    _reset()
+    try:
+        fake = _DB()
+
+        class A(SU.ScriptUsageInterface):
+            script_path = "scripts/a.py"
+
+        assert A.record_usage(2, now=10.0, flush_threshold=1000) == 2
+        assert SU.auto_record_usage("scripts/a.py", db=fake) == 0
+        assert fake.coll.docs == {}
+        assert SU.pending_usage() == {"scripts/a.py": 2}
+        assert SU.auto_record_usage("scripts/b.py", db=fake) == 1
+        assert fake.coll.docs["scripts/b.py"]["count"] == 1
+        assert SU.auto_record_usage("scripts/b.py", db=fake) == 0
+        assert fake.coll.docs["scripts/b.py"]["count"] == 1
+    finally:
+        _reset()
+
+
+def test_shell_entry_counts_once_and_skips_library():
+    _reset()
+    try:
+        fake = _DB()
+        assert SU.record_shell_entry("scripts/preflight.sh", db=fake) == 1
+        doc = fake.coll.docs["scripts/preflight.sh"]
+        assert doc["count"] == 1 and doc["module"] == "shell"
+        assert SU.record_shell_entry("scripts/env.sh", db=fake) == 0
+        assert SU.record_shell_entry("scripts/early_watch.py", db=fake) == 0
+        assert SU.record_shell_entry("/tmp/x.sh", db=fake) == 0
+        assert SU.record_shell_entry("scripts/preflight.sh", db=fake) == 1
+        assert fake.coll.docs["scripts/preflight.sh"]["count"] == 2
+    finally:
+        _reset()
+
+
+def test_auto_detect_module_and_script_entrypoints():
+    root = str(SU._ROOT)
+    assert SA.detect_target(
+        ["-u", "-m", "scripts.early_baseline", "--no-radar"], cwd=root
+    ) == ("scripts/early_baseline.py", "scripts.early_baseline")
+    assert SA.detect_target(
+        ["scripts/early_baseline.py", "--no-radar"], cwd=root
+    ) == ("scripts/early_baseline.py", "__main__")
+    assert SA.detect_target(
+        [str(SU._ROOT / "scripts" / "script_usage.py"), "top"], cwd=root
+    ) == ("scripts/script_usage.py", "__main__")
+    assert SA.detect_target(["-m", "tests._runner", "script_usage"], cwd=root) is None
+    assert SA.detect_target(["-c", "print(1)"], cwd=root) is None
+    assert SA.detect_target(["src/cli.py"], cwd=root) is None
+    assert SA.detect_target(["-m", "scripts.missing_script"], cwd=root) is None
 
 
 def test_usage_count_and_invalid_inputs():

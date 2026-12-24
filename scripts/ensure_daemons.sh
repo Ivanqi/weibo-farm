@@ -13,6 +13,8 @@ set -u
 
 ROOT="/d/代码/talk/weibo-farm"
 cd "$ROOT" || exit 1
+# shellcheck disable=SC1091
+source scripts/env.sh
 
 # 日志按天轮转，避免计划任务每次追加把文件撑大
 LOG="$ROOT/data/daemons/supervisor.log"

@@ -382,6 +382,9 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
             "label_at": float(label_at),
             "text": text,
             "features": snap.get("features") or {},
+            "harm_weight": (
+                float(_num(lab.get("harm_weight")))
+                if math.isfinite(_num(lab.get("harm_weight"))) else None),
             "warnings": snap.get("warnings") or [],
         })
 
@@ -545,6 +548,245 @@ def _bootstrap_intervals(rows, y, p, base) -> dict:
     return out
 
 
+def _triage_cfg(cfg=None) -> dict:
+    merged = dict(ER.DEFAULT_CONFIG["triage"])
+    if isinstance(cfg, dict):
+        got = cfg.get("triage")
+        if isinstance(got, dict):
+            merged.update(got)
+        elif "review_threshold" in cfg:
+            merged.update(cfg)
+    else:
+        merged.update((ER.load_config().get("triage") or {}))
+    return merged
+
+
+def _logit(values) -> np.ndarray:
+    arr = np.clip(np.asarray(values, dtype=float), 1e-6, 1.0 - 1e-6)
+    return np.log(arr / (1.0 - arr))
+
+
+def _combined_predict(train, test, base) -> np.ndarray:
+    """只用 train 拟合组合 logistic，返回 test 的概率预测。"""
+    ytr = np.asarray([r["y"] for r in train], dtype=float)
+    Xn_tr_raw = np.asarray([numeric_row(r) for r in train], dtype=float)
+    Xn_te_raw = np.asarray([numeric_row(r) for r in test], dtype=float)
+    Xn_tr, Xn_te = _impute_scale(Xn_tr_raw, Xn_te_raw)
+    tfidf = TfidfChar(int(base["text_min_df"]), int(base["text_max_features"]))
+    tfidf.fit([r["text"] for r in train])
+    Xt_tr = tfidf.transform([r["text"] for r in train])
+    Xt_te = tfidf.transform([r["text"] for r in test])
+    w, b = fit_logistic(
+        np.hstack([Xn_tr, Xt_tr]), ytr, l2=float(base["l2"]),
+        steps=int(base["steps"]), lr=float(base["lr"]))
+    return predict_logistic(np.hstack([Xn_te, Xt_te]), w, b)
+
+
+def _time_folds(rows, k: int):
+    """按 at_ts 的唯一时间切成连续折，同一秒的帖子留在同一折。"""
+    ordered = sorted(rows, key=lambda r: (float(r["at_ts"]), str(r["id"])))
+    times = sorted({round(float(r["at_ts"]), 6) for r in ordered})
+    if len(times) < 2:
+        return [ordered] if ordered else []
+    kk = max(2, min(int(k), len(times)))
+    fold_of = {
+        t: min(kk - 1, int(i * kk / len(times)))
+        for i, t in enumerate(times)
+    }
+    folds = [[] for _ in range(kk)]
+    for row in ordered:
+        folds[fold_of[round(float(row["at_ts"]), 6)]].append(row)
+    return [f for f in folds if f]
+
+
+def _crossfit_scores(train, base, k: int) -> tuple[np.ndarray, np.ndarray, int]:
+    """在训练期内做时间向前交叉拟合；返回验证标签、原始分数、有效折数。"""
+    folds = _time_folds(train, k)
+    ys: list[float] = []
+    scores: list[float] = []
+    for i in range(1, len(folds)):
+        earlier = [r for fold in folds[:i] for r in fold]
+        held = folds[i]
+        if not earlier or not held:
+            continue
+        try:
+            pred = _combined_predict(earlier, held, base)
+        except (ValueError, FloatingPointError):
+            continue
+        ys.extend(float(r["y"]) for r in held)
+        scores.extend(float(v) for v in pred)
+    return np.asarray(ys, dtype=float), np.asarray(scores, dtype=float), len(folds)
+
+
+def _platt_fit(y, scores, tcfg: dict):
+    yy = np.asarray(y, dtype=float)
+    ss = np.asarray(scores, dtype=float)
+    if len(yy) < 3 or len(np.unique(yy)) < 2:
+        return None
+    try:
+        w, b = fit_logistic(
+            _logit(ss).reshape(-1, 1), yy,
+            l2=float(tcfg.get("calibration_l2", 0.1)),
+            steps=int(tcfg.get("calibration_steps", 800)),
+            lr=float(tcfg.get("calibration_lr", 0.5)))
+    except (ValueError, FloatingPointError):
+        return None
+    return float(w[0]), float(b)
+
+
+def _platt_apply(scores, params) -> np.ndarray:
+    raw = np.clip(np.asarray(scores, dtype=float), 1e-6, 1.0 - 1e-6)
+    if not params:
+        return raw
+    return _sigmoid(params[0] * _logit(raw) + params[1])
+
+
+def _calibration_bins(y, p, n_bins: int) -> list[dict]:
+    yy = np.asarray(y, dtype=float)
+    pp = np.clip(np.asarray(p, dtype=float), 0.0, 1.0)
+    nb = max(1, int(n_bins))
+    edges = np.linspace(0.0, 1.0, nb + 1)
+    idx = np.minimum((pp * nb).astype(int), nb - 1)
+    out = []
+    for b in range(nb):
+        mask = idx == b
+        n = int(mask.sum())
+        if not n:
+            continue
+        out.append({
+            "bin": b, "low": float(edges[b]), "high": float(edges[b + 1]),
+            "n": n, "mean_pred": float(pp[mask].mean()),
+            "positive_rate": float(yy[mask].mean()),
+        })
+    return out
+
+
+def _calibration_eval(train, test, yte, raw_test, base, tcfg: dict):
+    """在训练期拟合 Platt，测试集只做评估；小样本/单一类别时退回原分数。"""
+    v_y, v_scores, n_folds = _crossfit_scores(
+        train, base, int(tcfg.get("calibration_folds", 3)))
+    params = _platt_fit(v_y, v_scores, tcfg)
+    calibrated_test = _platt_apply(raw_test, params)
+    cal_v = _platt_apply(v_scores, params) if len(v_scores) else v_scores
+    warnings = []
+    if params is None:
+        warnings.append("训练期时间交叉验证样本不足或只有单一类别，未拟合 Platt；测试分数保持原值，不算已校准。")
+    elif int((v_y == 1).sum()) < 10:
+        warnings.append("校准拟合的正类验证样本仅 %d 个，Platt 参数和 ECE 都很不稳定。" % int((v_y == 1).sum()))
+    if len(test) and int(np.sum(yte == 1)) < 10:
+        warnings.append("测试集正类仅 %d 个，校准/弃权指标仅作接口与方向验证。" % int(np.sum(yte == 1)))
+    raw_test = np.clip(np.asarray(raw_test, dtype=float), 1e-6, 1.0 - 1e-6)
+    doc = {
+        "method": "训练期内时间向前交叉拟合分数 + Platt scaling；测试集不做拟合",
+        "folds_requested": int(tcfg.get("calibration_folds", 3)),
+        "folds_observed": int(n_folds),
+        "validation_n": int(len(v_y)),
+        "validation_positive": int((v_y == 1).sum()),
+        "params": {"a": params[0], "b": params[1]} if params else None,
+        "validation_metrics": {
+            "raw": metrics(v_y, v_scores) if len(v_y) else metrics([], []),
+            "calibrated": metrics(v_y, cal_v) if len(v_y) else metrics([], []),
+        },
+        "test_metrics": {
+            "raw": metrics(yte, raw_test),
+            "calibrated": metrics(yte, calibrated_test),
+        },
+        "validation_bins": _calibration_bins(v_y, cal_v, int(tcfg.get("calibration_bins", 10)))
+        if len(v_y) else [],
+        "test_bins": _calibration_bins(yte, calibrated_test, int(tcfg.get("calibration_bins", 10))),
+        "warnings": warnings,
+    }
+    return doc, calibrated_test
+
+
+def _harm_capture(selected, y, harm) -> float | None:
+    if harm is None:
+        return None
+    yy = np.asarray(y, dtype=float)
+    hh = np.asarray(harm, dtype=float)
+    total = float(hh[yy == 1].sum())
+    if total <= 0:
+        return None
+    return float(hh[np.asarray(selected, dtype=int)][yy[np.asarray(selected, dtype=int)] == 1].sum()) / total
+
+
+def _triage_eval(rows, y, p, tcfg: dict) -> dict:
+    """固定预算/阈值下的弃权与核查资源分配；抽象打分，不冒充真实核查工时。"""
+    yy = np.asarray(y, dtype=float)
+    pp = np.clip(np.asarray(p, dtype=float), 0.0, 1.0)
+    n = int(len(yy))
+    ids = [str((r or {}).get("id") or i) for i, r in enumerate(rows or [])]
+    order = sorted(range(n), key=lambda i: (-float(pp[i]), ids[i]))
+    total_pos = int(yy.sum())
+    harm_list = [(r or {}).get("harm_weight") for r in (rows or [])]
+    harm = None
+    if rows and all(_num(x) >= 0 and math.isfinite(_num(x)) for x in harm_list):
+        harm = np.asarray([_num(x) for x in harm_list], dtype=float)
+
+    def _sel(selected):
+        selected = list(selected)
+        tp = int(sum(1 for i in selected if yy[i] == 1))
+        fp = len(selected) - tp
+        return {
+            "reviewed": len(selected), "abstained": n - len(selected),
+            "coverage": float(len(selected)) / n if n else None,
+            "abstention_rate": float(n - len(selected)) / n if n else None,
+            "true_positive": tp, "false_positive": fp,
+            "precision": float(tp) / len(selected) if selected else None,
+            "recall": float(tp) / total_pos if total_pos else None,
+            "missed_positive": max(0, total_pos - tp),
+            "false_positive_per_true_positive": (
+                float(fp) / tp if tp else None),
+            "harm_capture_rate": _harm_capture(selected, yy, harm),
+        }
+
+    threshold_out = []
+    for raw_t in tcfg.get("abstain_thresholds") or []:
+        try:
+            t = float(raw_t)
+        except (TypeError, ValueError):
+            continue
+        selected = [i for i in order if float(pp[i]) >= t]
+        item = {"threshold": t, "eligible": len(selected)}
+        item.update(_sel(selected))
+        threshold_out.append(item)
+    budget_out = []
+    for raw_b in tcfg.get("budgets") or []:
+        try:
+            b = max(0, int(raw_b))
+        except (TypeError, ValueError):
+            continue
+        selected = order[:b]
+        item = {"budget": b, "shortfall": max(0, b - len(selected))}
+        item.update(_sel(selected))
+        budget_out.append(item)
+    try:
+        threshold = float(tcfg.get("review_threshold", 0.5))
+        budget = max(0, int(tcfg.get("review_budget", 10)))
+    except (TypeError, ValueError):
+        threshold, budget = 0.5, 10
+    eligible = [i for i in order if float(pp[i]) >= threshold]
+    selected = eligible[:budget]
+    policy = {
+        "review_threshold": threshold, "review_budget": budget,
+        "eligible": len(eligible), "shortfall": max(0, budget - len(selected)),
+    }
+    policy.update(_sel(selected))
+    return {
+        "method": "阈值筛选 + 预算内按风险分取前 K；阈值以下或预算外均记为弃权（不自动占用核查资源）",
+        "n": n,
+        "harm_measured": harm is not None,
+        "harm_note": (
+            "标签没有完整的危害等级/成本权重，当前只能把不实/误导同权；不能据此声称已实现危害优先。"
+            if harm is None else "使用提供的 harm_weight（非当前标签默认字段）。"
+        ),
+        "thresholds": threshold_out,
+        "budgets": budget_out,
+        "policy": policy,
+        "warnings": [],
+    }
+
+
 def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
              log=print) -> dict:
     base = _baseline_cfg(cfg)
@@ -592,6 +834,10 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
 
     boot = _bootstrap_intervals(
         test, yte, main_fit["pc_te"], base)
+    tcfg = _triage_cfg(cfg)
+    calibration, calibrated_test = _calibration_eval(
+        train, test, yte, main_fit["pc_te"], base, tcfg)
+    triage = _triage_eval(test, yte, calibrated_test, tcfg)
     doc = {
         "generated_at": T.now(),
         "stage": "exploratory_baseline",
@@ -608,12 +854,16 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
             "note": "固定模型，只对测试集按连续时间块有放回重采样；区间描述样本内时间块敏感性，不是生产置信区间。",
             **boot,
         },
+        "calibration": calibration,
+        "triage": triage,
         "limitations": [
             "只有当前抓取窗口的盲审样本可进入有 mid 的 prediction-time 快照；factlib/复盘案例多数没有 mid。链接只在严格 FactBase 命中且 fetched_at < label_at 时接受。",
             "标签集来自一个抓取窗口的抽样，且含事后人工/文件标注；不能把它当生产总体发生率。",
             "替代切点与时间块 bootstrap 都发生在同一批样本内，不是跨抓取窗口、跨事件或独立复现；测试正类少，区间不稳定。",
             "特征是首次抓取时点可见的帖子与互动快照；账号画像与传播链缺失时用中位数/缺失指示处理。",
-            "当前仍未做事件级 holdout、抽样权重校正或校准评审，不能据此上线。",
+            "校准是训练期内时间交叉拟合分数上的 Platt scaling，测试集只做诊断；正类很少，ECE/Brier 不能证明已校准。",
+            "弃权与预算曲线用固定阈值/条数模拟；标签没有危害等级、核查工时或误报成本字段，不能声称已实现危害优先或最优资源配置。",
+            "当前仍未做事件级 holdout、抽样权重校正或生产校准评审，不能据此上线。",
         ],
     }
     if log:
@@ -846,11 +1096,99 @@ def render_report(doc: dict) -> str:
         "AP 为按分数分组的平均精度（对并列分数做了处理）；ROC-AUC 只在两类都非空时计算。",
         "P@K/R@K 是按模型分数取前 K 条；当前测试集很小，这些数值只用于调试接口与方向，不足以证明模型有效。",
         "",
-        "## 训练集对照",
-        "",
-        "| 模型 | 训练 AP | 训练 Brier |",
-        "|---|---:|---:|",
     ]
+    cal = doc.get("calibration") or {}
+    if cal:
+        get = lambda group, key: ((cal.get(group) or {}).get(key) or {})
+        lines += [
+            "## 校准（仅组合模型）",
+            "",
+            "- 方法：%s" % (cal.get("method") or "—"),
+            "- 训练期时间折：请求 %s，实际 %s；验证样本 %s（正类 %s）" % (
+                cal.get("folds_requested"), cal.get("folds_observed"),
+                cal.get("validation_n"), cal.get("validation_positive")),
+            "- Platt 参数：%s" % (
+                ("a=%s, b=%s" % (_fmt((cal.get("params") or {}).get("a"), 4),
+                                 _fmt((cal.get("params") or {}).get("b"), 4)))
+                if cal.get("params") else "未拟合"),
+            "",
+            "| 数据 | 指标 | 原始 | 校准后 |",
+            "|---|---|---:|---:|",
+        ]
+        for group, label in (("validation_metrics", "训练期交叉验证"),
+                             ("test_metrics", "测试集")):
+            raw = (cal.get(group) or {}).get("raw") or {}
+            post = (cal.get(group) or {}).get("calibrated") or {}
+            for key, metric_label in (("brier", "Brier"), ("log_loss", "LogLoss"),
+                                      ("ece_10", "ECE"), ("ap", "AP"),
+                                      ("roc_auc", "ROC-AUC")):
+                lines.append("| %s | %s | %s | %s |" % (
+                    label, metric_label, _fmt(raw.get(key)), _fmt(post.get(key))))
+        bins = cal.get("test_bins") or []
+        if bins:
+            lines += [
+                "",
+                "测试集可靠性分箱：",
+                "",
+                "| 预测区间 | n | 平均预测 | 实际正例率 |",
+                "|---|---:|---:|---:|",
+            ]
+            for b in bins:
+                lines.append("| %s–%s | %s | %s | %s |" % (
+                    _fmt(b.get("low"), 2), _fmt(b.get("high"), 2),
+                    b.get("n"), _fmt(b.get("mean_pred")), _fmt(b.get("positive_rate"))))
+        for w in cal.get("warnings") or []:
+            lines.append("- 注意：%s" % w)
+
+    triage = doc.get("triage") or {}
+    if triage:
+        lines += [
+            "",
+            "## 弃权与有限核查预算（测试集）",
+            "",
+            "- 机制：%s" % (triage.get("method") or "—"),
+            "- 危害权重：%s。%s" % (
+                "已提供" if triage.get("harm_measured") else "未提供",
+                triage.get("harm_note") or ""),
+            "",
+            "阈值筛选（阈值以下视为弃权，不自动分配核查）：",
+            "",
+            "| 风险阈值 | 覆盖 | 弃权率 | 复核数 | TP | FP | precision | recall | 漏报正类 |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for item in triage.get("thresholds") or []:
+            lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                _fmt(item.get("threshold")), _fmt(item.get("coverage")),
+                _fmt(item.get("abstention_rate")), item.get("reviewed"),
+                item.get("true_positive"), item.get("false_positive"),
+                _fmt(item.get("precision")), _fmt(item.get("recall")),
+                item.get("missed_positive")))
+        lines += [
+            "",
+            "预算曲线（按风险分取前 K，与阈值无关）：",
+            "",
+            "| 预算 | 实际复核 | 缺口 | TP | FP | precision | recall | 漏报正类 | FP/TP |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for item in triage.get("budgets") or []:
+            lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                item.get("budget"), item.get("reviewed"), item.get("shortfall"),
+                item.get("true_positive"), item.get("false_positive"),
+                _fmt(item.get("precision")), _fmt(item.get("recall")),
+                item.get("missed_positive"),
+                _fmt(item.get("false_positive_per_true_positive"))))
+        policy = triage.get("policy") or {}
+        lines += [
+            "",
+            "- 当前策略：阈值 %s、预算 %s；合格 %s、实际复核 %s、TP/FP=%s/%s、precision=%s、recall=%s、漏报 %s。" % (
+                _fmt(policy.get("review_threshold")), policy.get("review_budget"),
+                policy.get("eligible"), policy.get("reviewed"),
+                policy.get("true_positive"), policy.get("false_positive"),
+                _fmt(policy.get("precision")), _fmt(policy.get("recall")),
+                policy.get("missed_positive")),
+        ]
+    lines += ["", "## 训练集对照", "",
+              "| 模型 | 训练 AP | 训练 Brier |", "|---|---:|---:|"]
     for key, label in names:
         m = ((doc.get("models") or {}).get(key) or {}).get("train_metrics") or {}
         lines.append("| %s | %s | %s |" % (
@@ -944,10 +1282,10 @@ def render_report(doc: dict) -> str:
         "",
         "## 下一步",
         "",
-        "1. 扩大盲审与事实库中可匹配 mid 的样本，再跑多个抓取窗口；否则测试正类太少。",
-        "2. 加入事件级/时间块 bootstrap 与重复切分，报告 AP/Brier 的区间而不是单点。",
-        "3. 在相同 as-of 数据集上比较 `early_watch` 信号与更简单的词面基线，做误报成本分析。",
-        "4. 只有校准、时间外覆盖和 shadow 评审都通过，才讨论任何生产接入；当前不接。",
+        "1. 扩大盲审、补充独立抓取窗口与事件级 holdout，并把少量有 mid 的事后标签单独标注；当前测试正类仍太少。",
+        "2. 补充危害等级、核查工时与误报成本标注，再评估 `harm_weight` 是否真的改善资源分配。",
+        "3. 在多个窗口上复核 Platt 校准、阈值与预算曲线，报告区间和弃权/漏报；不要把本轮单窗口指标当上线依据。",
+        "4. 只有独立时间/事件 holdout、校准与 shadow 评审都通过，才讨论任何生产接入；当前不接。",
     ]
     return "\n".join(lines) + "\n"
 

@@ -1117,11 +1117,17 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
     `early_watch.discover`，用 cluster `mids` 对照样本；未覆盖记 0 并单列覆盖率、来源覆盖和
     top-k 的 TP/FP/Recall。候选分是排序分，不是校准概率，不计算 Brier；覆盖率过低（如 0）时
     不得判断雷达排序优劣。所有区间必须注明是固定模型、仅测试集、同窗口时间块 bootstrap。
+11. **校准与弃权边界**：Platt 等校准参数只能在训练期内拟合（可用训练期时间向前交叉拟合分数），
+    测试集只读评估，禁止把测试标签/结论用于拟合。阈值/预算筛选下的未选中样本记为弃权，报告
+    覆盖率、precision/recall、漏报正类与 FP/TP；没有危害等级/核查工时/误报成本标注时
+    `harm_measured=False`，不得声称已实现危害优先或最优资源配置。默认 `review_threshold`/
+    `review_budget` 只是研究配置，不是生产阈值；只有独立时间/事件 holdout、校准与 shadow
+    评审通过才讨论接入。
 
 ## R69 scripts/ 脚本使用计数：继承接口、内存聚合、批量原子写（2026-12-25）
 
 1. **唯一集合与入口**：脚本使用次数只写 `monitor.script_usage`，`_id` 为规范化后的
-   `scripts/<相对路径>.py`（必须是项目 `scripts/` 下的路径）。写入统一走
+   `scripts/<相对路径>`（必须是项目 `scripts/` 下的路径；Python 与 shell 脚本分别保留扩展名）。写入统一走
    `src/script_usage.py::ScriptUsageInterface` 或 `record_script_usage`，不要在业务脚本里直接
    拼 `$inc` 或另建计数集合。
 2. **继承即用**：脚本类继承 `ScriptUsageInterface`，显式设置 `script_path` 或由 `scripts.*`
@@ -1139,3 +1145,13 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
 5. **观测入口**：`scripts/script_usage.py top/get` 只读查询；CLI 自身也通过同一接口计数。
    批次阈值只是运行参数，不是质量阈值；登记在 `docs/thresholds.md`，字段说明登记在
    `scripts/mongo_schema.py`，不得让计数失败影响生产采集、判定或证据卡。
+6. **全量入口覆盖**：`scripts/` 下任意 Python 入口无需逐个改写；根目录 `sitecustomize.py` 与
+   `scripts/sitecustomize.py` 在 `scripts/env.sh` 导出根目录 `PYTHONPATH` 后自动安装 atexit 钩子，
+   进程退出时识别 `-m scripts.*` 或 `scripts/*.py` 并补记一次。`scripts/` 下可执行 shell 包装器
+   在 source `scripts/env.sh` 时由 `record_shell_entry` 补记调用者一次（`env.sh` 是环境库，自身不计数；
+   同一 shell 进程重复 source 不重复计）；识别不到的入口、`-c`、普通
+   `import`、`WF_USAGE_DISABLE=1` 不写计数；已被 `ScriptUsageInterface.record_usage` 显式记过的
+   同一进程同一脚本不得再加 1。
+7. **启动钩子隔离**：sitecustomize 只安装计数回调，不在启动阶段连接 Mongo；任何导入、识别或
+   写库失败都不得阻断被统计脚本的启动/退出。入口计数以“进程启动的入口脚本”为单位，不把被 import
+   的模块或其他进程的运行算到同一脚本上。

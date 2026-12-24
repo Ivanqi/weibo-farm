@@ -107,6 +107,17 @@ DEFAULT_CONFIG = {
         "bootstrap_blocks": 10,
         "bootstrap_seed": 20261224,
     },
+    "triage": {
+        "review_threshold": 0.5,
+        "review_budget": 10,
+        "abstain_thresholds": [0.2, 0.4, 0.5, 0.6, 0.8],
+        "budgets": [5, 10, 20],
+        "calibration_folds": 3,
+        "calibration_l2": 0.1,
+        "calibration_steps": 800,
+        "calibration_lr": 0.5,
+        "calibration_bins": 10,
+    },
 }
 
 
@@ -130,7 +141,7 @@ def load_config(path: str | Path = CFG_PATH) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("early_research 配置必须是映射：%s" % p)
     out = copy.deepcopy(DEFAULT_CONFIG)
-    for key in ("gates", "audit", "snapshot", "baseline"):
+    for key in ("gates", "audit", "snapshot", "baseline", "triage"):
         got = raw.get(key)
         if isinstance(got, dict):
             out[key].update(got)

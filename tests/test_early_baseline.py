@@ -207,6 +207,50 @@ def test_compare_early_watch_coverage_and_alerts():
     assert "early_watch 同口径对照" in md
 
 
+def test_evaluate_reports_calibration_abstention_and_budget_curve():
+    rows = []
+    for i in range(40):
+        y = 1 if i % 4 == 0 else 0
+        rows.append({
+            "id": "t%02d" % i, "mid": "tm%d" % i, "claim_id": "post:tm%d" % i,
+            "outcome": "refuted" if y else "confirmed", "y": y,
+            "source_type": "audit", "term": "t", "at_ts": 1000.0 + i * 100.0,
+            "pub_ts": 900.0 + i * 100.0, "label_at": 9000.0,
+            "text": ("突发紧急叫停" if y else "正常发布") + str(i),
+            "features": {"age_s": 100.0, "post_likes": i * (2 if y else 1)},
+            "harm_weight": 3.0 if y else 0.0,
+            "post_src": "nonhot_word",
+        })
+    cfg = ER.load_config()
+    cfg["baseline"].update({
+        "steps": 80, "text_min_df": 1, "text_max_features": 50,
+        "rolling_train_fracs": [], "bootstrap_reps": 0,
+    })
+    cfg["triage"].update({
+        "calibration_folds": 3, "calibration_steps": 150,
+        "review_threshold": 0.5, "review_budget": 8,
+        "abstain_thresholds": [0.3, 0.5, 0.7], "budgets": [5, 10],
+    })
+    doc = EB.evaluate(rows, cfg=cfg, dataset_stats={"snapshots_ok": len(rows)}, log=None)
+    cal = doc["calibration"]
+    assert cal["validation_n"] > 0
+    assert "raw" in cal["test_metrics"] and "calibrated" in cal["test_metrics"]
+    tri = doc["triage"]
+    assert tri["harm_measured"] is True
+    assert tri["n"] == doc["split"]["test_n"]
+    assert [x["threshold"] for x in tri["thresholds"]] == [0.3, 0.5, 0.7]
+    assert [x["budget"] for x in tri["budgets"]] == [5, 10]
+    assert "coverage" in tri["thresholds"][0]
+    assert "abstention_rate" in tri["policy"]
+    assert "precision" in tri["budgets"][0]
+    assert tri["budgets"][0]["false_positive_per_true_positive"] is not None or \
+        tri["budgets"][0]["true_positive"] == 0
+    md = EB.render_report(doc)
+    assert "校准（仅组合模型）" in md
+    assert "弃权与有限核查预算" in md
+    assert "FP/TP" in md
+
+
 def test_evaluate_time_split_and_report_shape():
     rows = []
     # 前 10 条较早、后 10 条较晚；正类在时间上有意分布在不同位置。

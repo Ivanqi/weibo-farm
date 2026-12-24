@@ -161,7 +161,7 @@
 | 早期待核雷达 | 非热搜池新词/新组合、新颖度、共同帖聚簇、shadow/alert（只出早期信号） | `scripts/early_watch.py`、`config/early_watch.yaml` |
 | 早期线索核验 | 抽具体断言、本地事实/现场辟谣/附注/Bing 检索、证据档位、核查动作与统一 claim 卡 | `scripts/early_verify.py`、`src/early.py`、`src/livefact.py`、`src/websearch.py` |
 | 早期历史标签/回放 | factlib/复盘案例/核验单及已入库人工/盲审标签汇成标签集；按 as-of 逐窗回放，报告提前量/命中/漏检与覆盖限制 | `src/early_eval.py`、`scripts/early_labels.py`、`scripts/early_backtest.py`、`config/early_labels.yaml` |
-| 早期风险预测研究线 | 标签本体与就绪门槛、无偏盲审抽样/标注导入、prediction-time 严格 as-of 快照、factlib 标签 strict claim→mid 链接；门槛通过后跑离线简单基线（训练先验/数值/文本/组合 logistic）、替代切点/时间块 bootstrap 与 early_watch as-of 对照，不接生产（见 `docs/early_research.md`） | `src/early_research.py`、`src/early_link.py`、`src/early_baseline.py`、`scripts/early_research.py`、`scripts/early_baseline.py`、`config/early_research.yaml` |
+| 早期风险预测研究线 | 标签本体与就绪门槛、无偏盲审抽样/标注导入、prediction-time 严格 as-of 快照、factlib 标签 strict claim→mid 链接；门槛通过后跑离线简单基线（训练先验/数值/文本/组合 logistic）、替代切点/时间块 bootstrap、训练期时间交叉拟合 Platt 校准、弃权/固定预算核查曲线与 early_watch as-of 对照，不接生产（见 `docs/early_research.md`） | `src/early_research.py`、`src/early_link.py`、`src/early_baseline.py`、`scripts/early_research.py`、`scripts/early_baseline.py`、`config/early_research.yaml` |
 | 说法聚合与扩散 | 4-gram 聚类、跨天说法轨迹、转发边表、分层覆盖 | `src/claims.py`、`src/diffusion.py`、`scripts/claim_card.py` |
 | 级联动力学 | 高频采样 + Hawkes 参数拟合 + 未来转发预测 | `scripts/cascade_watch.py`、`src/hawkes.py`、`src/cascade.py` |
 | 舆情时序异常 | 按抓取时间分桶，稳健 z 与断档/补采识别 | `scripts/trend.py`、`src/opinion.py` |
@@ -170,7 +170,7 @@
 | 模型推理 | 18 个本地 BERT 小模型覆盖目标、抽象、态度、预设、意图、反讽等 | `src/*_model.py`、`src/*_clf.py`、`models/` |
 | 评测与回填 | 卡片历史兑现率、互动增量、人工标注与阈值审计 | `src/outcomes.py`、`scripts/backfill_outcomes.py`、`scripts/threshold_audit.py` |
 | 质量保障 | 单测、卡片核验、schema 字段、重复实现扫描、删除行审计 | `tests/`、`scripts/preflight.sh`、`scripts/card_verify.py` |
-| 脚本使用计数 | 继承 `ScriptUsageInterface` 后 `record_usage(n)`，进程内聚合、批量 `$inc` upsert 到 `monitor.script_usage`；写失败不影响脚本 | `src/script_usage.py`、`scripts/script_usage.py` |
+| 脚本使用计数 | `ScriptUsageInterface` 显式 `record_usage(n)`；`scripts/` 下 Python 入口由 sitecustomize 自动补计一次，shell 包装器由 `scripts/env.sh` 被 source 时补计（环境库 `env.sh` 自身不计）；进程内聚合、批量 `$inc` upsert 到 `monitor.script_usage`，写失败不影响脚本 | `src/script_usage.py`、`src/script_usage_auto.py`、`scripts/script_usage.py`、`scripts/env.sh` |
 
 ### 3.1 模型与规则如何协作
 
@@ -335,11 +335,11 @@ bash 数据标注/早期研究标注.sh --guide
 "$PY" -u -m scripts.early_research link-mids
 "$PY" -u -m scripts.early_research link-mids --write
 
-# 门槛通过后的离线基线：只读研究数据，报告 AP/ROC-AUC/Brier/P@K/替代切点/时间块 bootstrap/early_watch 对照（不接生产）
+# 门槛通过后的离线基线：只读研究数据，报告 AP/ROC-AUC/Brier/P@K、Platt 校准、弃权/预算、替代切点/时间块 bootstrap/early_watch 对照（不接生产）
 "$PY" -u -m scripts.early_baseline
 "$PY" -u -m scripts.early_baseline --no-radar
 
-# scripts/ 脚本使用次数（monitor.script_usage）
+# scripts/ 脚本使用次数（monitor.script_usage；入口自动计数，接口可显式 record_usage）
 "$PY" -u -m scripts.script_usage top --limit 20
 "$PY" -u -m scripts.script_usage get scripts/early_watch.py
 
@@ -382,7 +382,7 @@ weibo-farm/
 │   ├── claim_soft.py / claims.py / cohort.py  说法与账号批次
 │   ├── evidence/             证据卡渲染器、pipeline、词表、模板
 │   ├── mongo_store.py / times.py / safe.py    存储与基础语义
-│   ├── script_usage.py / early_*.py           脚本使用计数与研究线
+│   ├── script_usage.py / script_usage_auto.py / early_*.py   脚本使用计数与研究线
 │   └── *_clf.py / *_model.py 本地模型推理封装
 ├── config/                   monitor.yaml / nonhot.yaml / hot_claim.yaml / early_watch.yaml / early_labels.yaml / early_research.yaml / endpoints.yaml 等配置
 ├── scripts/
@@ -392,6 +392,7 @@ weibo-farm/
 │   ├── spam_publish.py / post_slot.py / md_image.py
 │   ├── daemons.sh / preflight.sh / card_verify.py
 │   └── ...（共 479 个脚本）
+├── sitecustomize.py          Python 入口自动补计 scripts 使用次数
 ├── tests/                    149 个测试文件（顶层函数式测试）
 ├── docs/                     方法论、阈值、规则、复盘、schema
 ├── data/                     运行态数据、日志、缓存（部分忽略）

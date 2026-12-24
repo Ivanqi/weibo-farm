@@ -42,6 +42,7 @@ _SCRIPTS = (_ROOT / "scripts").resolve()
 _LOCK = threading.RLock()
 _PENDING: dict[str, dict] = {}
 _PENDING_TOTAL = 0
+_RECORDED: set[str] = set()
 
 
 def normalize_script(value: str) -> str:
@@ -142,10 +143,38 @@ def record_script_usage(script: str, count: int = 1, *, module: str = "",
     }
     with _LOCK:
         _merge_pending_locked(rec)
+        _RECORDED.add(sid)
         total = _PENDING_TOTAL
     if flush or total >= _threshold(flush_threshold):
         flush_usage(db=db)
     return count
+
+
+def auto_record_usage(script: str, *, module: str = "", db=None) -> int:
+    """自动钩子使用：一个进程只补记一次，显式 ``record_usage`` 已记时不加倍。"""
+    sid = normalize_script(script)
+    with _LOCK:
+        if sid in _RECORDED:
+            return 0
+    return record_script_usage(sid, 1, module=module, db=db, flush=True)
+
+
+def record_shell_entry(script: str, *, db=None) -> int:
+    """记一次 shell 入口使用（由 ``scripts/env.sh`` 在脚本 source 时调用）。
+
+    只接受项目 ``scripts/`` 下的 ``.sh`` 文件；``env.sh`` 是环境库，不计数。
+    无效路径或 ``WF_USAGE_DISABLE=1`` 时静默返回 0；真实写库失败由
+    ``flush_usage`` 留痕和回滚，不向调用方抛出。
+    """
+    if os.environ.get("WF_USAGE_DISABLE") == "1":
+        return 0
+    try:
+        sid = normalize_script(script)
+    except ValueError:
+        return 0
+    if not sid.endswith(".sh") or sid == "scripts/env.sh":
+        return 0
+    return record_script_usage(sid, 1, module="shell", db=db, flush=True)
 
 
 def flush_usage(db=None) -> int:
@@ -243,6 +272,7 @@ def _reset_pending() -> None:
     global _PENDING_TOTAL
     with _LOCK:
         _PENDING.clear()
+        _RECORDED.clear()
         _PENDING_TOTAL = 0
 
 
