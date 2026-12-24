@@ -102,6 +102,10 @@ DEFAULT_CONFIG = {
         "l2": 0.1,
         "steps": 800,
         "lr": 0.5,
+        "rolling_train_fracs": [0.5, 0.6, 0.8],
+        "bootstrap_reps": 200,
+        "bootstrap_blocks": 10,
+        "bootstrap_seed": 20261224,
     },
 }
 

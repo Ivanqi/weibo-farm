@@ -14,7 +14,8 @@
 - 只做标签本体、数据就绪度、无偏盲审抽样/人工标注、prediction-time 快照；门槛通过后增加离线首轮简单基线（按时间外切分），不接生产；
 - 门槛未过时不跑基线、不产出“谣言概率”；离线基线也不改生产告警/发布；
 - 研究写入只在 `monitor.early_audit_samples`、`monitor.early_labels`（仅人工/盲审标注）、
-  `monitor.early_research_snapshots`；
+  `monitor.early_research_snapshots` 与 `monitor.early_label_links`（事实库标签的严格
+  claim→mid 链接）；
 - 门槛是研究规划值，未在数据上校准，不是生产阈值。
 
 ## 标签本体
@@ -100,6 +101,22 @@ Mongo 读取的 naive BSON datetime 按 UTC 解释（`_bson_ts`），不能用 `
 把它当成北京时间。帖子未抓到、晚于 as_of 或缺失必需字段时返回 `unavailable` 并给出原因，
 不伪装成“0 条”；输出列出抓取时间、未来记录丢弃数、截断标志和 `data_cut`。
 
+## factlib 标签到帖子 mid 的严格链接
+
+`src/early_link.py::link_labels` 只处理 `source_type=factlib`、结论可判别（不实/误导/属实）且缺
+`mid` 的标签。它复用生产 `FactBase.check`（含 `crosslang.expand_patterns` 的别名扩展、辟谣/澄清
+过滤、严格匹配与软匹配区分），先用 `wrong_patterns` 的 `$or` 正则缩小 posts 候选，再只接受
+`matched` 不含“软匹配”的严格命中。链接还必须满足 `pub_ts <= fetched_at < label_at`；同一标签
+有多个严格命中取最早抓取的帖子。软匹配只进 `soft_candidates`，不自动 accepted。
+
+接受或待审的链接写入 `monitor.early_label_links`，格式保留 `label_id/claim_id/term/mid/matched/
+accepted/reason/post_pub_ts/post_fetched_at/label_at/source/note/linked_at`。默认 `link-mids`
+只预览；`--write` 只保存 accepted 链接（软匹配与拒绝项留在 JSON 输出供复核）。`build_dataset`
+在标签缺 mid 时回退读取 accepted link，并仍要求 `at_ts=fetched_at < label_at`。
+
+实测（2026-12-25，当前库）：120 条 factlib 标签中 120 条可链接、33 个候选帖、严格命中 0、
+软匹配 0、接受 0。高置信 claim→mid 仍是最大覆盖缺口；不能把软匹配或未过滤的辟谣帖冒充正例。
+
 ## 2026-12-24 首轮简单基线（门槛通过后）
 
 `src/early_baseline.py` 只在 readiness 为 `ready_for_baseline` 时运行。数据与结果：
@@ -123,6 +140,24 @@ Mongo 读取的 naive BSON datetime 按 UTC 解释（`_bson_ts`），不能用 `
 文本模型在训练集 AP=1.000 明显过拟合，且未与 `early_watch` 生产排序比较。不能据此说
 “模型能预测谣言”，也不能发布任何概率或接生产。完整输出在 `data/early_baseline.md`/
 `data/early_baseline.json`（运行产物，不入库）。
+
+## 2026-12-25 稳健性、雷达对照与第二轮盲审
+
+- 重新按 readiness（仍为 `ready_for_baseline`）跑 `scripts.early_baseline`：140 条快照
+  （21 正 / 119 负）不变，122 条 factlib/case 仍因无 mid 跳过。
+- 主切点（70%/30%）组合模型 AP=0.527、Brier=0.112；替代切点（训练比例 0.5/0.6/0.8）组合 AP
+  分别为 0.206、0.257、0.226，测试正类分别为 13/10/4，说明结果对切点敏感，且这些测试区间
+  彼此重叠，只是同一样本内的敏感性检查，不是独立复现。
+- 测试集 10 个时间块、200 次 bootstrap 的 95% 区间：组合 AP 0.142–0.891、ROC-AUC 0.415–0.969、
+  Brier 0.056–0.166、P@10 0.098–0.600；区间仍然很宽。
+- `early_watch` 同口径 as-of 对照（按每个唯一 `at_ts` 回放 `discover`）：140 条样本、115 个时点，
+  命中雷达候选 0 条（覆盖率 0.000），警报 0，AP 0.150（等于样本正类比例）、ROC-AUC 0.500。
+  early_watch 只扫描 nonhot 来源，而盲审样本还含 seed/realtime/repost 等；本次覆盖为 0，
+  不能据此判断雷达排序优劣，也不能把 AP=0.150 当作雷达负向能力证据。
+- 盲审第二轮：抽样窗口 2026-12-23 19:35–2026-12-24 19:35，seed=20261224、n=200，
+  扫描 13786、合格 10099、短正文丢弃 3687、`selection_prob=0.019804`，写入
+  `monitor.early_audit_samples` 200 条（累计 400；已标仍 200）；待标模板导出为
+  `data/early_audit_template_round2.jsonl`，保持 pending，不自动填写结论。
 
 ## 2026-12-23 首轮运行记录（历史）
 
@@ -166,18 +201,26 @@ bash 数据标注/早期研究标注.sh --guide
 "$PY" -u -m scripts.early_research snapshot --mid 5378461332146461 \
   --at "2026-12-23 19:35" --write
 
+# factlib 标签→帖子 mid 的严格链接（默认只预览；--write 只保存 accepted）
+"$PY" -u -m scripts.early_research link-mids
+"$PY" -u -m scripts.early_research link-mids --write
+
 # 门槛通过后的离线首轮基线（只读研究数据，输出本地 JSON/MD/JSONL，不接生产）
 "$PY" -u -m scripts.early_baseline
+# 不加 early_watch 对照（只跑模型与稳健性）
+"$PY" -u -m scripts.early_baseline --no-radar
 ```
 
 ## 门槛通过后的下一步
 
 首轮简单基线已经跑通（见上节）；下一步仍不接生产：
 
-1. 扩大独立盲审样本、补 factlib 的 claim→mid 对应，并在多个抓取窗口重复；当前 140 条快照、测试 6 个正类不足以定论；
-2. 在相同 prediction-time 数据上对比 `early_watch` 现有排序、词面规则与训练先验，报告 AP/ROC-AUC/Brier/校准、
-   Precision@K/Recall、提前量、标签覆盖、抽样权重与误报/核查成本；
-3. 用事件级/时间块 bootstrap 或重复切分报告区间，明确标签延迟、缺失画像、样本量小等限制；
+1. 第二轮 200 条盲审样本已抽样待标；标注并导入后再扩到更多抓取窗口。factlib 的
+   claim→mid 严格链接当前 0 条，需要人工/外部来源补足（不得用软匹配凑数）；
+2. 当前 `early_watch` 同口径对照覆盖率 0，不能评价其排序；后续需单独构造能从雷达候选
+   回查到原帖的评估集，或改善来源覆盖后再比较，并报告误报/核查成本；
+3. 已实现替代切点与时间块 bootstrap，但同一批样本内区间仍很宽（AP 0.142–0.891），
+   需要跨窗口/跨事件 holdout 与充足测试正类后才能判断稳定性；
 4. 只有校准、时间外覆盖和 shadow 评审都通过，才讨论任何生产接入；在此之前不发布模型分数，也不改 claim 卡。
 
 如果多轮后仍无法获得足够阴性/盲审标签，或时间外指标不优于简单基线，应停止这条研究线，

@@ -20,6 +20,7 @@ import numpy as np
 
 from src import early_research as ER
 from src import early_eval as EE
+from src import early_link as EL
 from src import times as T
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -317,6 +318,7 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
     unknown = 0
     decision = 0
     with_mid = 0
+    linked_mid = 0
 
     for lab in labels or []:
         outcome = ER.normalize_outcome(lab.get("outcome"))
@@ -327,6 +329,11 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
         decision += 1
         mid = str(lab.get("mid") or
                   ER._resolve_mid(db, str(lab.get("claim_id") or "")) or "")
+        if not mid:
+            link_id = str(lab.get("label_id") or lab.get("_id") or "")
+            mid = EL.linked_mid(db, link_id)
+            if mid:
+                linked_mid += 1
         if not mid:
             skip["no_mid"] += 1
             continue
@@ -367,6 +374,7 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
             "outcome": outcome,
             "y": 1 if cls == "positive" else 0,
             "source_type": str(lab.get("source_type") or ""),
+            "post_src": str((snap.get("post") or {}).get("src") or ""),
             "term": str(lab.get("term") or ""),
             "selection_prob": _num(lab.get("selection_prob")),
             "at_ts": float(fetched),
@@ -383,6 +391,7 @@ def build_dataset(db, labels, *, cfg=None, log=print) -> dict:
         "decision_labels": decision,
         "unknown_excluded": unknown,
         "with_mid": with_mid,
+        "linked_mid": linked_mid,
         "snapshots_ok": len(rows),
         "skipped": dict(skip),
         "positive": sum(1 for r in rows if r["y"] == 1),
@@ -413,12 +422,8 @@ def _split_rows(rows, train_frac: float):
     return train, test, cut
 
 
-def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
-             log=print) -> dict:
-    base = _baseline_cfg(cfg)
-    train, test, cut = _split_rows(rows, base["train_frac"])
-    if not train or not test:
-        raise ValueError("基线至少需要训练/测试各一条快照")
+def _fit_models(train, test, base):
+    """在一个已按时间切好的 train/test 上拟合四个模型，返回预测与指标。"""
     ytr = np.asarray([r["y"] for r in train], dtype=float)
     yte = np.asarray([r["y"] for r in test], dtype=float)
     log_base = float((ytr.sum() + 0.5) / (len(ytr) + 1.0))
@@ -469,6 +474,86 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
             "test_metrics": metrics(yte, pc_te),
         },
     }
+    return {"models": models, "ytr": ytr, "yte": yte, "pc_te": pc_te}
+
+
+def _time_blocks(rows, n_blocks: int):
+    """按 at_ts 的唯一时间顺序分连续块；同一秒的帖子不拆到两个块。"""
+    times = sorted({round(float(r["at_ts"]), 6) for r in rows})
+    if not times:
+        return np.zeros(0, dtype=int), 0, 0
+    nb = max(1, min(int(n_blocks), len(times)))
+    mapping = {
+        t: min(nb - 1, int(i * nb / len(times)))
+        for i, t in enumerate(times)
+    }
+    ids = np.asarray(
+        [mapping[round(float(r["at_ts"]), 6)] for r in rows], dtype=int)
+    return ids, nb, len(times)
+
+
+def _bootstrap_intervals(rows, y, p, base) -> dict:
+    """固定模型，只对测试集按时间块重采样；不重新训练、不宣称因果不确定性。"""
+    ids, nb, n_times = _time_blocks(rows, int(base.get("bootstrap_blocks", 10)))
+    reps = max(0, int(base.get("bootstrap_reps", 200)))
+    keys = ("ap", "roc_auc", "brier", "log_loss", "ece_10",
+            "precision_at_10", "recall_at_10")
+    point = metrics(y, p)
+    out = {
+        "requested_blocks": int(base.get("bootstrap_blocks", 10)),
+        "blocks": nb, "unique_times": n_times, "reps": reps,
+        "valid_reps": 0, "fields": {}, "warnings": [],
+    }
+    if reps <= 0 or nb <= 0:
+        out["warnings"].append("bootstrap 未执行（reps=0 或无时间块）")
+        return out
+    block_indices = [np.where(ids == b)[0] for b in range(nb)]
+    block_indices = [x for x in block_indices if len(x)]
+    if not block_indices:
+        out["warnings"].append("bootstrap 未执行（没有可用时间块）")
+        return out
+    yy = np.asarray(y, dtype=float)
+    pp = np.asarray(p, dtype=float)
+    vals = {k: [] for k in keys}
+    rng = np.random.default_rng(int(base.get("bootstrap_seed", 0)))
+    for _ in range(reps):
+        pick = rng.integers(0, len(block_indices), size=len(block_indices))
+        idx = np.concatenate([block_indices[int(b)] for b in pick])
+        if len(idx) == 0:
+            continue
+        yb = yy[idx]
+        if len(np.unique(yb)) < 2:
+            continue
+        m = metrics(yb, pp[idx])
+        for k in keys:
+            if m.get(k) is not None:
+                vals[k].append(float(m[k]))
+    out["valid_reps"] = len(vals["brier"])
+    for k in keys:
+        arr = np.asarray(vals[k], dtype=float)
+        out["fields"][k] = {
+            "point": point.get(k),
+            "ci_low": float(np.percentile(arr, 2.5)) if len(arr) else None,
+            "ci_high": float(np.percentile(arr, 97.5)) if len(arr) else None,
+            "n": int(len(arr)),
+        }
+    if len(block_indices) < 5:
+        out["warnings"].append("时间块只有 %d 个，bootstrap 区间不稳定" % len(block_indices))
+    if out["valid_reps"] < max(20, reps // 4):
+        out["warnings"].append("有效 bootstrap 重采样仅 %d/%d" % (
+            out["valid_reps"], reps))
+    return out
+
+
+def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
+             log=print) -> dict:
+    base = _baseline_cfg(cfg)
+    train, test, cut = _split_rows(rows, base["train_frac"])
+    if not train or not test:
+        raise ValueError("基线至少需要训练/测试各一条快照")
+    main_fit = _fit_models(train, test, base)
+    models = main_fit["models"]
+    ytr, yte = main_fit["ytr"], main_fit["yte"]
     split = {
         "train_n": len(train), "test_n": len(test),
         "train_positive": int(ytr.sum()), "test_positive": int(yte.sum()),
@@ -480,6 +565,33 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
         "test_min_ts": float(test[0]["at_ts"]),
         "test_max_ts": float(test[-1]["at_ts"]),
     }
+
+    rolling = []
+    for frac in base.get("rolling_train_fracs") or []:
+        try:
+            f = float(frac)
+        except (TypeError, ValueError):
+            rolling.append({"train_frac": frac, "status": "invalid_frac"})
+            continue
+        rtr, rte, rcut = _split_rows(rows, f)
+        if not rtr or not rte:
+            rolling.append({"train_frac": f, "status": "empty_split"})
+            continue
+        fit = _fit_models(rtr, rte, base)
+        rolling.append({
+            "train_frac": f,
+            "status": "ok",
+            "cut_ts": rcut,
+            "train_n": len(rtr), "test_n": len(rte),
+            "train_positive": int(fit["ytr"].sum()),
+            "test_positive": int(fit["yte"].sum()),
+            "models": {
+                k: v["test_metrics"] for k, v in fit["models"].items()
+            },
+        })
+
+    boot = _bootstrap_intervals(
+        test, yte, main_fit["pc_te"], base)
     doc = {
         "generated_at": T.now(),
         "stage": "exploratory_baseline",
@@ -488,12 +600,20 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
         "split": split,
         "config": base,
         "models": models,
+        "rolling": {
+            "note": "替代切点是在同一样本内的敏感性分析；测试区间相互重叠，不是独立复现。",
+            "splits": rolling,
+        },
+        "bootstrap": {
+            "note": "固定模型，只对测试集按连续时间块有放回重采样；区间描述样本内时间块敏感性，不是生产置信区间。",
+            **boot,
+        },
         "limitations": [
-            "当前只有 200 条盲审样本中的 140 条可判别标签进入有 mid 的快照；factlib/复盘案例 122 条没有 mid，未进入本基线。",
+            "只有当前抓取窗口的盲审样本可进入有 mid 的 prediction-time 快照；factlib/复盘案例多数没有 mid。链接只在严格 FactBase 命中且 fetched_at < label_at 时接受。",
             "标签集来自一个抓取窗口的抽样，且含事后人工/文件标注；不能把它当生产总体发生率。",
-            "时间切分只有一次（训练前 70%、测试后 30%），测试正类很少，指标方差高。",
+            "替代切点与时间块 bootstrap 都发生在同一批样本内，不是跨抓取窗口、跨事件或独立复现；测试正类少，区间不稳定。",
             "特征是首次抓取时点可见的帖子与互动快照；账号画像与传播链缺失时用中位数/缺失指示处理。",
-            "这是研究线首轮基线，未与 early_watch 生产排序、也未做多窗口重采样校准，不能据此上线。",
+            "当前仍未做事件级 holdout、抽样权重校正或校准评审，不能据此上线。",
         ],
     }
     if log:
@@ -503,6 +623,135 @@ def evaluate(rows, *, cfg=None, dataset_stats: dict | None = None,
             ("%.3f" % test_m["ap"]) if test_m.get("ap") is not None else "—",
             ("%.3f" % test_m["brier"]) if test_m.get("brier") is not None else "—"))
     return doc
+
+
+def compare_early_watch(db, rows, *, cfg=None, discover_fn=None,
+                        log=print) -> dict:
+    """在相同 as-of 数据集上对比 early_watch 候选排序；只做覆盖/排序，不做校准。"""
+    from scripts import early_watch as EW
+    ew_cfg = EW.load_config()
+    discover = discover_fn or EW.discover
+    window_s = float(ew_cfg["window_s"])
+    background_s = float(ew_cfg["background_s"])
+    groups: dict[float, list[dict]] = {}
+    for row in rows or []:
+        if isinstance(row, dict) and row.get("mid"):
+            groups.setdefault(float(row["at_ts"]), []).append(row)
+    predictions: list[dict] = []
+    times = sorted(groups)
+    for i, at_ts in enumerate(times, 1):
+        clusters, stats = discover(
+            db, now=at_ts, since=at_ts - window_s,
+            bg_since=at_ts - background_s,
+            min_uids=int(ew_cfg["min_uids"]), min_posts=int(ew_cfg["min_posts"]),
+            novelty=float(ew_cfg["novelty"]), max_posts=int(ew_cfg["max_posts"]),
+            max_candidates=int(ew_cfg["max_candidates"]), asof=at_ts,
+            log=lambda *a, **k: None,
+        )
+        mid_best: dict[str, tuple[float, int, str]] = {}
+        for rank, c in enumerate(clusters or [], 1):
+            score = float(c.get("score") or 0.0)
+            term = str(c.get("term") or "")
+            for mid in c.get("mids") or []:
+                mid = str(mid)
+                old = mid_best.get(mid)
+                if old is None or score > old[0] or (
+                        score == old[0] and rank < old[1]):
+                    mid_best[mid] = (score, rank, term)
+        for row in groups[at_ts]:
+            mid = str(row.get("mid") or "")
+            hit = mid_best.get(mid)
+            predictions.append({
+                "id": str(row.get("id") or mid),
+                "mid": mid,
+                "y": int(row.get("y") or 0),
+                "score": float(hit[0]) if hit else 0.0,
+                "covered": bool(hit),
+                "radar_rank": int(hit[1]) if hit else None,
+                "radar_term": str(hit[2]) if hit else "",
+            })
+        if log and (i == 1 or i == len(times) or i % 10 == 0):
+            log("early_watch 对照：%d/%d 个时点" % (i, len(times)))
+    predictions.sort(key=lambda r: r["id"])
+
+    y = np.asarray([r["y"] for r in predictions], dtype=float)
+    score = np.asarray([r["score"] for r in predictions], dtype=float)
+    covered = np.asarray([r["covered"] for r in predictions], dtype=bool)
+    n = len(predictions)
+    y_pos = y == 1
+    y_neg = y == 0
+    alerts = sorted(
+        [r for r in predictions if r["covered"]],
+        key=lambda r: (-r["score"], r["radar_rank"] or 10 ** 9, r["id"]))
+    alert_n = len(alerts)
+
+    def _cov(mask):
+        total = int(mask.sum())
+        hit = int((mask & covered).sum())
+        return {"n": total, "covered": hit,
+                "coverage": float(hit) / total if total else None}
+
+    def _alert_k(k: int) -> dict:
+        top = alerts[:int(k)]
+        tp = int(sum(r["y"] for r in top))
+        fp = len(top) - tp
+        total_pos = int(y.sum())
+        return {
+            "k": int(k), "n": len(top), "shortfall": max(0, int(k) - len(top)),
+            "true_positive": tp, "false_positive": fp,
+            "precision": float(tp) / len(top) if top else None,
+            "recall": float(tp) / total_pos if total_pos else None,
+        }
+
+    by_source: dict[str, dict] = {}
+    source_of = {
+        str(r.get("id") or r.get("mid") or ""): str(r.get("post_src") or "")
+        for r in (rows or []) if isinstance(r, dict)
+    }
+    for pred in predictions:
+        src = source_of.get(pred["id"], "") or "未知"
+        s = by_source.setdefault(src, {"n": 0, "covered": 0, "positive": 0,
+                                       "positive_covered": 0})
+        s["n"] += 1
+        s["covered"] += int(pred["covered"])
+        s["positive"] += int(pred["y"])
+        s["positive_covered"] += int(pred["covered"] and pred["y"])
+
+    out = {
+        "generated_at": T.now(),
+        "stage": "early_watch_comparison",
+        "n": n,
+        "timepoints": len(times),
+        "window_s": window_s, "background_s": background_s,
+        "alerts_n": alert_n,
+        "coverage": _cov(np.ones(n, dtype=bool)) if n else {},
+        "positive_coverage": _cov(y_pos),
+        "negative_coverage": _cov(y_neg),
+        "ranking": {
+            "ap": _average_precision(y, score),
+            "roc_auc": _roc_auc(y, score),
+        },
+        "top_alerts": {
+            "5": _alert_k(5), "10": _alert_k(10),
+        },
+        "by_source": by_source,
+        "predictions": predictions,
+        "warnings": [
+            "early_watch 候选分是排序分，不是校准概率；本对照只统计来源覆盖、排序与 top-k 误报，不计算 Brier。",
+            "early_watch 只扫描 nonhot_account/nonhot_word/nonhot_hashtag 来源；其他来源的盲审帖自然没有雷达分，覆盖率必须与排序指标一起看。",
+        ],
+    }
+    if alert_n == 0:
+        out["warnings"].append("样本没有命中 early_watch 候选；无法据此判断雷达排序优劣。")
+    if n and covered.mean() < 0.2:
+        out["warnings"].append("雷达仅覆盖 %.1f%% 的样本，排序指标代表性有限。" % (
+            100.0 * float(covered.mean())))
+    if log:
+        log("early_watch 对照：样本 %d，覆盖 %d，警报 %d，AP=%s" % (
+            n, int(covered.sum()), alert_n,
+            ("%.3f" % out["ranking"]["ap"])
+            if out["ranking"].get("ap") is not None else "—"))
+    return out
 
 
 def _fmt(v, digits: int = 3) -> str:
@@ -606,6 +855,88 @@ def render_report(doc: dict) -> str:
         m = ((doc.get("models") or {}).get(key) or {}).get("train_metrics") or {}
         lines.append("| %s | %s | %s |" % (
             label, _fmt(m.get("ap")), _fmt(m.get("brier"))))
+    rolling = (doc.get("rolling") or {}).get("splits") or []
+    if rolling:
+        lines += [
+            "",
+            "## 替代时间切点（敏感性）",
+            "",
+            "| 训练比例 | train/test | 测试正类 | 训练先验 AP | 数值 AP | 文本 AP | 组合 AP | 组合 Brier |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for item in rolling:
+            if item.get("status") != "ok":
+                lines.append("| %s | — | — | — | — | — | — | — |" % item.get("train_frac"))
+                continue
+            mm = item.get("models") or {}
+            def _m(key, field):
+                return (((mm.get(key) or {}).get(field)))
+            lines.append("| %s | %s/%s | %s | %s | %s | %s | %s | %s |" % (
+                item.get("train_frac"), item.get("train_n"), item.get("test_n"),
+                item.get("test_positive"),
+                _fmt(_m("prevalence", "ap")), _fmt(_m("numeric_logreg", "ap")),
+                _fmt(_m("text_char_ngram_logreg", "ap")),
+                _fmt(_m("combined_logreg", "ap")),
+                _fmt(_m("combined_logreg", "brier"))))
+        lines += ["", "这些切点的测试区间彼此重叠，只是切点敏感性，不是独立复现。"]
+
+    boot = doc.get("bootstrap") or {}
+    bf = boot.get("fields") or {}
+    if bf:
+        lines += [
+            "",
+            "## 时间块 bootstrap（固定模型；仅测试集）",
+            "",
+            "- 时间块 %s（请求 %s），重复 %s，有效重采样 %s" % (
+                boot.get("blocks"), boot.get("requested_blocks"),
+                boot.get("reps"), boot.get("valid_reps")),
+            "",
+            "| 指标 | 点估计 | 95%区间 |",
+            "|---|---:|---:|",
+        ]
+        for k, label in (
+            ("ap", "AP"), ("roc_auc", "ROC-AUC"), ("brier", "Brier"),
+            ("log_loss", "LogLoss"), ("ece_10", "ECE"), ("precision_at_10", "P@10"),
+            ("recall_at_10", "R@10"),
+        ):
+            f = bf.get(k) or {}
+            lines.append("| %s | %s | %s ~ %s |" % (
+                label, _fmt(f.get("point")), _fmt(f.get("ci_low")),
+                _fmt(f.get("ci_high"))))
+        for w in boot.get("warnings") or []:
+            lines.append("- 注意：%s" % w)
+
+    radar = doc.get("radar") or {}
+    if radar:
+        cov = radar.get("coverage") or {}
+        lines += [
+            "",
+            "## early_watch 同口径对照（全样本）",
+            "",
+            "- 样本 %s，时点 %s；命中雷达候选 %s（覆盖 %s）" % (
+                radar.get("n"), radar.get("timepoints"), cov.get("covered"),
+                _fmt(cov.get("coverage"))),
+            "- 正类覆盖 %s；阴性覆盖 %s；警报数 %s；AP %s；ROC-AUC %s" % (
+                _fmt((radar.get("positive_coverage") or {}).get("coverage")),
+                _fmt((radar.get("negative_coverage") or {}).get("coverage")),
+                radar.get("alerts_n"), _fmt((radar.get("ranking") or {}).get("ap")),
+                _fmt((radar.get("ranking") or {}).get("roc_auc"))),
+        ]
+        top = radar.get("top_alerts") or {}
+        for k in ("5", "10"):
+            a = top.get(k) or {}
+            lines.append("- top-%s 警报：n=%s（缺 %s），TP=%s / FP=%s，precision=%s，recall=%s" % (
+                k, a.get("n"), a.get("shortfall"), a.get("true_positive"),
+                a.get("false_positive"), _fmt(a.get("precision")),
+                _fmt(a.get("recall"))))
+        src = radar.get("by_source") or {}
+        if src:
+            lines.append("- 来源覆盖：" + "；".join(
+                "%s %s/%s" % (k, v.get("covered", 0), v.get("n", 0))
+                for k, v in sorted(src.items())))
+        for w in radar.get("warnings") or []:
+            lines.append("- 注意：%s" % w)
+
     lines += ["", "## 局限", ""]
     for item in doc.get("limitations") or []:
         lines.append("- %s" % item)
@@ -634,6 +965,8 @@ def run_baseline(db, *, config_path: str | Path | None = None,
                  json_out: str | Path | None = None,
                  md_out: str | Path | None = None,
                  dataset_out: str | Path | None = None,
+                 compare_radar: bool = True,
+                 discover_fn=None,
                  log=print) -> dict:
     """从数据库标签到报告的一条龙入口（CLI 与测试共用）。"""
     cfg = ER.load_config(config_path or ER.CFG_PATH)
@@ -662,6 +995,9 @@ def run_baseline(db, *, config_path: str | Path | None = None,
         return doc
     dataset = build_dataset(db, labels, cfg=cfg, log=log)
     doc = evaluate(dataset["rows"], cfg=cfg, dataset_stats=dataset["stats"], log=log)
+    if compare_radar:
+        doc["radar"] = compare_early_watch(
+            db, dataset["rows"], cfg=cfg, discover_fn=discover_fn, log=log)
     doc["readiness"] = {
         "stage": ready.get("stage"),
         "ready": True,

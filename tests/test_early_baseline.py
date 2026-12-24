@@ -124,6 +124,89 @@ def test_tfidf_and_logistic_use_training_only_and_rank_signal():
     assert p[0] < 0.5 < p[2]
 
 
+def test_build_dataset_uses_accepted_link_when_label_has_no_mid():
+    db = _DB({
+        "posts": [
+            {"mid": "m1", "uid": "u1", "text": "事实断言正文", "when_ts": 100.0,
+             "fetched_at": 110.0, "src": "nonhot_word"},
+        ],
+        "early_label_links": [
+            {"_id": "fact1", "label_id": "fact1", "mid": "m1", "accepted": True},
+        ],
+    })
+    labels = [{
+        "label_id": "fact1", "claim_id": "fact1",
+        "outcome": "refuted", "source_type": "factlib", "label_at": 200.0,
+        "term": "甲", "text": "x",
+    }]
+    doc = EB.build_dataset(db, labels, cfg=ER.load_config(), log=None)
+    assert doc["stats"]["linked_mid"] == 1
+    assert [r["mid"] for r in doc["rows"]] == ["m1"]
+    assert doc["rows"][0]["post_src"] == "nonhot_word"
+
+
+def test_evaluate_reports_rolling_splits_and_block_bootstrap():
+    rows = []
+    for i in range(20):
+        rows.append({
+            "id": "b%02d" % i, "mid": "bm%d" % i, "claim_id": "post:bm%d" % i,
+            "y": 1 if i % 3 == 0 else 0, "outcome": "refuted" if i % 3 == 0 else "confirmed",
+            "source_type": "audit", "term": "t", "at_ts": 1000.0 + i * 100.0,
+            "pub_ts": 900.0 + i * 100.0, "label_at": 5000.0,
+            "text": ("突发紧急叫停" if i % 3 == 0 else "正常发布") + str(i),
+            "features": {"age_s": 100.0, "post_likes": i, "followers": 1000},
+            "post_src": "nonhot_word",
+        })
+    cfg = ER.load_config()
+    cfg["baseline"].update({
+        "steps": 40, "text_min_df": 1, "text_max_features": 30,
+        "rolling_train_fracs": [0.5, 0.6, 0.8],
+        "bootstrap_reps": 60, "bootstrap_blocks": 5, "bootstrap_seed": 7,
+    })
+    doc = EB.evaluate(rows, cfg=cfg, dataset_stats={"snapshots_ok": len(rows)}, log=None)
+    splits = doc["rolling"]["splits"]
+    assert [x.get("train_frac") for x in splits] == [0.5, 0.6, 0.8]
+    assert all(x.get("status") == "ok" for x in splits)
+    assert all(x["train_n"] > 0 and x["test_n"] > 0 for x in splits)
+    for x in splits:
+        assert set(x["models"]) == {"prevalence", "numeric_logreg",
+                                    "text_char_ngram_logreg", "combined_logreg"}
+    boot = doc["bootstrap"]
+    assert boot["blocks"] == 5 and boot["reps"] == 60
+    assert "ap" in boot["fields"] and "ci_low" in boot["fields"]["ap"]
+    md = EB.render_report(doc)
+    assert "替代时间切点" in md and "时间块 bootstrap" in md
+
+
+def test_compare_early_watch_coverage_and_alerts():
+    rows = [
+        {"id": "a", "mid": "m1", "y": 1, "at_ts": 100.0, "post_src": "nonhot_word"},
+        {"id": "b", "mid": "m2", "y": 0, "at_ts": 110.0, "post_src": "seed"},
+        {"id": "c", "mid": "m3", "y": 0, "at_ts": 110.0, "post_src": "nonhot_word"},
+    ]
+
+    def fake_discover(db, **kwargs):
+        return ([
+            {"term": "甲", "score": 9.0, "mids": ["m1"]},
+            {"term": "乙", "score": 3.0, "mids": ["m3"]},
+        ], {})
+
+    doc = EB.compare_early_watch(db=None, rows=rows, discover_fn=fake_discover,
+                                 log=None)
+    assert doc["n"] == 3
+    assert doc["alerts_n"] == 2
+    assert doc["coverage"]["covered"] == 2
+    assert doc["positive_coverage"]["covered"] == 1
+    assert doc["negative_coverage"]["covered"] == 1
+    assert doc["by_source"]["seed"]["covered"] == 0
+    assert doc["top_alerts"]["5"]["n"] == 2
+    assert doc["top_alerts"]["5"]["true_positive"] == 1
+    assert doc["top_alerts"]["5"]["false_positive"] == 1
+    assert doc["ranking"]["ap"] is not None
+    md = EB.render_report({"stage": "exploratory_baseline", "radar": doc})
+    assert "early_watch 同口径对照" in md
+
+
 def test_evaluate_time_split_and_report_shape():
     rows = []
     # 前 10 条较早、后 10 条较晚；正类在时间上有意分布在不同位置。

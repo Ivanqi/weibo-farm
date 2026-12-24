@@ -1074,7 +1074,7 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
 1. **研究线与生产隔离**：`src/early_research.py` 只做标签、就绪度、盲审抽样/标注导入和预测时点快照；
    不输出生产谣言概率，不改 `early_watch` 候选、告警或 claim 卡，不读入 `early_verifications` 的生产
    结论当实时特征。研究写入只允许 `monitor.early_audit_samples`、`monitor.early_labels`、
-   `monitor.early_research_snapshots`。
+   `monitor.early_research_snapshots`、`monitor.early_label_links`。
 2. **标签本体**：正类只含 `refuted`/`misleading`，阴性只含 `confirmed`；`unverified`/
    `uncheckable` 及认不出的结论归 unknown，不能充当负例。每条标签保留可知时刻 `label_at`、
    `claim_id`、来源类型和来源链接；没有可知时刻的标签不进时间外回放。人工/盲审标签还须保留
@@ -1098,11 +1098,22 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    `docs/early_research.md`，研究门槛记录在 `docs/thresholds.md`。
 7. **基线的输入边界**：只有 `readiness` 为 `ready_for_baseline` 时才能调用
    `src/early_baseline.py`；只使用二分类可判别标签，未核实/不可核查不计入正负例。每条样本必须有
-   可解析的 mid；`at_ts` 取帖子首次抓取 `fetched_at`，且要求 `fetched_at < label_at`（否则视为
-   标签泄漏并跳过）。特征只来自 `snapshot_claim` 的 as-of 快照；标签的 `outcome/source_url/note/
-   claim` 不得作为特征。跳过原因（no_mid、fetch_after_label 等）必须留下计数。
+   可解析的 mid（标签自带、`early_label_links` 的 accepted 链接或可解析 claim）；`at_ts` 取帖子
+   首次抓取 `fetched_at`，且要求 `fetched_at < label_at`（否则视为标签泄漏并跳过）。特征只来自
+   `snapshot_claim` 的 as-of 快照；标签的 `outcome/source_url/note/claim` 不得作为特征。跳过原因
+   （no_mid、fetch_after_label 等）必须留下计数。
 8. **基线的评估边界**：按预测时点排序做时间外切分；缺失值中位数、标准化、文本词表/IDF、
    TF-IDF 和 logistic 权重只能在训练侧拟合；必须报告样本量、正负例、切点和 AP/ROC-AUC/Brier/
-   校准/P@K/Recall 等指标，并写明单一窗口、小测试集、缺失画像、未与生产排序对照等限制。
-   首轮基线只证明流程可复现，不能据此上线或对外发布概率；单次切分结果不得包装成稳定能力。
+   校准/P@K/Recall 等指标，并写明单一窗口、小测试集、缺失画像、来源覆盖等限制。替代时间切点与
+   时间块 bootstrap 只是同一样本内的敏感性/区间，不能冒充独立复现或跨窗口外推。
+   基线只证明流程可复现，不能据此上线或对外发布概率；单次切分结果不得包装成稳定能力。
    CLI 只通过 `scripts/early_baseline.py` 运行，输出只到 `data/`，不写生产集合、不改 claim 卡。
+9. **事实库链接必须严格**：`src/early_link.py` 只处理 factlib 可判别标签，复用 `FactBase.check`
+   的辟谣过滤与严格/软匹配区分；只有严格命中且 `pub_ts <= fetched_at < label_at` 才能接受，取
+   最早抓取帖。软匹配只能列为待审候选，不得写入 accepted 或冒充 mid；`link-mids` 默认只预览，
+   `--write` 只保存 accepted 到 `monitor.early_label_links`。严格链接为 0 时须如实报告 0，
+   不得把 0 条包装成覆盖改善。
+10. **雷达对照与区间口径**：`compare_early_watch` 按每个唯一 `at_ts` 以 as-of 方式回放
+    `early_watch.discover`，用 cluster `mids` 对照样本；未覆盖记 0 并单列覆盖率、来源覆盖和
+    top-k 的 TP/FP/Recall。候选分是排序分，不是校准概率，不计算 Brier；覆盖率过低（如 0）时
+    不得判断雷达排序优劣。所有区间必须注明是固定模型、仅测试集、同窗口时间块 bootstrap。

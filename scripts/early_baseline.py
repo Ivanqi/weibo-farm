@@ -24,10 +24,13 @@ def main(argv=None) -> int:
     ap.add_argument("--md-out", default=str(ER.ROOT / "data" / "early_baseline.md"))
     ap.add_argument("--dataset-out",
                     default=str(ER.ROOT / "data" / "early_baseline_dataset.jsonl"))
+    ap.add_argument("--no-radar", action="store_true",
+                    help="跳过 early_watch 同口径对照（调试/加速用）")
     args = ap.parse_args(argv)
     doc = EB.run_baseline(
         _open_db(), config_path=args.config, labels_config=args.labels_config,
-        json_out=args.out, md_out=args.md_out, dataset_out=args.dataset_out)
+        json_out=args.out, md_out=args.md_out, dataset_out=args.dataset_out,
+        compare_radar=not args.no_radar)
     if doc.get("stage") == "blocked_by_readiness":
         ready = doc.get("readiness") or {}
         print("基线未运行：readiness=%s；阻塞：%s" % (

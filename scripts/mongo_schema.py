@@ -112,6 +112,9 @@ COLL_DOC: dict[tuple[str, str], str] = {
     ("monitor", "early_research_snapshots"): "早期风险预测研究线的 prediction-time 快照：只读 as-of 之前已经发布且已经抓取的"
                                             "帖子/评论/转发边/画像/热度点；不是生产卡，也不用于自动定性；"
                                             "`scripts/early_research.py snapshot --write` 写。",
+    ("monitor", "early_label_links"): "研究线的 factlib 标签到帖子 mid 的严格链接：只接受 FactBase 严格命中且 "
+                                      "fetched_at < label_at；软匹配不入库，供 baseline 构造无未来泄漏快照。",
+
     ("monitor", "users"): "账号维表（慢变维）：uid → 最近一次核验到的粉丝数/微博数/发帖节奏/档位。"
                           "事实表 `posts` 里那份 `followers` 是采集时的快照，缺 24%；"
                           "判据要判断「这个号是不是低粉新号」时应以维表为准。"
@@ -755,6 +758,24 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "data_cut": "严格 as-of 可见性口径",
         "data_cut.as_of": "预测截点（unix）",
         "data_cut.rule": "严格 as-of 可见性规则说明",
+    },
+    ("monitor", "early_label_links"): {
+        "_id": "标签身份（label_id；同一标签覆盖写）",
+        "label_id": "被链接的 factlib 标签身份",
+        "claim_id": "标签的 claim_id（factlib 默认事实库 id）",
+        "term": "标签主体词",
+        "mid": "FactBase 严格命中并满足时间约束的帖子 mid",
+        "source_type": "链接来源（当前只接受 factlib）",
+        "matched": "FactBase 命中的原始片段（含严格/软匹配标识）",
+        "method": "接受方法（factlib_strict_regex）",
+        "accepted": "是否进入 baseline（软匹配/未来数据不进入）",
+        "reason": "拒绝/待审原因（软匹配候选有该字段）",
+        "post_pub_ts": "帖子发布时间（unix；必须 <= fetched_at）",
+        "post_fetched_at": "帖子抓取时间（unix；必须 < label_at）",
+        "label_at": "标签保守可知时刻（unix）",
+        "source": "链接产物集合",
+        "note": "审计说明",
+        "linked_at": "链接生成时刻（unix）",
     },
     ("rumor", "*"): {
         "term": "断言抽取口径（post=整帖前段 / sentence=句级断言）。2026-11-24 起默认 "

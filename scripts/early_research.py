@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from src import early_eval as EE
+from src import early_link as EL
 from src import early_research as ER
 from src import times as T
 from src.mongo_store import MongoStore, as_db, default_db, default_uri
@@ -142,6 +143,22 @@ def cmd_audit(args, db) -> int:
     return 0
 
 
+def cmd_link(args, db) -> int:
+    labels = EE.build_labels(db=db, cfg_path=args.labels_config)
+    doc = EL.link_labels(labels, db=db, log=lambda msg: print(msg))
+    written = EL.save_links(db, doc["links"]) if args.write else 0
+    jp = _dump(args.out, doc)
+    st = doc["stats"]
+    print("链接：factlib 标签 %d，目标 %d；扫描 %d 帖；接受 %d 条；软匹配 %d" % (
+        st["factlib_labels"], st["target_labels"], st["posts_scanned"],
+        st["accepted"], st["soft_hits"]))
+    print("丢弃：%s" % (st["rejected"] or "无"))
+    print("%s" % ("已写入 monitor.early_label_links：%d 条" % written if args.write
+                  else "只预览；加 --write 才写库"))
+    print("JSON：%s" % jp)
+    return 0
+
+
 def cmd_snapshot(args, db) -> int:
     if not args.mid and not args.claim_id:
         raise SystemExit("需要 --mid 或 --claim-id")
@@ -191,6 +208,13 @@ def main(argv=None) -> int:
     e.add_argument("--include-labeled", action="store_true",
                    help="连同已标注样本一起导出")
     e.set_defaults(func=cmd_audit_export)
+
+    k = sub.add_parser("link-mids", help="把 factlib 标签严格链到已抓取的帖子 mid")
+    k.add_argument("--labels-config", default=str(EE.DEFAULT_CFG))
+    k.add_argument("--write", action="store_true",
+                   help="写入 monitor.early_label_links（仅 accepted）")
+    k.add_argument("--out", default=str(ER.ROOT / "data" / "early_label_links.json"))
+    k.set_defaults(func=cmd_link)
 
     l = sub.add_parser("audit-label", help="导入人工盲审标注（JSON 数组或 JSONL）")
     l.add_argument("--input", required=True, help="已填写的标注 JSON/JSONL 文件")
