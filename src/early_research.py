@@ -95,6 +95,14 @@ DEFAULT_CONFIG = {
         "max_edges": 500,
         "text_chars": 600,
     },
+    "baseline": {
+        "train_frac": 0.7,
+        "text_min_df": 2,
+        "text_max_features": 1200,
+        "l2": 0.1,
+        "steps": 800,
+        "lr": 0.5,
+    },
 }
 
 
@@ -118,7 +126,7 @@ def load_config(path: str | Path = CFG_PATH) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("early_research 配置必须是映射：%s" % p)
     out = copy.deepcopy(DEFAULT_CONFIG)
-    for key in ("gates", "audit", "snapshot"):
+    for key in ("gates", "audit", "snapshot", "baseline"):
         got = raw.get(key)
         if isinstance(got, dict):
             out[key].update(got)
@@ -139,6 +147,7 @@ def label_summary(labels) -> dict:
     claim_ids: set[str] = set()
     label_ts: list[float] = []
     with_at = with_claim_id = with_url = 0
+    decision_total = decision_with_claim_id = decision_with_url = 0
     for x in rows:
         outcome = normalize_outcome(x.get("outcome"))
         cls = decision_class(outcome)
@@ -154,6 +163,12 @@ def label_summary(labels) -> dict:
             with_claim_id += 1
         if x.get("source_url"):
             with_url += 1
+        if cls in {"positive", "negative"}:
+            decision_total += 1
+            if x.get("claim_id"):
+                decision_with_claim_id += 1
+            if x.get("source_url"):
+                decision_with_url += 1
         ts = float(x.get("label_at") or 0.0)
         if ts > 0:
             with_at += 1
@@ -171,12 +186,17 @@ def label_summary(labels) -> dict:
         "n_unknown_outcome": by_outcome.get("unknown", 0),
         "n_distinct_terms": len(terms),
         "n_distinct_claim_ids": len(claim_ids),
+        "decision_total": decision_total,
         "with_label_at": with_at,
         "with_claim_id": with_claim_id,
         "with_source_url": with_url,
+        "decision_with_claim_id": decision_with_claim_id,
+        "decision_with_source_url": decision_with_url,
         "label_at_coverage": _ratio(with_at, total),
         "claim_id_coverage": _ratio(with_claim_id, total),
         "source_url_coverage": _ratio(with_url, total),
+        "decision_claim_id_coverage": _ratio(decision_with_claim_id, decision_total),
+        "decision_source_url_coverage": _ratio(decision_with_url, decision_total),
         "time_span_days": round(span_days, 2),
         "earliest_label_at": min(label_ts) if label_ts else 0.0,
         "latest_label_at": max(label_ts) if label_ts else 0.0,
@@ -224,10 +244,10 @@ def readiness(labels, samples=None, cfg=None, *, now: float | None = None,
               lab["time_span_days"], g["min_time_span_days"]),
         _gate("label_at_coverage", "标签可知时刻覆盖率",
               lab["label_at_coverage"], g["min_label_at_coverage"]),
-        _gate("claim_id_coverage", "标签 claim_id 覆盖率",
-              lab["claim_id_coverage"], g["min_claim_id_coverage"]),
-        _gate("source_url_coverage", "标签来源链接覆盖率",
-              lab["source_url_coverage"], g["min_source_url_coverage"]),
+        _gate("claim_id_coverage", "可判别标签（正/负类）claim_id 覆盖率",
+              lab["decision_claim_id_coverage"], g["min_claim_id_coverage"]),
+        _gate("source_url_coverage", "可判别标签（正/负类）来源链接覆盖率",
+              lab["decision_source_url_coverage"], g["min_source_url_coverage"]),
         _gate("audit_labeled", "无偏盲审样本已标注数",
               aud["labeled"], g["min_audit_labeled"]),
     ]
@@ -239,7 +259,7 @@ def readiness(labels, samples=None, cfg=None, *, now: float | None = None,
         recs.append("阴性标签仍不足，继续从已复盘/已核验案例补齐「属实」样本。")
     if lab["n_positive"] < g["min_positive"]:
         recs.append("正类标签不足：现有辟谣来源是便利样本，不能直接估计全网命中率。")
-    if lab["claim_id_coverage"] < g["min_claim_id_coverage"]:
+    if lab["decision_claim_id_coverage"] < g["min_claim_id_coverage"]:
         recs.append("给标签补 claim_id / claim→mid 对应，才能接到 prediction-time 快照。")
     if aud["labeled"] < g["min_audit_labeled"]:
         recs.append("先对 early_audit_samples 做盲法人工标注（随机抽样，不许只挑可疑帖）。")
@@ -264,6 +284,7 @@ def readiness(labels, samples=None, cfg=None, *, now: float | None = None,
             "门槛是研究规划值，没在早期标签集上做灵敏度/学习曲线校准；不是生产阈值。",
             "factlib/cases/verification 是便利样本，不是随机抽样；不能据此估计全网谣言率。",
             "未核实/不可核查单列为 unknown/删失；不计作负例，也不计作正例。",
+            "claim_id/来源链接覆盖率门槛只算正/负类可判别标签；unknown 标签允许暂时缺证据链接。",
             "这里不训练模型；只有门槛通过后才考虑简单基线，且必须做时间外 holdout。",
             "早期预测评价需要独立盲审样本和人工复核容量；当前就绪度不能替代业务审批。",
         ],
@@ -288,11 +309,13 @@ def render_readiness(doc: dict) -> str:
             int(lab.get("n_unknown_outcome") or 0)),
         "- 结论分布：%s；来源分布：%s" % (
             lab.get("by_outcome") or {}, lab.get("by_source") or {}),
-        "- 覆盖：label_at %.1f%%、claim_id %.1f%%、来源链接 %.1f%%；"
-        "标签时间跨度 %.1f 天；不同主体词 %d 个" % (
+        "- 覆盖：label_at %.1f%%、claim_id %.1f%%（可判别标签 %.1f%%）、"
+        "来源链接 %.1f%%（可判别标签 %.1f%%）；标签时间跨度 %.1f 天；不同主体词 %d 个" % (
             float(lab.get("label_at_coverage") or 0) * 100,
             float(lab.get("claim_id_coverage") or 0) * 100,
+            float(lab.get("decision_claim_id_coverage") or 0) * 100,
             float(lab.get("source_url_coverage") or 0) * 100,
+            float(lab.get("decision_source_url_coverage") or 0) * 100,
             float(lab.get("time_span_days") or 0),
             int(lab.get("n_distinct_terms") or 0)),
         "- 盲审样本：%d 条（已标 %d，待标 %d）" % (

@@ -90,6 +90,23 @@ def test_ontology_keeps_unknown_out_of_binary_classes():
     assert ER.decision_class("未登记") == "unknown"
 
 
+def test_unknown_labels_do_not_dilute_decision_coverage():
+    labels = [
+        {"outcome": "refuted", "term": "甲", "label_at": 10.0,
+         "claim_id": "c1", "source_url": "https://e/1"},
+        {"outcome": "confirmed", "term": "乙", "label_at": 20.0,
+         "claim_id": "c2", "source_url": "https://e/2"},
+        {"outcome": "unverified", "term": "丙", "label_at": 30.0},
+        {"outcome": "uncheckable", "term": "丁", "label_at": 40.0},
+    ]
+    lab = ER.label_summary(labels)
+    assert lab["decision_total"] == 2
+    assert lab["decision_claim_id_coverage"] == 1.0
+    assert lab["decision_source_url_coverage"] == 1.0
+    assert lab["claim_id_coverage"] == 0.5
+    assert lab["source_url_coverage"] == 0.5
+
+
 def test_readiness_blocks_without_true_negatives_and_passes_when_all_gates_met():
     labels = [
         {"outcome": "refuted", "term": "甲", "label_at": 10.0,

@@ -137,7 +137,7 @@ def from_factlib(path: str | Path) -> list[dict]:
         label["_id"] = str(x["id"])
         label["label_id"] = label["_id"]
         label["source_url"] = str(x.get("url") or "")
-        label["claim_id"] = label.get("claim_id") or ""
+        label["claim_id"] = str(x.get("claim_id") or x.get("id") or "")
         out.append(label)
     return out
 
@@ -167,7 +167,7 @@ def from_cases(path: str | Path) -> list[dict]:
             patterns=_as_list(x.get("detail_patterns")), outcome=outcome,
             label_at=until, event_start=_as_ts(x.get("since")),
             source_type="case", source=str(p).replace("\\", "/"),
-            source_url=str(x.get("url") or ""), note=final,
+            source_url=str(x.get("url") or ""), claim_id=slug, note=final,
         )
         label["_id"] = _label_id("case", slug)
         label["label_id"] = label["_id"]

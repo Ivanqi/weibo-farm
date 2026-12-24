@@ -1072,7 +1072,7 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
 ## R68 早期风险预测研究线：先过数据门槛，再训练（2026-12-23）
 
 1. **研究线与生产隔离**：`src/early_research.py` 只做标签、就绪度、盲审抽样/标注导入和预测时点快照；
-   不输出谣言概率，不改 `early_watch` 候选、告警或 claim 卡，不读入 `early_verifications` 的生产
+   不输出生产谣言概率，不改 `early_watch` 候选、告警或 claim 卡，不读入 `early_verifications` 的生产
    结论当实时特征。研究写入只允许 `monitor.early_audit_samples`、`monitor.early_labels`、
    `monitor.early_research_snapshots`。
 2. **标签本体**：正类只含 `refuted`/`misleading`，阴性只含 `confirmed`；`unverified`/
@@ -1081,7 +1081,7 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    `annotator`，正/负/误导结论须提供 `source_url`；`mid` 可空，但进入快照前必须能解析到原帖。
 3. **就绪门槛**：`config/early_research.yaml` 中的正类/阴性各 100、不同主体词 100、时间跨度 30 天、
    `label_at` 覆盖 100%、`claim_id` 覆盖 80%、来源链接覆盖 80%、盲审已标 200 是规划门槛，
-   不是生产阈值；未通过时 `readiness` 必须报 `not_ready` 并列出阻塞项，不训练分类器。
+   不是生产阈值；未通过时 `readiness` 必须报 `not_ready` 并列出阻塞项，不进入基线、不训练。
 4. **盲审抽样**：随机抽样框是 `monitor.posts` 的完整抓取窗口，按 `SHA1(seed:mid)` 取前 n 并记录
    `frame_n`、`sample_n`、`selection_prob`、截断与丢弃；不得只挑可疑帖。抽样单位是帖，进入基线前
    须按断言归并并保留抽样权重。
@@ -1096,3 +1096,13 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
    任何标签/样本；`label_at` 缺省取导入时刻，不能伪装成历史时刻。人工/盲审标签的入库通过
    `config/early_labels.yaml` 的 `sources.stored` 进入就绪度和回放。规则说明见
    `docs/early_research.md`，研究门槛记录在 `docs/thresholds.md`。
+7. **基线的输入边界**：只有 `readiness` 为 `ready_for_baseline` 时才能调用
+   `src/early_baseline.py`；只使用二分类可判别标签，未核实/不可核查不计入正负例。每条样本必须有
+   可解析的 mid；`at_ts` 取帖子首次抓取 `fetched_at`，且要求 `fetched_at < label_at`（否则视为
+   标签泄漏并跳过）。特征只来自 `snapshot_claim` 的 as-of 快照；标签的 `outcome/source_url/note/
+   claim` 不得作为特征。跳过原因（no_mid、fetch_after_label 等）必须留下计数。
+8. **基线的评估边界**：按预测时点排序做时间外切分；缺失值中位数、标准化、文本词表/IDF、
+   TF-IDF 和 logistic 权重只能在训练侧拟合；必须报告样本量、正负例、切点和 AP/ROC-AUC/Brier/
+   校准/P@K/Recall 等指标，并写明单一窗口、小测试集、缺失画像、未与生产排序对照等限制。
+   首轮基线只证明流程可复现，不能据此上线或对外发布概率；单次切分结果不得包装成稳定能力。
+   CLI 只通过 `scripts/early_baseline.py` 运行，输出只到 `data/`，不写生产集合、不改 claim 卡。

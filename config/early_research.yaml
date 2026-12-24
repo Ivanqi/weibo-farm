@@ -22,3 +22,10 @@ snapshot:
   max_comment_scan: 5000
   max_edges: 500
   text_chars: 600
+baseline:
+  train_frac: 0.7
+  text_min_df: 2
+  text_max_features: 1200
+  l2: 0.1
+  steps: 800
+  lr: 0.5

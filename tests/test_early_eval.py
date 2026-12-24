@@ -63,6 +63,9 @@ def test_build_labels_from_sources_and_counts():
         assert counts["by_outcome"]["refuted"] == 2
         assert counts["by_outcome"]["unverified"] == 1
         assert all(x.get("label_at") for x in labels)
+        by_source = {x["source_type"]: x for x in labels}
+        assert by_source["factlib"]["claim_id"] == "f1"
+        assert by_source["case"]["claim_id"] == "case1"
 
 
 def test_match_labels_requires_relevant_terms():

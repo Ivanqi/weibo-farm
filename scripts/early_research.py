@@ -104,7 +104,9 @@ def cmd_readiness(args, db) -> int:
     doc = ER.readiness(labels, samples, cfg, snapshots_n=snap_n)
     md = ER.render_readiness(doc)
     jp = _dump(args.out, doc)
-    mp = _dump(args.md_out, md)
+    mp = Path(args.md_out)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    mp.write_text(md, encoding="utf-8")
     lab, aud = doc["labels"], doc["audit"]
     print("研究线状态：%s（%s）" % (doc["stage"], "就绪" if doc["ready"] else "未就绪"))
     print("标签 %d：正类 %d / 阴性 %d / 未定 %d；盲审 %d（已标 %d）" % (
