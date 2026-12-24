@@ -170,6 +170,7 @@
 | 模型推理 | 18 个本地 BERT 小模型覆盖目标、抽象、态度、预设、意图、反讽等 | `src/*_model.py`、`src/*_clf.py`、`models/` |
 | 评测与回填 | 卡片历史兑现率、互动增量、人工标注与阈值审计 | `src/outcomes.py`、`scripts/backfill_outcomes.py`、`scripts/threshold_audit.py` |
 | 质量保障 | 单测、卡片核验、schema 字段、重复实现扫描、删除行审计 | `tests/`、`scripts/preflight.sh`、`scripts/card_verify.py` |
+| 脚本使用计数 | 继承 `ScriptUsageInterface` 后 `record_usage(n)`，进程内聚合、批量 `$inc` upsert 到 `monitor.script_usage`；写失败不影响脚本 | `src/script_usage.py`、`scripts/script_usage.py` |
 
 ### 3.1 模型与规则如何协作
 
@@ -338,6 +339,10 @@ bash 数据标注/早期研究标注.sh --guide
 "$PY" -u -m scripts.early_baseline
 "$PY" -u -m scripts.early_baseline --no-radar
 
+# scripts/ 脚本使用次数（monitor.script_usage）
+"$PY" -u -m scripts.script_usage top --limit 20
+"$PY" -u -m scripts.script_usage get scripts/early_watch.py
+
 # 非热搜故事：单条链接进入 claim 卡
 "$PY" -m scripts.story_scan --url "https://weibo.com/<uid>/<mid>"
 
@@ -377,10 +382,11 @@ weibo-farm/
 │   ├── claim_soft.py / claims.py / cohort.py  说法与账号批次
 │   ├── evidence/             证据卡渲染器、pipeline、词表、模板
 │   ├── mongo_store.py / times.py / safe.py    存储与基础语义
+│   ├── script_usage.py / early_*.py           脚本使用计数与研究线
 │   └── *_clf.py / *_model.py 本地模型推理封装
 ├── config/                   monitor.yaml / nonhot.yaml / hot_claim.yaml / early_watch.yaml / early_labels.yaml / early_research.yaml / endpoints.yaml 等配置
 ├── scripts/
-│   ├── monitor.py / nonhot_watch.py / nonhot_follows.py / hot_claim_watch.py / early_watch.py / early_verify.py / early_labels.py / early_backtest.py / early_research.py / early_baseline.py / hot_watch.py / cascade_watch.py / event_sweep.py
+│   ├── monitor.py / nonhot_watch.py / nonhot_follows.py / hot_claim_watch.py / early_watch.py / early_verify.py / early_labels.py / early_backtest.py / early_research.py / early_baseline.py / script_usage.py / hot_watch.py / cascade_watch.py / event_sweep.py
 │   ├── cards_watch.py / claim_watch.py / words_watch.py
 │   ├── evidence.py / evidence_buzz.py / claim_card.py
 │   ├── spam_publish.py / post_slot.py / md_image.py

@@ -1117,3 +1117,25 @@ Hashtag 目标），缺键/坏类型在加载时直接报错；**账号池的运
     `early_watch.discover`，用 cluster `mids` 对照样本；未覆盖记 0 并单列覆盖率、来源覆盖和
     top-k 的 TP/FP/Recall。候选分是排序分，不是校准概率，不计算 Brier；覆盖率过低（如 0）时
     不得判断雷达排序优劣。所有区间必须注明是固定模型、仅测试集、同窗口时间块 bootstrap。
+
+## R69 scripts/ 脚本使用计数：继承接口、内存聚合、批量原子写（2026-12-25）
+
+1. **唯一集合与入口**：脚本使用次数只写 `monitor.script_usage`，`_id` 为规范化后的
+   `scripts/<相对路径>.py`（必须是项目 `scripts/` 下的路径）。写入统一走
+   `src/script_usage.py::ScriptUsageInterface` 或 `record_script_usage`，不要在业务脚本里直接
+   拼 `$inc` 或另建计数集合。
+2. **继承即用**：脚本类继承 `ScriptUsageInterface`，显式设置 `script_path` 或由 `scripts.*`
+   模块名 / `__main__` 的 `argv[0]` 推导路径；调用 `MyScript.record_usage(n)` 记录任意非负整数
+   使用数（`0` 为空操作；非整数/负数直接报错，不写库）。`n` 表示合并后的调用次数，不是一次
+   请求必须逐条写库。
+3. **高效与不阻塞业务**：计数先进入进程内线程安全缓冲；默认阈值为 64（环境变量
+   `WF_USAGE_FLUSH_THRESHOLD` 可调）、显式 `flush=True` 或 atexit 时，用 `bulk_write` 批量
+   `UpdateOne(upsert=True)` 写入：`$inc.count`、`$min.first_used_at`、`$max.last_used_at`、
+   `$set.script/module/last_pid`。数据库连接必须懒建立，空缓冲不连库；写失败只能通过
+   `safe.skip` 留痕，并把整批计数放回缓冲，不得向业务脚本抛异常或改变其结果。
+4. **可测试性**：`record_script_usage/flush_usage/usage_count` 接受可注入的 pymongo Database
+   或测试假库；测试禁止依赖真实 Mongo，必须覆盖批量聚合、阈值/显式 flush、失败回滚重试和
+   非法计数。
+5. **观测入口**：`scripts/script_usage.py top/get` 只读查询；CLI 自身也通过同一接口计数。
+   批次阈值只是运行参数，不是质量阈值；登记在 `docs/thresholds.md`，字段说明登记在
+   `scripts/mongo_schema.py`，不得让计数失败影响生产采集、判定或证据卡。

@@ -659,4 +659,12 @@ Brier=0.123；纯文本 AP=0.373、ROC-AUC=0.671，且训练 AP=1.000（过拟�
   `data/early_audit_template_round2.jsonl` 仍待人工标注。
 - 这些是研究记录，不是生产阈值；不得据此发布概率、改 claim 卡或接生产。
 
+## 脚本使用计数的批量阈值（运行参数，非质量阈值，2026-12-25）
+
+- `src/script_usage.py::DEFAULT_FLUSH_THRESHOLD = 64`，环境变量 `WF_USAGE_FLUSH_THRESHOLD`
+  可覆盖；它只控制进程内累计到多少次调用后触发一次 `bulk_write`，不参与任何判据、评分、
+  告警或研究门槛。
+- 显式 `flush=True` 和 atexit 也会落库；写失败经 `safe.skip` 留痕并把整批计数放回缓冲。
+  进程异常退出时，尚未 flush 的内存计数可能丢失。当前表为 `monitor.script_usage`。
+
 

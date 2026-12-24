@@ -114,6 +114,9 @@ COLL_DOC: dict[tuple[str, str], str] = {
                                             "`scripts/early_research.py snapshot --write` 写。",
     ("monitor", "early_label_links"): "研究线的 factlib 标签到帖子 mid 的严格链接：只接受 FactBase 严格命中且 "
                                       "fetched_at < label_at；软匹配不入库，供 baseline 构造无未来泄漏快照。",
+    ("monitor", "script_usage"): "scripts/ 目录脚本的使用次数：每个规范化脚本路径一条，"
+                                  "`src/script_usage.py` 在进程内缓冲后用批量 `$inc` upsert 写入；"
+                                  "记录累计次数、首末使用时刻和最近上报 pid，不影响脚本结果。",
 
     ("monitor", "users"): "账号维表（慢变维）：uid → 最近一次核验到的粉丝数/微博数/发帖节奏/档位。"
                           "事实表 `posts` 里那份 `followers` 是采集时的快照，缺 24%；"
@@ -776,6 +779,15 @@ FIELD_DOC: dict[tuple[str, str], dict[str, str]] = {
         "source": "链接产物集合",
         "note": "审计说明",
         "linked_at": "链接生成时刻（unix）",
+    },
+    ("monitor", "script_usage"): {
+        "_id": "脚本身份（规范化后的 scripts/ 相对 POSIX 路径，如 scripts/early_watch.py）",
+        "script": "同 `_id` 的规范化脚本路径",
+        "module": "最后一次上报的 Python 模块名（直接运行时为 __main__）",
+        "count": "累计使用次数（原子 `$inc`）",
+        "first_used_at": "最早一次计数时刻（unix 秒）",
+        "last_used_at": "最近一次计数时刻（unix 秒）",
+        "last_pid": "最后一次上报的进程 pid",
     },
     ("rumor", "*"): {
         "term": "断言抽取口径（post=整帖前段 / sentence=句级断言）。2026-11-24 起默认 "
